@@ -1,7 +1,7 @@
 # Airport Simulator: Design Proposal
 
 > [!summary] The proposal in five sentences
-> The existing project is a calculator: it produces one number, the theoretical yearly capacity of an airport. This proposal starts a new project, Airport Simulator, in which individual aircraft land and depart, and in which storms, closures and groundings can be thrown at an airport at any moment. Each airport runs as three identical copies that must agree with each other, so that one copy can crash without anyone noticing. Airports are grouped into city regions and countries, with a controller at each level passing events downwards. All of it is written in Rust and runs inside one program on a simulated network, the way TigerBeetle tests its database, and that program runs inside a React web app so that you can watch it and press the "send a thunderstorm" button.
+> The existing project is a calculator: it produces one number, the theoretical yearly capacity of an airport. This proposal starts a new project, Airport Simulator, in which individual aircraft land and depart, and in which storms, closures and groundings can be thrown at an airport at any moment. Each airport runs as a cluster of identical copies that must agree with each other, so that one copy can crash without anyone noticing. Airports close together are coordinated by an area controller, which is a cluster of its own. All of it is written in Rust as a distributed system whose every part could run on its own machine, and it is tested by running every part inside one program on a simulated network, the way TigerBeetle tests its database. That program runs inside a React web app so that you can watch it and press the "send a thunderstorm" button.
 
 ## 1. What this document is
 
@@ -19,7 +19,7 @@ The fixed decisions this plan is built on:
 - **One repository with separate components inside it** (a "monorepo"), built with `just`, a small command runner that reads a `justfile`, rather than with Makefiles.
 - **The agreement logic is written by hand**, not taken from a library. This is the logic that keeps the three copies of an airport identical.
 - **The aviation is shallow but accurate.** Only a few aspects of real operations are modelled, but those few use real rules and real numbers. Phase 1 in section 6 lists them.
-- **No containers and no Kubernetes.** Every copy of every airport runs inside a single program, and the network between them is simulated. Section 3 explains why.
+- **Simulation first, real machines later.** Every participant is written so that it could run on its own machine, but until the browser demo works, every one of them runs inside a single program on a simulated network. Section 3 explains why.
 
 The detailed repository setup will be worked out in Claude Code. Section 9 gives only a sketch.
 
@@ -42,20 +42,18 @@ The whole design uses nine words. They are defined here once, and each is re-exp
 | **Command** | One instruction or fact sent to an airport, such as "flight BA123 wants to land" or "runway 27L is closed". |
 | **State machine** | The airport's rule book as a program. Given the current situation and one command, it produces the new situation. It does nothing else. |
 | **Log** | The numbered list of every command an airport has received, in order. |
-| **Replica** | One running copy of an airport's logic, with its own memory and its own log. |
-| **Airport group** | Three replicas of the same airport. They keep identical logs, so they stay in identical states. |
-| **Region** | Several airport groups that are close together, such as the airports around one city. |
-| **Country** | Several regions. |
-| **Controller** | A participant that sits above a set of airports, regions or countries and passes events down to them. |
-| **Host** | The one real program. It runs every replica and every controller inside itself, and it plays the part of the network, the disks and the clock for all of them. |
+| **Node** | One participant in the system: a replica, or a client. Each node is written so that it could run on its own machine, and talks to the others only by messages. |
+| **Replica** | A node that is one running copy of a state machine (an airport's, or an area controller's), with its own memory and its own log. |
+| **Airport group** | The replicas of one airport: at least three, more for a busy airport, each its own machine in production. They keep identical logs, so they stay in identical states. There is no separate airport controller: what controls the airport is the group's agreement, in which every command goes to the group's leader and the leader copies it to the others. |
+| **Area controller** | The air traffic control for an area, such as the airports around London. It is a cluster of its own replicas, separate from the airports' replicas, as a real area's air traffic control runs its own systems. It passes events to its airports and makes the decisions no single airport can, such as where to divert a flight. Areas can themselves sit under a larger area, such as the United Kingdom. |
+| **Client** | Anything that sends commands to a group. In production, the real sources of events. In the simulation, a driver that plays a scenario or the buttons a person presses. |
+| **Host** | What runs one node: it carries the node's messages, tells it the time and keeps its saved state. A production host does this on a real machine. The simulated hosts all live in one program and share a fake network, fake disks and a fake clock. Where this proposal says "the host", it means that one program. |
 
-The picture below shows how these stack up. The names are only examples. Everything in the picture below the web app lives inside the host.
+The picture below shows how these stack up. The names are only examples. Every box above the replicas is a cluster of replicas, and in production every replica is its own machine. In the simulation, all of them run inside the host.
 
 ```mermaid
 flowchart TD
-    Web["Web app in your browser"] --> World["World controller"]
-    World --> UK["Country controller (United Kingdom)"]
-    UK --> LON["Region controller (London)"]
+    UK["Area controller (United Kingdom)"] --> LON["Area controller (London)"]
     LON --> LHR["Airport group (Heathrow)"]
     LON --> LGW["Airport group (Gatwick)"]
     LON --> LCY["Airport group (London City)"]
@@ -72,9 +70,11 @@ A simulator does not strictly need to survive crashes. The three copies are ther
 
 TigerBeetle is a database whose team tests it in an unusual way. They run a whole cluster of database servers inside one ordinary program, with a fake network, fake disks and a fake clock. Because everything is fake, they can make the network drop messages or a disk corrupt data on purpose, run years of simulated time in hours, and replay any failure exactly by reusing the same random seed. They also compiled that program to run in a web browser as a game.
 
-TigerBeetle does this for testing, and then ships the database to run on real machines. This proposal goes one step further and makes the fake-everything program the finished product. That program is the host from the table above.
+TigerBeetle does this for testing, and then ships the database to run on real machines. This project follows the same split. The nodes are built as a production system would be: each one could run on its own machine or in its own container. The fake-everything program that runs them all is the host from the table above. It is how the system is tested, and, compiled for the browser, it is the live demo. A production host, which runs one node on one real machine, comes after the demo. The node code is the same under both.
 
-### Why simulated, and not real containers
+### Why simulation first
+
+The nodes are written to run on real machines or in containers, and a production host comes once the demo works. Until then the project does its work in the host, for these reasons.
 
 - **The interesting part is all still there.** The replicas really do have separate memory, really do exchange messages, and really do have to agree while messages are lost and replicas crash. The logic that solves that is identical whether the network is real or fake.
 - **What is left out is operations work.** Container images, Kubernetes and network configuration are worth knowing, but they are a different skill, and they would take a large share of the effort while adding nothing to the simulation.
@@ -148,8 +148,8 @@ The host works in a loop:
 
 1. Take the earliest entry off the list.
 2. Move the simulated clock to that entry's time.
-3. Hand the entry to the replica or controller it is for.
-4. That participant reacts, perhaps by asking to send some messages.
+3. Hand the entry to the node it is for.
+4. That node reacts, perhaps by asking to send some messages.
 5. The host decides the fate of each message (deliver after a delay, deliver twice, or lose it) and adds the results to the list.
 
 Every decision in step 5 comes from one random seed.
@@ -247,6 +247,7 @@ This is the hardest phase and the core of the project.
   - Every command carries the sending client's identity and a sequence number that the client increases by one for each new command. A resend reuses the original number.
   - Duplicates are filtered when a command is *applied*, not when it is received. Each replica keeps a table of the highest sequence number applied for each client, together with the reply it gave. A command whose number is not above the client's entry is skipped, and the stored reply is sent again. Because the table is updated only by applying the agreed log, it is identical on all three replicas and is included in the state fingerprint.
   - A client has at most one command outstanding at a time and retries it until it gets a reply, so the table needs only one entry per client.
+  - The client's side of this (numbering, finding the leader, resending) is a reusable piece of code, the group client, that any client holds.
   - This sits in the replica, around the airport state machine. The airport state machine itself still knows nothing about clients or retries.
 - **The checkers.** Rules that must hold at every step of every run. They are listed in section 8.
 
@@ -256,35 +257,38 @@ This is the hardest phase and the core of the project.
 
 **What you can show.** The web page gains a replica view: three boxes with messages moving between them, the current leader highlighted, and each replica's log position and state fingerprint shown. Typing in a seed plays that run, including one where the leader is crashed and a new one takes over.
 
-### Phase 3: A controller and the interactive web app (medium)
+The tickets for this phase, and the exact shape of the nodes, hosts and group client, are in the Phase 2 spec.
+
+### Phase 3: World events, faults and the interactive web app (medium)
 
 **Goal.** A web app that lets you interfere with a running airport group, not only watch it.
 
 **What gets built.**
-- **The controller.** A new kind of participant inside the host, sitting above the airport group. Events from the outside world go to the controller. It finds the group's current leader and passes the events on as commands, numbering each one and resending with the same number until it is acknowledged, as Phase 2 describes. It also sends the "the time is now X" commands that Rule 2 requires.
+- **The demo controller.** What the web page's buttons talk to. It is part of the demo, not of the system, and it splits what a person does into two kinds.
+  - **World events**: send a thunderstorm, close a runway, change the wind, declare a ground stop or a mayday. These are commands. The demo controller hands them to the driver, a client node that sends them to the airport group's leader through the group client, exactly as a real source of events would in production. The leader copies them to the other replicas like any other command.
+  - **Faults**: crash a replica, restart it, cut it off from the others, make the network slow or lossy. These change how the simulation behaves. They go straight to the host's simulated network and machines, and never pass through a node.
+- **Time.** The driver also sends the "the time is now X" commands that Rule 2 requires, as simulated time passes. Where these come from on real machines is decided when the production host is built.
 - **A speed dial.** Pause, real time, or many times faster. This only changes how quickly the host works through its to-do list. It does not change the outcome.
-- **Buttons for the airport.** Send a thunderstorm, close a runway, change the wind, declare a ground stop.
-- **Buttons for the machinery.** Crash a replica, restart it, cut it off from the others, make the network slow or lossy.
 - **Saving and loading a session.** As section 5 explained, a session is only a seed and the list of buttons pressed with their simulated times, so this is a small file.
 - **A background thread in the browser.** The host is moved off the part of the browser that draws the screen (into what browsers call a Web Worker), so that running at high speed never freezes the page.
 
-**Why now.** One airport is the smallest setting in which the web app is satisfying, and building the controller for one airport first means its job is well understood before there are many.
+**Why now.** One airport is the smallest setting in which the web app is satisfying, and the line between world events and faults is easiest to get right with one airport group.
 
 **Done when.** From the browser alone, you can start traffic, throw a storm at the airport, watch the queue build and drain, crash the leader and watch a new one take over. Loading the saved session gives the same result.
 
 **What you can show.** This is the first version worth showing to someone who is not a programmer. Because the whole thing is a web page with no server behind it, it can be published as a plain website.
 
-### Phase 4: Several airports in a region (medium to large)
+### Phase 4: Several airports in an area (medium to large)
 
 **Goal.** Multiple airport groups near one another, with flights travelling between them and diverting when something goes wrong.
 
 **What gets built.**
 - **More airport groups in the host.** The host from Phase 2 already runs any number of participants, so this is mostly configuration.
-- **A region controller.** It sits above the airport groups in one area, as in the picture in section 3.
-- **Flights with an origin and a destination.** When a flight departs one airport, that airport outputs "departed, heading for X, expected at time T". The region controller delivers this to airport X as an inbound flight.
-- **Diversions.** When an airport cannot accept a flight (storm, closure, ground stop), it says so, and the region controller chooses another airport in the region.
+- **An area controller.** It sits above the airport groups in one area, as in the picture in section 3. It is a cluster of its own replicas, separate from the airports' replicas, each a node behind the same kind of host as an airport replica. Its replicas hold the area's state machine and agree on its log with the same Raft code as the airports.
+- **Flights with an origin and a destination.** When a flight departs one airport, that airport outputs "departed, heading for X, expected at time T". The area controller delivers this to airport X as an inbound flight.
+- **Diversions.** When an airport cannot accept a flight (storm, closure, ground stop), it says so, and the area controller chooses another airport in the area.
 - **Delay on news.** News of a closure or diversion takes a while to travel, in simulated time. This models the real lag between something happening and a flight plan being updated. It needs no new machinery, because the host's fake network already delivers every message after a delay.
-- **Region-wide events.** A storm has a position and a size. The region controller works out which airports are underneath it and sends each of them the appropriate command.
+- **Area-wide events.** A storm has a position and a size. The area controller works out which airports are underneath it and sends each of them the appropriate command.
 
 **Keeping time in step.** Each airport group has its own log, so its sense of the time can run slightly ahead of or behind its neighbours. The rule is simple: an airport never goes back in time. If a message arrives stamped earlier than the airport's current time, it takes effect now. Because the host fixes the order in which everything happens, this is still exactly repeatable.
 
@@ -292,15 +296,15 @@ This is the hardest phase and the core of the project.
 
 **Done when.** With three airports running, closing one causes its inbound flights to land at the other two, and replaying the same session produces the same outcome for every flight.
 
-**What you can show.** The web app gains a map view of the region: airports as points, flights moving between them, a storm you can drag over an airport, and flights visibly turning away. Clicking an airport opens the single-airport view from Phase 3.
+**What you can show.** The web app gains a map view of the area: airports as points, flights moving between them, a storm you can drag over an airport, and flights visibly turning away. Clicking an airport opens the single-airport view from Phase 3.
 
-### Phase 5: Countries, and beyond (open-ended)
+### Phase 5: Larger areas, real machines, and beyond (open-ended)
 
 **Goal.** Stack the same building blocks higher, and polish.
 
 **What gets built.** Roughly in order of value:
-1. **Country controllers and a world controller.** Each does for the level below what the region controller does for airports: it passes events down and routes flights between its children.
-2. **Replicated controllers.** Until now each controller is a single participant, and if it is crashed, its part of the world stalls. A controller can itself be written as a state machine with a log and run as three replicas, reusing all of the agreement logic from Phase 2.
+1. **Larger areas.** An area controller above several areas, such as the United Kingdom above London and Manchester. It is another area controller cluster, doing for the areas below it what an area controller does for its airports: it passes events down and routes flights between its children.
+2. **A production host.** One node per real machine or container, with real sockets, the machine's clock and a real disk. The node code is unchanged. This is when it is decided where the "the time is now X" commands come from on real machines.
 3. **Disk faults.** Teaching the fake disks to corrupt or lose data, and the replicas to notice and repair it from each other.
 4. **Scenarios.** Saved sessions with a name, such as "storm over the capital during the evening peak", that can be loaded and replayed.
 5. **Fault levels.** Preset difficulty settings in the spirit of the TigerBeetle demo, from "perfect network" up to "everything is on fire".
@@ -347,7 +351,7 @@ The checkers used in layers 2 and 3 are rules that must never be broken:
 | Area | Choice | Reason |
 |---|---|---|
 | Simulation language | Rust | Decided. Strong fit for deterministic logic and for WebAssembly. |
-| Where it runs | One program, the host | See "Why simulated" in section 3. |
+| Where it runs | One program, the host, until the demo works. Then one node per machine. | See "Why simulation first" in section 3. |
 | Agreement method | Raft, written by hand | Decided. The best-documented method, and writing it is the main learning goal. |
 | Reference for agreement | The `raft` library from the TiKV project | Not used in the project. It is written as pure logic with no clock or network of its own, which is the same shape as ours, so it is a good thing to read when stuck. |
 | Web app | React with TypeScript, canvas for the animated parts | Decided. See section 7. |
@@ -362,8 +366,10 @@ airport-simulator/
 ├── justfile        everyday commands for the whole repository
 ├── crates/         the Rust components
 │   ├── airport/    the airport state machine (Phase 1)
+│   ├── det/        deterministic tools shared by everything
 │   ├── raft/       the agreement logic (Phase 2)
-│   ├── host/       fake network, disks, clock, faults, checkers (Phase 2)
+│   ├── node/       the replica and the group client: the system itself (Phase 2)
+│   ├── host/       the simulated hosts: fake network, disks, clock, faults, checkers (Phase 2)
 │   ├── cli/        command-line program for bulk seeded runs
 │   └── wasm/       thin wrapper that exposes the host to the browser
 ├── web/            the React web app
@@ -380,7 +386,7 @@ The point of the split is that each component depends only on the ones above it 
 | Something non-deterministic slips in | Replicas drift apart and replay stops working. | The automated ban from section 4, the fingerprint comparison, and the run-it-twice tests. |
 | The browser and the laptop disagree | A seed that fails overnight would not fail when replayed in the web app. | The run-it-twice test includes a WebAssembly run from Phase 1 onwards. |
 | Rust slows early progress | The host owns many participants that all change state, which is the kind of structure Rust is strictest about. | Phase 0 and Phase 1 are deliberately small. The host passes messages between participants rather than letting them hold references to each other, which sidesteps most of the difficulty. |
-| "It is not really distributed" | Nothing ever crosses a real network. | True, and accepted. The agreement logic is the real thing. Rule 3 keeps the door open. |
+| "It is not really distributed" | Until the production host exists, nothing crosses a real network. | The agreement logic is the real thing, and Rule 3 means the same nodes run unchanged on real machines once the production host is built. |
 | The aviation model swallows the project | Real air traffic control is bottomlessly detailed, and asking for accuracy invites more of it. | Accuracy is limited to the four aspects listed in Phase 1. Anything else needs a deliberate decision to add. |
 | The project is too big to finish | Six phases is a lot for spare time. | Every phase ends in something that runs and can be shown. |
 
@@ -388,14 +394,14 @@ The point of the split is that each component depends only on the ones above it 
 
 These are left out so that the distributed-systems work stays the focus.
 
-- Real networks, containers and Kubernetes.
+- Deploying to real machines before the browser demo works. The nodes are written so that they can be, and the production host comes in Phase 5.
 - A server behind the web app. The host runs in the page.
 - Realistic airspace: routes, holding patterns, altitude, separation in the air.
 - Reduced separations that depend on weather, special procedures or newer regional schemes. The standard international minimums are used throughout.
 - Aircraft performance beyond the short table in Phase 1: no climb rates, fuel burn or weight changes.
 - Airline behaviour, passengers, crews, fuel.
 - Real-world flight data. Traffic is generated, not imported.
-- More than three replicas per airport, or changing the number while running.
+- Changing the number of replicas in a group while it runs.
 
 ## 12. Decisions
 
@@ -404,7 +410,9 @@ Nothing is currently open. For the record, these were settled while the plan was
 | Question | Answer |
 |---|---|
 | Which language? | Rust, in a new repository. React for the web app. |
-| Real containers or a simulated network? | Simulated network, everything in one program. |
+| Real containers or a simulated network? | Both, in that order. A simulated network, everything in one program, for the tests and the demo. Then a production host that runs the same nodes on real machines. |
+| Is there a controller process per airport? | No. An airport is controlled by its group's agreement. Area controllers are clusters of their own. |
+| Where do a person's button presses go? | World events go through a client as commands. Faults go straight to the simulation. |
 | Write the agreement logic or use a library? | Write it by hand. |
 | How deep should the aviation go? | Shallow but accurate: the four aspects listed in Phase 1. |
 | Is this a concurrency project? | No. It is a distributed systems project, as section 3 explains. |
