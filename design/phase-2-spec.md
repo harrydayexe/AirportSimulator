@@ -2,7 +2,14 @@
 
 This is the working document for Phase 2 of Airport Simulator. It has two parts: a short review of the repository, and a list of tickets for building Phase 2.
 
-It was revised after work began, to change what a "node" and a "host" are and to make every participant something that could run on its own machine. Section 2 says what changed and where the code stands. The tickets on GitHub (milestone "Phase 2") carry the same text as section 7.
+The tickets on GitHub (milestone "Phase 2") carry the same text as section 7.
+
+The project has two aims, and every decision here serves both.
+
+1. **A resilient distributed system that does the job of air traffic control.** It is built as a production system would be: every participant could run on its own machine or in its own container, and talks to the others only by messages. Each airport is a cluster of redundant machines that agree on everything that happens to it.
+2. **A deterministic core that is tested end to end by simulation.** The whole system runs in one program on a fake network and a fake clock, driven by one seed, far faster than real time, so that days or months of traffic can be checked in minutes and any failure replayed exactly. Compiled to WebAssembly, the same simulation is the browser demo, in the spirit of TigerBeetle's.
+
+The same code for every participant serves both aims. Only the host around each participant differs.
 
 ## 1. How to use this document
 
@@ -14,17 +21,17 @@ It was revised after work began, to change what a "node" and a "host" are and to
 
 ## 2. Review of the repository so far
 
-I read every file in the repository at commit `0190ecf`. I could not run the tests, because the pinned Rust 1.97 toolchain could not be downloaded where I was working, so this review is from reading the code, not from running it.
+The first two parts of this section review the repository as Phase 1 left it (commit `0190ecf`). The third says where Phase 2 stands.
 
 ### What is in good shape
 
 - **The airport is already the right shape for replication.** `Airport::apply(&Command) -> Vec<Output>` is the whole interface, and time only moves through `Command::AdvanceTime`. That is exactly what a replicated log needs to feed: one command in, a new state and some outputs out.
 - **Determinism is enforced, not just intended.** The Clippy ban list, the hand-written random number generator in `rng.rs`, the fixed-width fingerprint in `fingerprint.rs`, and the web test that runs the same scenario natively and as WebAssembly and demands identical output are all in place.
 - **The tests are the right kind.** `tests/rules.rs` shows its arithmetic, and `tests/invariants.rs` uses a checker that shares the data tables with the airport but none of its logic. Phase 2 uses that same idea for Raft.
-- **Time is just another command.** `AdvanceTime` goes through the log like everything else, so a delay in replicating a command cannot change what the airport decides, only when the replicas hear about it. Note that the result *does* depend on how often the clock ticks (see `the_tick_is_part_of_the_run` in `tests/rules.rs`): a coarse step can let a flight whose slot has already passed go before a later flight that a finer tick would have slipped in ahead of it. So the tick is part of what defines a run, and whatever sends the time in Phase 3 must choose it deliberately.
+- **Time is just another command.** `AdvanceTime` goes through the log like everything else, so a delay in replicating a command cannot change what the airport decides, only when the replicas hear about it. Note that the result *does* depend on how often the clock ticks (see `the_tick_is_part_of_the_run` in `tests/rules.rs`): a coarse step can let a flight whose slot has already passed go before a later flight that a finer tick would have slipped in ahead of it. So the tick is part of what defines a run, and whatever sends the time must choose it deliberately.
 - **Phase 1's finish line in the design proposal is met**, as far as reading can tell: same fingerprint in both builds, hand-worked rates for a flooded runway, and tests for all four modelled aspects of aviation.
 
-### Six things Phase 2 has to deal with
+### Five things Phase 2 has to deal with
 
 These are not faults in Phase 1. They are the places where the existing code meets the new work.
 
@@ -32,58 +39,42 @@ These are not faults in Phase 1. They are the places where the existing code mee
 2. **Commands carry no sender and no sequence number.** A resent command would be applied twice. The airport half-defends itself today: a second `RequestLanding` for the same flight is answered with `Rejected: DuplicateFlight`. But that still changes the state (the rejected count goes up, so the fingerprint changes) and gives the sender the wrong answer. Ticket D2 fixes this outside the airport, as the design proposal says.
 3. **`Airport` can be cloned but not saved.** Only the display `Snapshot` can be turned into JSON. That rules out one Raft feature, throwing away old log entries once a saved copy of the state exists. Phase 2 does without it: a restarted replica rebuilds its airport by re-applying its log from the start. Section 5 lists this as out of scope.
 4. **The existing scenario format is a gift.** `Scenario.commands` is a flat, ordered list that already includes every `AdvanceTime`. It can be used unchanged as the script a client sends to the replicas, and `scenario::run` gives the exact outputs and final fingerprint a correct replicated run must also produce. Ticket E2 builds on this.
-5. **The `host` crate is currently a pass-through.** It turns a scenario into a result with no replicas involved. Keep `run_scenario` exactly as it is: it becomes the reference answer.
-6. **The `raft` crate is empty apart from a comment**, so nothing needs undoing.
+5. **`run_scenario` runs one airport with no replicas.** Keep it exactly as it is: it is the reference answer that a replicated run must reproduce.
 
-### What changed in the revision
-
-The first version of this spec treated the host as the finished product: one program, with replicas as objects inside it. The aim is now different.
-
-- **The system is built as if for production.** Every participant is a **node**, written so that it could run alone on its own machine, talking to the others only by messages. In Phase 2 the only node of the system is the replica.
-- **Every node sits behind a host.** The host is the node's whole contact with the outside world: it carries its messages, tells it the time and keeps its durable state. The node itself never touches a network, a clock or a disk.
-- **There are two kinds of host for the same nodes.** A production host runs one node on its own machine, over a real network, with the system clock. A simulated host does the same job with a fake network and a fake clock that every simulated host shares, so that a run can be replayed from a seed. The simulated kind runs natively for the bulk test runs and as WebAssembly for the browser demo. Phase 2 builds only the simulated kind.
-- **"Node" no longer means "a participant in Raft".** That is now a **Raft member**, the agreement logic inside a replica.
-- **There is no controller per airport.** The first version had a "client" that existed only in the host. Its real work (number each command, find the leader, resend until answered) is needed by anything that talks to an airport, so it is now a small reusable piece, the **group client**, and not a node. In Phase 2 the scenario driver holds one. In Phase 4 the region's air traffic control will hold one per airport.
-
-What this changed in the tickets: A3 is new; B1 to B6 say "member" where they said "node"; piece C is rebuilt around one host per node and a shared simulation; the replica moves out of the `host` crate; D3 becomes the group client; D4 (the scenario driver) is new; H6 is new. The tickets were also put in one strict order (section 6), which split D1 and E1 in two and moved some rules to the ticket where the thing they describe is first built.
-
-### Where the code stands (after commit `8e511bb` and this revision)
+### Where the code stands (at commit `c7c1516`)
 
 | Ticket | State |
 |---|---|
 | A1, A2 | Done. `det` holds `Rng`, the fingerprint and the identifier types (plus `Ms`). It also holds the values a Raft member exchanges with its replica (`Durable`, `Input`, `Effect`, `Message`). |
-| A3 | `Node`, `Input` and `Effect` exist. `Request`, `ClientReply` and `Message` do not, and nor does the dependency check. |
+| A3 | Done. `node` holds `Node`, `Input`, `Effect`, `Message`, `Request` and `ClientReply`, a toy node implements the trait in a test, and `just check-layers` fails if `det`, `airport`, `raft` or `node` depends on `host`. |
 | B1 | Done but for one thing: `Status` is a placeholder with one variant, and should report the role and the term. |
-| B2 | Started. The term rule, vote granting and vote counting are written. `start_election`, `become_leader` and `send_refusal` are `todo!()`. `RequestVote` does not yet carry the candidate's last log position and term, and a grant does not compare logs. |
+| B2 | Started. The term rule, vote granting and vote counting are written. `start_election`, `become_leader`, `send_refusal` and `send_append_to_all` are unimplemented. `RequestVote` does not yet carry the candidate's last log position and term, and a grant does not compare logs. |
 | C1, C2 | Done: `Clock`, `EventQueue`, `Seeds`, and a `SimHost<N>` per node plugged into one `Sim<N>` on the perfect network, tested with two toy nodes. |
 | Everything else | Not started. |
-
-Three things in the code were reshaped in this revision, because they belonged to the old picture.
-
-- The `raft::Node` trait with its `BrowserNode` implementation became the one concrete `raft::Member`. There must not be a browser version and a production version of the agreement logic, or the demo demonstrates nothing. What differs between the two is the host, not the node.
-- The `Host` trait with `ChildHost` and `BrowserHost` (hosts nested inside hosts, each with its own queue) became `SimHost`, one per node, and `Sim`, the one network and clock they share. The event handling written for `ChildHost` was carried over unchanged in substance.
-- The loop in `ChildHost::new` that built each Raft participant with its peers and its generator has no home yet, because a host no longer knows what kind of node it runs. It comes back as the run builder in ticket D4.
 
 ## 3. Phase 2 on one page
 
 **The goal.** Three copies of one airport that stay identical while the network loses messages and copies crash. Each copy is a node behind a host, and could run on its own machine. In Phase 2 all three run inside one simulation.
 
-**The words used in this document.** Several of these are new since the design proposal, and "node" and "host" have changed meaning since the first version of this spec.
+**The words used in this document.**
 
 | Word | Meaning |
 |---|---|
-| **Node** | One participant in the system's protocol. It has an address (`NodeId`), receives messages and wakes, and sends messages. It knows nothing of networks, clocks or disks. The replica is the only node of the system in Phase 2. |
+| **Node** | One participant in the system's protocol: a replica, or a client node such as the driver. It has an address (`NodeId`), receives messages and wakes, and sends messages. It knows nothing of networks, clocks or disks, nor of what kind of host runs it. |
 | **Replica** | A node that holds one copy of an airport: the airport, a Raft member with its log, and the bookkeeping that joins them. |
-| **Airport group** | The replicas of one airport, three in Phase 2. Their Raft members form one Raft group. |
-| **Raft member** | The agreement logic inside one replica. It holds a log and takes part in elections. It knows nothing about airports. Called "node" in the first version of this spec. |
-| **Host** | What runs one node. It delivers the node's messages, wakes it, tells it the time and keeps its durable state. Every node has exactly one. |
+| **Airport group** | The replicas of one airport: a cluster of at least three, more for a busy airport, three in Phase 2. In production each replica is a separate machine. Their Raft members form one Raft group. |
+| **Airport controller** | Not a component. What controls an airport is its group's agreement: every command goes to the Raft leader, which copies it to the followers, and the group elects a new leader when that one fails. There is no separate controller process. |
+| **Raft member** | The agreement logic inside one replica. It holds a log and takes part in elections. It knows nothing about airports. |
+| **Host** | What runs one node. It delivers the node's messages, wakes it, tells it the time and keeps its durable state. Every node has exactly one, and the same host runs any kind of node. |
 | **Simulated host** | A host whose network and clock are fake and shared with every other simulated host (`SimHost`). Used for seeded tests and for the browser demo. |
 | **Production host** | A host for one node on its own machine: real sockets, the system clock, a file. Optional ticket H6. |
 | **Simulation** | What sits between the simulated hosts (`Sim`): the one clock, the one queue of events, the fake network and its faults. It stands where the real network stands in production. |
 | **Group client** | The piece of code that talks to an airport group: it numbers each command, finds the leader, and resends until answered. Not a node. Whatever node needs to command an airport holds one. |
-| **Client** | A node that holds a group client. In Phase 2, the driver. |
-| **Driver** | A node, in the simulation only, that plays a scenario's commands at the airport group and collects the answers. |
-| **Region control** | Phase 4. A node above several airports, the air traffic control for an area: it routes diversions and maydays, and passes flights from one airport to another. Named here only so that nothing in Phase 2 rules it out. It will hold one group client per airport. |
+| **Client** | A node that holds a group client. In production, whatever brings real-world events to an airport. In Phase 2, the driver. |
+| **Driver** | A client node, in the simulation only. It plays a scenario's commands at the airport group and collects the answers, standing in for the real-world sources of events. |
+| **World event** | Something that happens in the world and changes what an airport must do: a landing request, a closed runway, a mayday, a ground stop. Always a command, sent by a client and agreed through the log. |
+| **Fault** | Something that happens to the machinery rather than the world: a replica crashes, a link is cut, messages are lost, late or repeated. The simulation applies it directly. It never passes through a node. |
+| **Area controller** | A later phase. The air traffic control for an area such as London: it coordinates several airports, diverting flights and handling disasters. It is a cluster of its own, with its own replicas, each behind the same kind of host as an airport replica. Named here only so that nothing in Phase 2 rules it out. |
 | **Log** | A member's numbered list of entries. Positions start at 1. |
 | **Entry** | One item in a log: a command, plus the election term in which a leader first stored it. |
 | **Election term** | A counter that goes up every time any member starts an election. Raft calls this a "term". Every Raft message carries one. |
@@ -170,33 +161,37 @@ Each of these could have gone another way. They are fixed here so the tickets fi
 | The interface between node and host | The `Node` trait and nothing else. The host calls the node; the node never calls the host. | A node that returns what it wants done, without doing it, can be tested by handing it values, and cannot do input or output by accident. |
 | One implementation of each node | There is no browser version and production version of anything in `raft` or `node`. Only the host differs. | If the demo ran different logic from production, it would show nothing about production. |
 | One host per node | Each node has its own host, in both setups. In the simulation the hosts share one `Sim`, which owns the clock, the queue and the network. | The two setups then have the same shape, and only the piece between the hosts differs. The `Sim` has to be one object because a run is only replayable if one place decides the order of events. |
+| Where agreement lives | Inside each replica, in its Raft member. There is no airport controller process: the group's leader is the airport's controller for as long as it leads. | A separate controller would be a single point of failure, or would need an agreement of its own, which is the problem it was meant to solve. |
 | Who talks to whom | Any node may send to any address. Replicas of a group send Raft messages straight to each other. A client sends requests straight to the replica it believes is leader. | There is nothing between a client and the replicas that could become a bottleneck or a single point of failure. |
+| Addresses and clusters | A `NodeId` is unique across the whole run, not just within one airport. Which nodes form a cluster is part of each node's own configuration. Hosts and the `Sim` know nothing of clusters or of what kind of node they run. | An area controller's cluster can later be added beside the airports with no change to the hosts. |
+| World events and faults | A world event is a command: a client sends it through the group client and the group agrees on it. A fault is applied by the simulation to its network, clocks or hosts, and never passes through a node. | Anything a demo button does to the world must be something a real client could do in production. Faults are what reality does to production, so in the simulation they belong to the `Sim`. |
 | How a node learns the time | Every input to a node carries the current time. The node says when it next needs waking. The same goes for a Raft member inside a replica. | The simulation is an event loop, so "wake me at time T" costs one event. A regular tick would cost events when nothing is happening. |
 | How Raft gets randomness | Each replica is given its own seeded generator when it is created, and passes it to its member. | Keeps the node pure, and the host stays in charge of the seed. |
 | How the fake disk works | A node keeps everything that must survive a crash in one struct. On a crash its host keeps that struct and throws the rest of the node away. | It makes "what survives a crash" impossible to get wrong by accident, and costs nothing at run time. Disks that fail come in Phase 5. |
 | When durable state is saved | The messages a node sends in one `step` leave only after its durable state at the end of that step is saved. In a simulated host saving is instant, so this is free. | It is the promise Raft relies on (a vote is on disk before the reply is sent), stated so that a production host knows what it must do. |
-| What Raft stores | Raft is generic over the command type. It never looks inside a command. | Keeps `raft` free of airports and of nodes, and lets the same code replicate region control in Phase 5. |
+| What Raft stores | Raft is generic over the command type. It never looks inside a command. | Keeps `raft` free of airports and of nodes, and lets the same code agree on an area controller's commands later. |
 | Where duplicates are filtered | In the replica, when an entry is applied. Not in Raft, not in the airport. | As the design proposal says. It is the only point where all three replicas are guaranteed to make the same decision. |
-| Airport time and host time | Separate in Phase 2. Airport time is just a number inside `AdvanceTime` commands. Host time drives message delays and election timers. | A six-hour scenario can be replicated in a few simulated minutes. Tying the two clocks together is Phase 3's job. |
+| Airport time and host time | Separate in Phase 2. Airport time is just a number inside `AdvanceTime` commands, which the driver sends as part of the scenario. Host time drives message delays and election timers. | A six-hour scenario can be replicated in a few simulated minutes, and the agreed log stays equal to the scenario. Where airport time comes from once the demo works is section 5's last item. |
 | How many clients | One: the driver, sending the scenario's commands in order with one request outstanding at a time. | With one client, the agreed log must equal the scenario, which gives an exact reference answer. |
-| Which nodes can fail | Replicas crash and restart. Every link can lose, delay or repeat messages, including the driver's. The driver itself does not crash. | Phase 2 is about the replicas agreeing. A client that survives its own crash needs somewhere durable to keep its sequence number, which arrives with region control. |
+| Which nodes can fail | Replicas crash and restart. Every link can lose, delay or repeat messages, including the driver's. The driver itself does not crash. | Phase 2 is about the replicas agreeing. A client that survives its own crash needs somewhere durable to keep its sequence number, which is a problem for a later phase. |
 | Group size | Three, but nothing in `raft` may assume three. | Tests should also run with one member and five. |
 
 ## 5. Out of scope for Phase 2
 
 - **Discarding old log entries.** Logs grow for the whole run. (Raft calls the feature that fixes this "log compaction" or "snapshots".)
 - **A production host.** Phase 2 builds only the simulated host. The nodes are written so that a host with real sockets, the system clock and real files could run them unchanged, and ticket H6 is there for anyone who wants to prove it, but nothing in Phase 2 depends on it.
-- **Region control**, the node above several airports. Phase 4. The driver is the only client in Phase 2.
-- **A client that crashes.** Phase 4 and 5.
+- **More than one airport, and area controllers.** Phase 2 has one airport group. The driver is its only client.
+- **A client that crashes.** A later phase.
 - **Changing which replicas are in the group** while it runs.
 - **Disks that lose or corrupt data.** The fake disk is perfect. Phase 5.
 - **Reading the airport's state through Raft.** A client only sends commands. The web view looks at replicas directly through the simulation.
-- **Tying airport time to host time**, the speed dial, and injecting events from a person. Phase 3.
+- **The speed dial, and world events and faults injected by a person** through the web page. Phase 3.
 - **Performance work** such as sending several entries per message as a tuned batch, or sending the next message before the previous one is acknowledged. Do the simplest correct thing.
+- **Where airport time comes from in production.** Decided once the demo works. The likely shape: the leader proposes `AdvanceTime` from the time its host gives it, every replica applies the value in the log rather than its own clock, and in the simulation each host gets its own clock with a seeded offset and drift, so that clock skew becomes one more fault.
 
 ## 6. The order to build in
 
-The tickets are grouped by subject in section 7, but they are built in the order below. Every ticket uses only what the steps before it built, and nothing is left half done to come back to. Two tickets from the first version were split in two for this reason (D1 into D1a and D1b, E1 into E1a and E1b).
+The tickets are grouped by subject in section 7, but they are built in the order below. Every ticket uses only what the steps before it built, and nothing is left half done to come back to. That is why D1 and E1 each come in two parts (D1a and D1b, E1a and E1b), built at different steps.
 
 | Step | Ticket | What you have afterwards |
 |---|---|---|
@@ -255,28 +250,28 @@ pub trait Node {
     fn next_wake(&self) -> Option<Ms>;      // when the host should send the next Wake
 }
 
-// What a client asks of an airport, and the answer.
-pub struct Request { pub client: ClientId, pub seq: u64, pub command: Command }
-pub enum ClientReply {
-    Done { seq: u64, outputs: Vec<Output> },
+// What a client asks of a group, and the answer.
+pub struct Request<C> { pub client: ClientId, pub seq: Seq, pub command: C }
+pub enum ClientReply<O> {
+    Done { seq: Seq, outputs: Vec<O> },
     NotLeader { hint: Option<NodeId> },
 }
 
 // Everything one node can say to another.
-pub enum Message {
-    Raft(det::objects::Message<Request>),   // one replica to another in the same airport
-    Request(Request),                       // a client to a replica
-    Reply(ClientReply),                     // a replica to the client that asked
+pub enum Message<C, O> {
+    Raft(det::objects::Message<Request<C>>),   // one replica to another in the same group
+    Request(Request<C>),                       // a client to a replica
+    Reply(ClientReply<O>),                     // a replica to the client that asked
 }
 ```
 
-**What the types mean.** `Command` and `Output` are the airport's own, from Phase 1. A `Request` is a command together with who is asking (`client`) and that asker's own count of its requests (`seq`). It is the thing the replicas will agree on, which is why `Message::Raft` carries Raft messages whose command type is `Request`. `ClientReply` answers one request, naming its `seq`: either the airport's outputs, or "I am not the leader", with a guess at who is.
+**What the types mean.** `C` and `O` are the command and output types of the state machine the replicas hold. For an airport group they are the airport's own `Command` and `Output`, from Phase 1. Keeping them generic keeps `node`'s types free of airports, so the same messages will serve an area controller's cluster. A `Request` is a command together with who is asking (`client`) and that asker's own count of its requests (`seq`). It is the thing the replicas will agree on, which is why `Message::Raft` carries Raft messages whose command type is `Request`. `ClientReply` answers one request, naming its `seq`: either the airport's outputs, or "I am not the leader", with a guess at who is.
 
 **Rules.**
 - A node is written as if it ran alone on its own machine. It never reads a clock, opens a connection, touches a disk, starts a thread, or holds a reference to another node. Everything comes in through `step` and goes out as effects.
 - `Node` is the whole interface between a node and its host. The host calls the node. The node never calls the host and cannot tell what kind of host it has.
 - `step` must be harmless for a `Wake` that arrives early or late, and `next_wake` is a pure read.
-- `node` depends on `det`, `airport` and `raft`. Neither it nor anything it depends on may depend on `host`.
+- `node` may depend on `det`, `airport` and `raft`. Neither it nor anything it depends on may depend on `host`.
 - Nothing in `node` or `raft` is compiled differently for the browser.
 
 **Done when.** The types exist and derive what `det`'s types derive. A toy node written in a test (for example one that answers every message with the same message) implements the trait. A check in `just check` fails if `det`, `airport`, `raft` or `node` gains a dependency on `host`.
@@ -504,7 +499,7 @@ This piece is generic plumbing in one sense, but its fault injection is half of 
 #### C5. A seeded schedule of faults
 *By hand · Step 23 · Needs: C4 · Medium*
 
-**Build.** A generator that turns a seed and a difficulty level into a list of timed fault events: crash this replica, restart it, block these links, unblock them. The `Sim` adds them to its event list at the start of a run.
+**Build.** A generator that turns a seed and a difficulty level into a list of timed fault events: crash this replica, restart it, block these links, unblock them. The `Sim` adds them to its event list at the start of a run. Fault events change what the `Sim` does and never reach a node as a message. The same events are what the web page's fault buttons will inject by hand in Phase 3.
 
 **Rules.**
 - Three levels, in the spirit of the TigerBeetle demo:
@@ -628,7 +623,8 @@ pub enum ClientEffect { Send { to: NodeId, request: Request }, Done { outputs: V
 **Build.** A node, in `crates/host`, that holds one group client. It is given a `Scenario`, submits its commands in order, and collects the outputs. Together with it, the function that builds a whole run: one driver and three replicas, each with its generator from the seed, handed to the `Sim`.
 
 **Rules.**
-- The driver is the only node that is not part of the system. It lives in `host` so that `node` holds nothing a real deployment would not ship.
+- The driver is the only node that is not part of the system. It stands in for the real-world sources of events, which in production would be clients of their own holding the same group client. It lives in `host` so that `node` holds nothing a real deployment would not ship.
+- The driver sends world events only, as commands. It never crashes a replica or touches the network: faults belong to the `Sim`.
 - The driver has a host like any other node, and its messages cross the `Sim`'s network like any others.
 - The `Sim` now holds nodes of two kinds. How it does so (an enum, or trait objects) is up to you, but a replica's read-only accessors must still be reachable through it.
 - The trace gains two events: the driver sent a request, and the driver received a reply.
@@ -774,7 +770,7 @@ All by hand. None is needed to finish Phase 2. Each is a self-contained thing to
 | H3 | A leader that steps down if it cannot reach a majority for a while. | Stops a cut-off leader accepting proposals it can never commit. |
 | H4 | Discarding old log entries, with a saved copy of the airport and the duplicate table. | Needs `Airport` to be saveable, and a new message for followers that are too far behind. The largest of these. |
 | H5 | A second client (a second driver with its own `ClientId`) sending its own commands at the same time. | Exercises one table row per client. The "same answer as one airport" rule has to be restated: replay the agreed log through a fresh airport and compare. |
-| H6 | A production host: a second binary that runs one node per process, with messages over TCP, the machine's clock, and `Durable` in a file. Three processes make one airport, and a fourth plays the client. | It is the proof that the nodes are what they claim to be. It needs a way to turn `Message` into bytes, and a crate of its own that is exempt from the determinism ban, since it must read a real clock. Nothing in `node` or `raft` should need to change, and if something does, that is the finding. |
+| H6 | A production host: a second binary that runs one node per process, with messages over TCP, the machine's clock, and `Durable` in a file. The binary is the same for every kind of node; which node it runs, and the addresses of its peers, come from configuration. Three processes make one airport, and a fourth plays the client, sending a scenario's commands as the driver does. | It is the proof that the nodes are what they claim to be. It needs a way to turn `Message` into bytes, and a crate of its own that is exempt from the determinism ban, since it must read a real clock. Nothing in `node` or `raft` should need to change, and if something does, that is the finding. Where airport time comes from in production is out of scope (section 5), so the client sends the scenario's own `AdvanceTime` commands. |
 
 ## 8. Finished when
 
@@ -926,7 +922,7 @@ host        Sim       one per run: clock, queue, fake network, faults, checkers,
             Driver    a node for the simulation only: a GroupClient and a scenario
   |  a host drives its node through the Node trait only
 node        Replica       a Node; could be a process of its own
-            GroupClient   not a node; held by whatever node commands an airport
+            GroupClient   not a node; held by any client that commands an airport
   |  a replica contains
 raft        Member<Request>   inputs in, effects out; no address of its own
 airport     Airport           apply a command, get outputs
@@ -971,4 +967,4 @@ step_host(id, input):
 
 ### 11.4 What a production host does instead
 
-The same job as `SimHost`, for one node, with nothing shared: read a message from the socket or wait until `next_wake`, call `step` with the machine's time, save the node's durable state to its file, then write each `Send` to the socket for its address. There is no `Sim`, because the real network and the operating system already do what it does. Nothing in the node changes. That is the whole point of the split, and ticket H6 is the test of it.
+The same job as `SimHost`, for one node, with nothing shared: read a message from the socket or wait until `next_wake`, call `step` with the machine's time, save the node's durable state to its file, then write each `Send` to the socket for its address. There is no `Sim`, because the real network and the operating system already do what it does. Nothing in the node changes, and the host does not change with the kind of node: a replica of an airport, a client, and later a replica of an area controller all run under the same production host. That is the whole point of the split, and ticket H6 is the test of it.

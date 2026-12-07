@@ -19,7 +19,7 @@ natively for seeded tests and as WebAssembly for the React demo. The full plan i
 - **`Sim`**: what the simulated hosts share: the one clock, the event queue, the fake network,
   faults and checkers. It stands where the real network stands in production.
 - **Group client**: numbers commands, finds the leader, resends. Not a node; held by whatever
-  node commands an airport (the scenario driver now, region control in Phase 4).
+  node commands an airport (the scenario driver now; any client in production).
 
 There is one implementation of every node; only the host differs between the demo and a
 real deployment. Never add a browser-only or simulation-only variant of anything in `raft` or
