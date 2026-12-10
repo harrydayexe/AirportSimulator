@@ -186,7 +186,7 @@ S2 is retired: `Seeds::child` was removed with the nested hosts. Every generator
 
 ### `sim.rs`, `host.rs` and the nodes (spec tickets A3, C2, C3, D1 to D4)
 
-H1, H3, H4, H5 and H16 to H18 are asserted or held by construction today. The rest are for when the code lands.
+H1, H3 to H5, H7 to H9 and H16 to H19 are asserted or held by construction today. The rest are for when the code lands.
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
@@ -208,6 +208,7 @@ H1, H3, H4, H5 and H16 to H18 are asserted or held by construction today. The re
 | H16 | `Sim` trace (C6) | INV | Recording the trace does not change the run. The `Sim` reads a node for the trace only through `Observe::view` and `Observe::describe`, which take shared references, and draws no random numbers for it. A run with the trace on ends in the same state as one with it off (test `the_trace_does_not_change_the_run`). |
 | H17 | `Trace::push` (C6) | PRE | Records are added in time order: `at` is not earlier than the last record's. |
 | H18 | `Sim::step` (E1a) | POST | Once a checker has failed the run, the `Sim` does nothing more: every later `step` returns the same `Failure` without popping an event or moving the clock. |
+| H19 | Replica (D1b) | POST | After every `step`, the last position applied equals its member's commit position: every committed entry has been applied, and nothing else. |
 
 ### Checkers (spec piece E)
 

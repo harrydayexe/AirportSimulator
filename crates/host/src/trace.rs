@@ -14,8 +14,8 @@
 
 use std::fmt;
 
-use det::{Ms, NodeId};
-use serde::Serialize;
+use det::{Index, Ms, NodeId};
+use serde::{Serialize, Serializer};
 
 /// One thing the `Sim` did or saw. `V` is what the nodes' views look like
 /// (`Observe::View`).
@@ -47,6 +47,16 @@ pub enum TraceEvent<V> {
         /// The node woken.
         node: NodeId,
     },
+    /// A node applied the entry at a log position: for a replica, to its
+    /// airport. One record per position, in order.
+    Applied {
+        /// The node that applied it.
+        node: NodeId,
+        /// The entry's position in the log.
+        index: Index,
+        /// The node's fingerprint straight after.
+        fingerprint: Fingerprint,
+    },
     /// After a step, a node's view differed from the one before: for a
     /// replica, its role or election term changed.
     Changed {
@@ -67,8 +77,34 @@ impl<V: fmt::Display> fmt::Display for TraceEvent<V> {
                 write!(f, "node {from} -> node {to}  delivered {message}")
             }
             TraceEvent::Woken { node } => write!(f, "node {node} woken"),
+            TraceEvent::Applied {
+                node,
+                index,
+                fingerprint,
+            } => write!(
+                f,
+                "node {node} applied entry {index}, fingerprint {fingerprint}"
+            ),
             TraceEvent::Changed { node, view } => write!(f, "node {node} is now {view}"),
         }
+    }
+}
+
+/// A node's fingerprint as the trace writes it: 16 hexadecimal digits, in
+/// its lines and in JSON alike, like a run's final fingerprint. JSON numbers
+/// would not do, since a browser cannot hold every 64-bit number exactly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fingerprint(pub u64);
+
+impl fmt::Display for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+
+impl Serialize for Fingerprint {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 
@@ -183,6 +219,14 @@ mod tests {
                 view: 7,
             },
         );
+        trace.push(
+            Ms(5),
+            TraceEvent::Applied {
+                node: NodeId(2),
+                index: Index(1),
+                fingerprint: Fingerprint(0xab),
+            },
+        );
         trace
     }
 
@@ -197,6 +241,7 @@ mod tests {
                 "        0 ms  node 1 -> node 2  sent hello",
                 "        5 ms  node 1 -> node 2  delivered hello",
                 "        5 ms  node 2 is now 7",
+                "        5 ms  node 2 applied entry 1, fingerprint 00000000000000ab",
             ]
         );
     }
@@ -209,7 +254,8 @@ mod tests {
                 r#"[{"at":0,"event":"woken","node":1},"#,
                 r#"{"at":0,"event":"sent","from":1,"to":2,"message":"hello"},"#,
                 r#"{"at":5,"event":"delivered","from":1,"to":2,"message":"hello"},"#,
-                r#"{"at":5,"event":"changed","node":2,"view":7}]"#,
+                r#"{"at":5,"event":"changed","node":2,"view":7},"#,
+                r#"{"at":5,"event":"applied","node":2,"index":1,"fingerprint":"00000000000000ab"}]"#,
             )
         );
     }

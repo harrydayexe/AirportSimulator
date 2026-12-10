@@ -14,9 +14,9 @@
 //! Nothing in this crate may depend on `host`, so the code a real deployment
 //! would ship is exactly the code the simulation tests.
 //!
-//! The [`Replica`] is the first node (ticket D1a: it carries its Raft
-//! member's messages; D1b gives it an airport). The group client arrives
-//! with ticket D3.
+//! The [`Replica`] is the first node: it carries its Raft member's messages
+//! (ticket D1a), applies what the member commits to its airport and answers
+//! clients' requests (D1b). The group client arrives with ticket D3.
 
 pub mod effect;
 pub mod input;
@@ -27,4 +27,4 @@ pub mod replica;
 pub use effect::Effect;
 pub use input::Input;
 pub use node::Node;
-pub use replica::{AirportMessage, Replica};
+pub use replica::{AirportMessage, Applied, Replica};

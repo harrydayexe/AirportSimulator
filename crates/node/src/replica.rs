@@ -1,31 +1,66 @@
 //! The [`Replica`]: a node that holds one copy of an airport.
 //!
 //! A replica owns a Raft member whose commands are client [`Request`]s, and
-//! carries that member's messages: a [`Message::Raft`] from another replica
-//! of its airport goes in as a Raft message, a wake goes in as a wake, and
-//! every message the member wants sent comes out as a [`Effect::Send`]
-//! carrying [`Message::Raft`]. Ticket D1b adds the airport and answers
-//! client requests; until then a replica only takes part in elections.
+//! an [`Airport`] built from what that member commits. It carries the
+//! member's messages: a [`Message::Raft`] from another replica of its airport
+//! goes in as a Raft message, a wake goes in as a wake, and every message the
+//! member wants sent comes out as a [`Effect::Send`] carrying
+//! [`Message::Raft`].
+//!
+//! A client's [`Message::Request`] is proposed to the member. A member that
+//! is not leader refuses it, and the replica tells the client which replica
+//! to try instead. Every entry the member commits is applied to the airport,
+//! in order, and the leader that took the request answers the client with
+//! the airport's outputs. Duplicate requests are not filtered yet (ticket
+//! D2): every committed request is applied.
 //!
 //! There is one implementation of the replica. The simulated host runs it in
 //! the same program as the other replicas; a production host would run it
 //! alone on its own machine. It cannot tell which.
-use airport::{Command, Output};
-use det::{Config, Durable, Entry, Ms, NodeId, Rng, Status};
+use std::collections::BTreeMap;
+
+use airport::{Airport, AirportConfig, Command, ConfigError, Output};
+use det::{Config, Durable, Entry, Index, Ms, NodeId, Payload, Rng, Role, Status, Term};
 use raft::Member;
 
 use crate::{
     effect::Effect,
     input::Input,
-    message::{Message, Request},
+    message::{ClientReply, Message, Request},
     node::Node,
 };
 
 /// What replicas of an airport and their clients send one another.
 pub type AirportMessage = Message<Command, Output>;
 
+/// The last log position a replica has applied, and its airport's
+/// fingerprint straight after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Applied {
+    /// The position; 0 when nothing has been applied.
+    pub index: Index,
+    /// The fingerprint of the airport after applying `index`; that of a
+    /// brand new airport when `index` is 0.
+    pub fingerprint: u64,
+}
+
+/// A client waiting for the answer to a request this replica took as leader.
+#[derive(Clone, Copy, Debug)]
+struct Waiting {
+    /// The address the request came from.
+    client: NodeId,
+    /// The election term in which this replica's member stored it. The entry
+    /// applied at its position is the request only if it has this term.
+    term: Term,
+}
+
 /// One copy of an airport, as a node: a Raft member agreeing on client
-/// requests with the other replicas of the same airport.
+/// requests with the other replicas of the same airport, and the airport
+/// built from what they agree.
+///
+/// Only the member's [`Durable`] survives a crash. The airport and
+/// everything else here start again from nothing and are rebuilt from the
+/// log as the member commits it again.
 pub struct Replica {
     /// This replica's address, which is also its member's name.
     id: NodeId,
@@ -34,33 +69,61 @@ pub struct Replica {
     peers: Vec<NodeId>,
     /// The agreement logic, with its log of requests.
     member: Member<Request<Command>>,
+    /// The airport, changed only by applying committed entries in order,
+    /// starting from a brand new one (H9).
+    airport: Airport,
+    /// The airport's fingerprint after each position applied: element `i`
+    /// is the one after position `i + 1`. Its length is the last position
+    /// applied.
+    fingerprints: Vec<u64>,
+    /// For each log position at which this replica, as leader, stored a
+    /// request: who to answer once it is applied. Kept in memory only, and
+    /// emptied as positions are applied.
+    waiting: BTreeMap<Index, Waiting>,
+}
+
+/// The position of the last of `len` entries; 0 for none.
+fn to_index(len: usize) -> Index {
+    Index(u64::try_from(len).expect("log length fits in u64"))
 }
 
 impl Replica {
     /// A replica at time `now`, whose member starts from `durable` (all
-    /// zeros and empty for a brand new replica). `peers` are the other
-    /// replicas of its airport, `config` its member's timings, and `rng` the
-    /// generator its host derived for it.
+    /// zeros and empty for a brand new replica) and whose airport starts
+    /// brand new from `airport`, whatever `durable` holds. `peers` are the
+    /// other replicas of its airport, `config` its member's timings, and
+    /// `rng` the generator its host derived for it.
+    ///
+    /// # Errors
+    /// If `airport` is not a valid airport ([`Airport::new`]).
     ///
     /// # Panics
     /// If `peers` contains `id`, or `config` or `durable` is not valid. All
     /// are bugs in whoever builds the replica.
-    #[must_use]
     pub fn new(
         id: NodeId,
         peers: Vec<NodeId>,
         config: Config,
+        airport: AirportConfig,
         durable: Durable<Request<Command>>,
         rng: Rng,
         now: Ms,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         // N1, checked again by the member: a replica is not its own peer.
         assert!(
             !peers.contains(&id),
             "replica {id}: listed among its own peers"
         );
+        let airport = Airport::new(airport)?;
         let member = Member::new(id, peers.clone(), config, durable, rng, now);
-        Self { id, peers, member }
+        Ok(Self {
+            id,
+            peers,
+            member,
+            airport,
+            fingerprints: Vec::new(),
+            waiting: BTreeMap::new(),
+        })
     }
 
     /// The other replicas of this airport.
@@ -69,7 +132,8 @@ impl Replica {
         &self.peers
     }
 
-    /// The member's role and election term, for checkers and the web view.
+    /// The member's role, election term and commit position, for checkers
+    /// and the web view.
     #[must_use]
     pub fn status(&self) -> Status {
         self.member.status()
@@ -81,32 +145,149 @@ impl Replica {
         self.member.log()
     }
 
-    /// Step the member and turn what it wants sent into the replica's own
-    /// effects.
+    /// The airport as the entries applied so far have made it, read-only.
+    #[must_use]
+    pub fn airport(&self) -> &Airport {
+        &self.airport
+    }
+
+    /// The last position applied and the airport's fingerprint after it.
+    #[must_use]
+    pub fn last_applied(&self) -> Applied {
+        Applied {
+            index: to_index(self.fingerprints.len()),
+            fingerprint: self
+                .fingerprints
+                .last()
+                .copied()
+                .unwrap_or_else(|| self.airport.fingerprint()),
+        }
+    }
+
+    /// The airport's fingerprint straight after position `index` was
+    /// applied, or `None` if it has not been (or `index` is 0).
+    #[must_use]
+    pub fn fingerprint_at(&self, index: Index) -> Option<u64> {
+        let i = usize::try_from(index.0.checked_sub(1)?).ok()?;
+        self.fingerprints.get(i).copied()
+    }
+
+    /// Hand a client's request to the member. A leader stores it, and this
+    /// replica remembers who to answer once it is applied; any other member
+    /// refuses it, and the client is told where to go instead.
+    fn propose(
+        &mut self,
+        now: Ms,
+        client: NodeId,
+        request: Request<Command>,
+    ) -> Vec<Effect<AirportMessage>> {
+        let effects = self.member.step(now, det::Input::Propose(request));
+        let refused = effects
+            .iter()
+            .any(|e| matches!(e, det::Effect::NotLeader { .. }));
+        if !refused {
+            // A member that takes a proposal is leader, and has stored it as
+            // the last entry of its log, in its own term.
+            let status = self.member.status();
+            let log = self.member.log();
+            let stored = log.last().map(|e| e.term);
+            assert!(
+                status.role == Role::Leader && stored == Some(status.term),
+                "replica {}: proposal taken by a {:?} whose last entry has term {stored:?}, not {}",
+                self.id,
+                status.role,
+                status.term
+            );
+            let waiting = Waiting {
+                client,
+                term: status.term,
+            };
+            self.waiting.insert(to_index(log.len()), waiting);
+        }
+        self.carry(effects, Some(client))
+    }
+
+    /// Step the member with anything but a proposal, and turn what it asks
+    /// for into the replica's own effects.
     fn step_member(
         &mut self,
         now: Ms,
         input: det::Input<Request<Command>>,
     ) -> Vec<Effect<AirportMessage>> {
-        let mut effects = Vec::new();
-        for effect in self.member.step(now, input) {
+        let effects = self.member.step(now, input);
+        self.carry(effects, None)
+    }
+
+    /// Turn what the member asks for, in order, into the replica's own
+    /// effects: its messages are sent on, its committed entries applied, and
+    /// a refusal goes back to `proposer`, the client whose request the
+    /// member was just given, if any.
+    fn carry(
+        &mut self,
+        effects: Vec<det::Effect<Request<Command>>>,
+        proposer: Option<NodeId>,
+    ) -> Vec<Effect<AirportMessage>> {
+        let mut carried = Vec::new();
+        for effect in effects {
             match effect {
-                det::Effect::Send { to, message } => effects.push(Effect::Send {
+                det::Effect::Send { to, message } => carried.push(Effect::Send {
                     to,
                     message: Message::Raft(message),
                 }),
-                // D1b applies committed entries to the airport. Until then
-                // the only ones a member can commit are its own empty
-                // entries, and there is nothing to apply.
-                det::Effect::Committed { .. } => {}
-                // O8: a member says this only in answer to a `Propose`, and
-                // a replica proposes nothing before D1b.
-                det::Effect::NotLeader { .. } => {
-                    unreachable!("replica {}: NotLeader with no proposal", self.id)
+                det::Effect::Committed { index, entry } => {
+                    carried.extend(self.apply(index, entry));
+                }
+                det::Effect::NotLeader { hint } => {
+                    // O8: a member says this only in answer to a proposal.
+                    let Some(client) = proposer else {
+                        unreachable!("replica {}: NotLeader with no proposal", self.id)
+                    };
+                    carried.push(Effect::Send {
+                        to: client,
+                        message: Message::Reply(ClientReply::NotLeader { hint }),
+                    });
                 }
             }
         }
-        effects
+        carried
+    }
+
+    /// Apply one committed entry to the airport and record the fingerprint
+    /// after it. Returns the answer to the client waiting for it, if this
+    /// replica took the request and is leader now.
+    ///
+    /// # Panics
+    /// If `index` is not the position after the last one applied (H9).
+    fn apply(
+        &mut self,
+        index: Index,
+        entry: Entry<Request<Command>>,
+    ) -> Option<Effect<AirportMessage>> {
+        // H9: committed entries arrive in order, each once, from position 1.
+        let expected = self.last_applied().index.0 + 1;
+        assert_eq!(
+            index,
+            Index(expected),
+            "replica {}: H9: entry {index} committed after {}",
+            self.id,
+            expected - 1
+        );
+        let waiting = self.waiting.remove(&index);
+        let applied = match entry.payload {
+            // A new leader's empty entry changes nothing.
+            Payload::Noop => None,
+            Payload::Command(request) => Some((request.seq, self.airport.apply(&request.command))),
+        };
+        self.fingerprints.push(self.airport.fingerprint());
+        let (seq, outputs) = applied?;
+        // Only the leader answers, and only a client whose request it saw
+        // arrive. The entry at this position may since have been replaced
+        // by another leader's, in which case it is not that client's.
+        let waiting = waiting.filter(|w| w.term == entry.term)?;
+        (self.member.status().role == Role::Leader).then_some(Effect::Send {
+            to: waiting.client,
+            message: Message::Reply(ClientReply::Done { seq, outputs }),
+        })
     }
 }
 
@@ -121,7 +302,7 @@ impl Node for Replica {
     /// If a [`Message::Raft`] comes from a node that is not another replica
     /// of this airport (H7), or the member's own checks fail. Both are bugs.
     fn step(&mut self, now: Ms, input: Input<AirportMessage>) -> Vec<Effect<AirportMessage>> {
-        match input {
+        let effects = match input {
             Input::Wake => self.step_member(now, det::Input::Wake),
             Input::Message {
                 from,
@@ -135,12 +316,24 @@ impl Node for Replica {
                 );
                 self.step_member(now, det::Input::Message { from, message })
             }
-            // D1b answers requests. Until then a replica ignores clients.
             Input::Message {
-                message: Message::Request(_) | Message::Reply(_),
+                from,
+                message: Message::Request(request),
+            } => self.propose(now, from, request),
+            // A replica sends no requests, so it has no replies to wait for.
+            Input::Message {
+                message: Message::Reply(_),
                 ..
             } => Vec::new(),
-        }
+        };
+        // H19: every entry the member has committed has been applied.
+        assert_eq!(
+            self.last_applied().index,
+            self.member.status().commit,
+            "replica {}: H19: applied up to a position other than the commit position",
+            self.id
+        );
+        effects
     }
 
     /// H8: always the member's own.
@@ -161,16 +354,84 @@ mod tests {
     use super::*;
     use crate::message::ClientReply;
 
-    /// Replica 1 of three, brand new at time 0.
-    fn replica() -> Replica {
+    /// The address the tests' client sends from.
+    const CLIENT: NodeId = NodeId(9);
+
+    fn new_airport() -> Airport {
+        Airport::new(AirportConfig::single_runway()).unwrap()
+    }
+
+    /// Replica `id` of a group with `peers`, at the single-runway airport,
+    /// starting from `durable` at time 0.
+    fn replica_with(id: u32, peers: &[u32], durable: Durable<Request<Command>>) -> Replica {
         Replica::new(
-            NodeId(1),
-            vec![NodeId(2), NodeId(3)],
+            NodeId(id),
+            peers.iter().copied().map(NodeId).collect(),
             Config::default(),
-            Durable::new(Term(0), None, Vec::new()),
+            AirportConfig::single_runway(),
+            durable,
             Rng::new(7),
             Ms(0),
         )
+        .unwrap()
+    }
+
+    fn empty() -> Durable<Request<Command>> {
+        Durable::new(Term(0), None, Vec::new())
+    }
+
+    /// Replica 1 of three, brand new at time 0.
+    fn replica() -> Replica {
+        replica_with(1, &[2, 3], empty())
+    }
+
+    /// The `n`th sequence number of a client, counting from 1.
+    fn seq(n: u32) -> Seq {
+        (0..n).fold(Seq::default(), |s, _| s.next())
+    }
+
+    /// Request number `n` of client `client`.
+    fn request(client: u32, n: u32, command: Command) -> Request<Command> {
+        Request {
+            client: ClientId(client),
+            seq: seq(n),
+            command,
+        }
+    }
+
+    fn landing(flight: &str) -> Command {
+        Command::RequestLanding {
+            flight: flight.into(),
+            aircraft: "A320".into(),
+            earliest_ms: 0,
+        }
+    }
+
+    /// `request` arriving from the tests' client.
+    fn from_client(request: Request<Command>) -> Input<AirportMessage> {
+        Input::Message {
+            from: CLIENT,
+            message: Message::Request(request),
+        }
+    }
+
+    /// A Raft message from `from`.
+    fn raft(
+        from: u32,
+        term: u64,
+        command: MessageCommand<Request<Command>>,
+    ) -> Input<AirportMessage> {
+        Input::Message {
+            from: NodeId(from),
+            message: Message::Raft(RaftMessage::new(Term(term), command)),
+        }
+    }
+
+    fn entry(term: u64, payload: Payload<Request<Command>>) -> Entry<Request<Command>> {
+        Entry {
+            term: Term(term),
+            payload,
+        }
     }
 
     fn vote_request(term: u64) -> AirportMessage {
@@ -188,6 +449,30 @@ mod tests {
     fn time_out(r: &mut Replica) -> (Ms, Vec<Effect<AirportMessage>>) {
         let at = r.next_wake().expect("a follower always has a deadline");
         (at, r.step(at, Input::Wake))
+    }
+
+    /// Replica 1 of three, made leader by replica 3's vote, and the time.
+    fn leader() -> (Replica, Ms) {
+        let mut r = replica();
+        let (at, _) = time_out(&mut r);
+        let term = r.status().term.0;
+        let _ = r.step(
+            at,
+            raft(3, term, MessageCommand::VoteReply { granted: true }),
+        );
+        assert_eq!(r.status().role, Role::Leader);
+        (r, at)
+    }
+
+    /// Every reply among `effects`, with its address.
+    fn replies(effects: &[Effect<AirportMessage>]) -> Vec<(NodeId, &ClientReply<Output>)> {
+        effects
+            .iter()
+            .filter_map(|Effect::Send { to, message }| match message {
+                Message::Reply(reply) => Some((*to, reply)),
+                Message::Raft(_) | Message::Request(_) => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -241,16 +526,7 @@ mod tests {
     fn votes_from_a_majority_make_it_leader_and_it_sends_heartbeats() {
         let mut r = replica();
         let (at, _) = time_out(&mut r);
-        let effects = r.step(
-            at,
-            Input::Message {
-                from: NodeId(3),
-                message: Message::Raft(RaftMessage::new(
-                    Term(1),
-                    MessageCommand::VoteReply { granted: true },
-                )),
-            },
-        );
+        let effects = r.step(at, raft(3, 1, MessageCommand::VoteReply { granted: true }));
         assert_eq!(r.status().role, Role::Leader);
         assert!(!effects.is_empty());
         for effect in &effects {
@@ -271,25 +547,289 @@ mod tests {
     }
 
     #[test]
-    fn requests_and_replies_are_ignored_for_now() {
+    fn a_new_replica_has_a_new_airport_and_has_applied_nothing() {
+        let r = replica();
+        assert_eq!(r.airport(), &new_airport());
+        assert_eq!(
+            r.last_applied(),
+            Applied {
+                index: Index(0),
+                fingerprint: new_airport().fingerprint(),
+            }
+        );
+        assert_eq!(r.fingerprint_at(Index(0)), None);
+        assert_eq!(r.fingerprint_at(Index(1)), None);
+    }
+
+    #[test]
+    fn an_invalid_airport_is_refused() {
+        let no_runways = AirportConfig::new("Nowhere", Vec::new());
+        let result = Replica::new(
+            NodeId(1),
+            vec![NodeId(2)],
+            Config::default(),
+            no_runways,
+            empty(),
+            Rng::new(7),
+            Ms(0),
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn replies_are_ignored() {
         let mut r = replica();
         let wake = r.next_wake();
-        let request = Message::Request(Request {
-            client: ClientId(1),
-            seq: Seq::default().next(),
-            command: Command::AdvanceTime { now_ms: 0 },
-        });
         let reply = Message::Reply(ClientReply::NotLeader { hint: None });
-        for message in [request, reply] {
-            let input = Input::Message {
-                from: NodeId(9),
-                message,
-            };
-            assert_eq!(r.step(Ms(5), input), []);
-        }
+        let input = Input::Message {
+            from: CLIENT,
+            message: reply,
+        };
+        assert_eq!(r.step(Ms(5), input), []);
         assert_eq!(r.status().role, Role::Follower);
         assert_eq!(r.next_wake(), wake);
         assert!(r.log().is_empty());
+    }
+
+    #[test]
+    fn a_follower_that_knows_no_leader_refuses_a_request_with_no_hint() {
+        let mut r = replica();
+        let effects = r.step(Ms(5), from_client(request(1, 1, landing("BA1"))));
+        assert_eq!(
+            effects,
+            [Effect::Send {
+                to: CLIENT,
+                message: Message::Reply(ClientReply::NotLeader { hint: None }),
+            }]
+        );
+        assert!(r.log().is_empty());
+        assert_eq!(r.last_applied().index, Index(0));
+    }
+
+    #[test]
+    fn a_follower_points_the_client_at_the_leader_it_last_heard_from() {
+        let mut r = replica();
+        let heartbeat = MessageCommand::AppendEntries {
+            prev_index: Index(0),
+            prev_term: Term(0),
+            entries: Vec::new(),
+            leader_commit: Index(0),
+        };
+        let _ = r.step(Ms(5), raft(2, 1, heartbeat));
+        let effects = r.step(Ms(6), from_client(request(1, 1, landing("BA1"))));
+        assert_eq!(
+            replies(&effects),
+            [(
+                CLIENT,
+                &ClientReply::NotLeader {
+                    hint: Some(NodeId(2))
+                }
+            )]
+        );
+        assert!(r.log().is_empty());
+    }
+
+    #[test]
+    fn a_lone_leader_applies_a_request_and_answers_at_once() {
+        let mut r = replica_with(1, &[], empty());
+        let (at, effects) = time_out(&mut r);
+        assert_eq!(effects, []);
+        // Its empty entry is committed and applied, and changes nothing.
+        let fresh = new_airport().fingerprint();
+        assert_eq!(
+            r.last_applied(),
+            Applied {
+                index: Index(1),
+                fingerprint: fresh,
+            }
+        );
+
+        let mut expected = new_airport();
+        for (n, command) in [landing("BA1"), Command::AdvanceTime { now_ms: 600_000 }]
+            .into_iter()
+            .enumerate()
+        {
+            let n = u32::try_from(n).unwrap() + 1;
+            let outputs = expected.apply(&command);
+            let effects = r.step(at, from_client(request(4, n, command)));
+            assert_eq!(
+                effects,
+                [Effect::Send {
+                    to: CLIENT,
+                    message: Message::Reply(ClientReply::Done {
+                        seq: seq(n),
+                        outputs
+                    }),
+                }]
+            );
+            assert_eq!(r.airport(), &expected);
+            assert_eq!(
+                r.fingerprint_at(Index(u64::from(n) + 1)),
+                Some(expected.fingerprint())
+            );
+        }
+        assert_eq!(r.last_applied().index, Index(3));
+        assert_eq!(r.last_applied().fingerprint, expected.fingerprint());
+        assert_eq!(r.fingerprint_at(Index(1)), Some(fresh));
+        assert_eq!(r.fingerprint_at(Index(4)), None);
+    }
+
+    #[test]
+    fn a_leader_answers_once_a_majority_holds_the_request() {
+        let (mut r, at) = leader();
+        let effects = r.step(at, from_client(request(1, 1, landing("BA1"))));
+        // Sent on to both followers, and not yet answered.
+        assert_eq!(effects.len(), 2);
+        assert_eq!(replies(&effects), []);
+        assert_eq!(r.log().len(), 2);
+        assert_eq!(r.last_applied().index, Index(0));
+
+        let ack = MessageCommand::AppendReply {
+            success: true,
+            last_match_index: Index(2),
+        };
+        let effects = r.step(at, raft(2, 1, ack));
+        let mut expected = new_airport();
+        let outputs = expected.apply(&landing("BA1"));
+        assert_eq!(
+            replies(&effects),
+            [(
+                CLIENT,
+                &ClientReply::Done {
+                    seq: seq(1),
+                    outputs
+                }
+            )]
+        );
+        assert_eq!(r.last_applied().index, Index(2));
+        assert_eq!(r.airport(), &expected);
+    }
+
+    #[test]
+    fn a_follower_applies_what_the_leader_commits_and_answers_no_one() {
+        let mut r = replica();
+        let append = MessageCommand::AppendEntries {
+            prev_index: Index(0),
+            prev_term: Term(0),
+            entries: vec![
+                entry(1, Payload::Noop),
+                entry(1, Payload::Command(request(1, 1, landing("BA1")))),
+            ],
+            leader_commit: Index(2),
+        };
+        let effects = r.step(Ms(5), raft(2, 1, append));
+        assert_eq!(
+            effects,
+            [Effect::Send {
+                to: NodeId(2),
+                message: Message::Raft(RaftMessage::new(
+                    Term(1),
+                    MessageCommand::AppendReply {
+                        success: true,
+                        last_match_index: Index(2),
+                    }
+                )),
+            }]
+        );
+        let mut expected = new_airport();
+        let _ = expected.apply(&landing("BA1"));
+        assert_eq!(r.airport(), &expected);
+        assert_eq!(
+            r.fingerprint_at(Index(1)),
+            Some(new_airport().fingerprint())
+        );
+        assert_eq!(r.fingerprint_at(Index(2)), Some(expected.fingerprint()));
+    }
+
+    #[test]
+    fn a_leader_that_never_saw_the_request_arrive_stays_silent() {
+        // A lone replica restarted with a request in its log from term 1.
+        let log = vec![entry(1, Payload::Command(request(1, 1, landing("BA1"))))];
+        let mut r = replica_with(1, &[], Durable::new(Term(1), None, log));
+        let (_, effects) = time_out(&mut r);
+        assert_eq!(r.status().role, Role::Leader);
+        assert_eq!(effects, []);
+        // Applied all the same: the request, then the new leader's empty entry.
+        let mut expected = new_airport();
+        let _ = expected.apply(&landing("BA1"));
+        assert_eq!(r.last_applied().index, Index(2));
+        assert_eq!(r.airport(), &expected);
+    }
+
+    #[test]
+    fn a_leader_that_lost_its_leadership_before_applying_stays_silent() {
+        let (mut r, at) = leader();
+        let _ = r.step(at, from_client(request(1, 1, landing("BA1"))));
+        // Replica 2 leads term 2 with the request in its log, and commits it.
+        let append = MessageCommand::AppendEntries {
+            prev_index: Index(2),
+            prev_term: Term(1),
+            entries: vec![entry(2, Payload::Noop)],
+            leader_commit: Index(3),
+        };
+        let effects = r.step(at, raft(2, 2, append));
+        assert_eq!(r.status().role, Role::Follower);
+        assert_eq!(r.last_applied().index, Index(3));
+        assert_eq!(replies(&effects), []);
+        let mut expected = new_airport();
+        let _ = expected.apply(&landing("BA1"));
+        assert_eq!(r.airport(), &expected);
+    }
+
+    #[test]
+    fn a_request_replaced_by_another_leaders_is_not_answered_for() {
+        let (mut r, at) = leader();
+        // Client 9's two requests, stored at positions 2 and 3 in term 1.
+        let _ = r.step(at, from_client(request(1, 1, landing("BA1"))));
+        let _ = r.step(at, from_client(request(1, 2, landing("BA2"))));
+        // Replica 2, leader of term 2, replaces them with its empty entry and
+        // a request of client 2's at position 3.
+        let other = request(2, 1, landing("AF7"));
+        let append = MessageCommand::AppendEntries {
+            prev_index: Index(1),
+            prev_term: Term(1),
+            entries: vec![entry(2, Payload::Noop), entry(2, Payload::Command(other))],
+            leader_commit: Index(0),
+        };
+        let _ = r.step(at, raft(2, 2, append));
+        assert_eq!(r.log().len(), 3);
+        // Replica 1 leads again in term 3 and commits everything.
+        let (at, _) = time_out(&mut r);
+        let _ = r.step(at, raft(3, 3, MessageCommand::VoteReply { granted: true }));
+        assert_eq!(r.status().role, Role::Leader);
+        let ack = MessageCommand::AppendReply {
+            success: true,
+            last_match_index: Index(4),
+        };
+        let effects = r.step(at, raft(3, 3, ack));
+        assert_eq!(r.last_applied().index, Index(4));
+        // Position 3 holds client 2's request, not the one client 9 sent.
+        assert_eq!(replies(&effects), []);
+        let mut expected = new_airport();
+        let _ = expected.apply(&landing("AF7"));
+        assert_eq!(r.airport(), &expected);
+    }
+
+    #[test]
+    fn the_same_request_committed_twice_is_applied_twice_for_now() {
+        let twice = vec![
+            entry(1, Payload::Noop),
+            entry(1, Payload::Command(request(1, 1, landing("BA1")))),
+            entry(1, Payload::Command(request(1, 1, landing("BA1")))),
+        ];
+        let mut r = replica();
+        let append = MessageCommand::AppendEntries {
+            prev_index: Index(0),
+            prev_term: Term(0),
+            entries: twice,
+            leader_commit: Index(3),
+        };
+        let _ = r.step(Ms(5), raft(2, 1, append));
+        let mut expected = new_airport();
+        let _ = expected.apply(&landing("BA1"));
+        let _ = expected.apply(&landing("BA1"));
+        assert_eq!(r.airport(), &expected);
+        assert_eq!(r.airport().stats().rejected, 1);
     }
 
     #[test]
@@ -321,26 +861,12 @@ mod tests {
     #[test]
     #[should_panic(expected = "among its own peers")]
     fn a_replica_is_not_its_own_peer() {
-        let _ = Replica::new(
-            NodeId(1),
-            vec![NodeId(1), NodeId(2)],
-            Config::default(),
-            Durable::new(Term(0), None, Vec::new()),
-            Rng::new(7),
-            Ms(0),
-        );
+        let _ = replica_with(1, &[1, 2], empty());
     }
 
     #[test]
     fn a_replica_alone_elects_itself() {
-        let mut r = Replica::new(
-            NodeId(1),
-            Vec::new(),
-            Config::default(),
-            Durable::new(Term(0), None, Vec::new()),
-            Rng::new(7),
-            Ms(0),
-        );
+        let mut r = replica_with(1, &[], empty());
         let (_, effects) = time_out(&mut r);
         assert_eq!(effects, []);
         assert_eq!(r.status().role, Role::Leader);

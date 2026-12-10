@@ -64,10 +64,12 @@ fn two_groups_in_one_run_each_have_their_own_terms() {
             id,
             peers.iter().copied().map(NodeId).collect(),
             Config::default(),
+            common::airport(),
             Durable::new(Term(0), None, Vec::new()),
             seeds.rng(Stream::Node { id, life: 0 }),
             Ms(0),
         )
+        .unwrap()
     };
     let nodes = vec![replica(1, &[2]), replica(2, &[1]), replica(7, &[])];
     let mut sim = Sim::new(seeds, common::DELAY, nodes);
