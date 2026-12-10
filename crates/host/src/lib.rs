@@ -9,21 +9,45 @@
 //! a production host can run the same node on its own machine with a real
 //! network and clock.
 //!
-//! Until the replicas arrive, the host runs a single airport: it turns a
-//! scenario written as JSON into the outputs of that airport, also as JSON.
-//! Both wrappers go through the functions here, so the command line and the
-//! browser run exactly the same code.
+//! A replicated run ([`run::build`]) is the replicas of one airport and a
+//! [`driver::Driver`], the one node that exists only in the simulation: it
+//! plays a scenario's commands at the replicas, standing in for the
+//! real-world sources of events. A replica's host can crash it, keeping only
+//! its durable state (its fake disk), and later build it again from that
+//! state ([`event::Event::Crash`], [`event::Event::Restart`]). Every message
+//! crosses the [`network::Network`], which can delay, lose or repeat it, and
+//! drops it if its link is blocked ([`event::Event::Block`]). A seeded
+//! [`faults::Schedule`] at a chosen [`faults::Level`] does all of this to a
+//! run ([`run::build_with_faults`]), and ends in a heal. A [`trial::Trial`]
+//! is one such run of a short scenario, fixed by a seed, a level and a
+//! number of replicas: what the command line sweeps seed after seed.
+//!
+//! The wrappers run a single airport, turning a scenario written as JSON
+//! into the outputs of that airport, also as JSON; and they replay a trial
+//! with its trace on ([`trial::Replay`], [`replay_json`]). Both go through
+//! the functions here, so the command line and the browser run exactly the
+//! same code. Built with the `mistakes` feature, both can also play a trial
+//! broken on purpose by a switch of spec ticket E4 ([`mistakes`]).
 
 mod hash;
 pub use airport;
 pub use node;
 pub use raft;
+pub mod checker;
 pub mod clock;
+pub mod driver;
 pub mod event;
+pub mod faults;
 pub mod host;
+pub mod mistakes;
+pub mod network;
+pub mod observe;
 pub mod queue;
+pub mod run;
 pub mod seeds;
 pub mod sim;
+pub mod trace;
+pub mod trial;
 
 use airport::scenario::{self, RunResult, Scenario};
 
@@ -83,6 +107,26 @@ pub fn run_scenario(scenario_json: &str) -> Result<RunResult, String> {
 pub fn run_scenario_json(scenario_json: &str) -> Result<String, String> {
     let result = run_scenario(scenario_json)?;
     serde_json::to_string(&result).map_err(|e| e.to_string())
+}
+
+/// The trial of `seed` at the fault level named `level` (`calm`, `rough` or
+/// `hostile`), with [`trial::Trial::REPLICAS`] replicas and the switches of
+/// spec ticket E4 numbered in `mistakes` on, played with its trace on: its
+/// [`trial::Replay`] as JSON. `mistakes` is empty but for a build made to
+/// show a mistake ([`mistakes`]).
+///
+/// # Errors
+/// Returns a message if `level` names no level, or `mistakes` a switch this
+/// build does not have (in a normal build, any at all).
+///
+/// # Panics
+/// If an assertion in the code stops the run.
+pub fn replay_json(seed: u64, level: &str, mistakes: &[u32]) -> Result<String, String> {
+    let trial = trial::Trial {
+        mistakes: mistakes::Switches::of(mistakes)?,
+        ..trial::Trial::new(seed, level.parse()?)
+    };
+    Ok(trial.replay().to_json())
 }
 
 #[cfg(test)]
@@ -209,6 +253,41 @@ mod tests {
             assert!(message.starts_with("invalid airport: "), "{message}");
             assert!(message.contains(&error.to_string()), "{message}");
         }
+    }
+
+    #[test]
+    fn a_replay_names_its_level() {
+        let json = replay_json(5, "calm", &[]).unwrap();
+        let trial = trial::Trial::new(5, faults::Level::Calm);
+        assert_eq!(json, trial.replay().to_json());
+        assert_eq!(
+            replay_json(5, "stormy", &[]).unwrap_err(),
+            "stormy is not a level: calm, rough or hostile"
+        );
+    }
+
+    #[test]
+    fn a_replay_plays_with_the_switches_asked_for() {
+        // Switch 1 of spec ticket E4, caught at once at the hostile level.
+        let json = replay_json(0, "hostile", &[1]).unwrap();
+        let trial = trial::Trial {
+            mistakes: mistakes::Switches::of(&[1]).unwrap(),
+            ..trial::Trial::new(0, faults::Level::Hostile)
+        };
+        assert_eq!(json, trial.replay().to_json());
+        let replay: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(replay["mistakes"], serde_json::json!([1]));
+        assert_eq!(replay["end"]["outcome"], "failed");
+        assert_eq!(
+            replay_json(0, "hostile", &[11]).unwrap_err(),
+            "there is no switch 11: the switches are 1 to 10"
+        );
+        // With no switch, the same seed passes, and its JSON says nothing
+        // of switches.
+        let plain: serde_json::Value =
+            serde_json::from_str(&replay_json(0, "hostile", &[]).unwrap()).unwrap();
+        assert_eq!(plain["end"]["outcome"], "passed");
+        assert!(plain.get("mistakes").is_none());
     }
 
     #[test]

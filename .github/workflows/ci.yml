@@ -36,6 +36,27 @@ jobs:
           tool: just
       # The ban list still catches one of each banned item.
       - run: just check-ban
+      # A normal build has none of E4's deliberate mistakes in it.
+      - run: just check-no-mistakes
+
+  seeds:
+    name: Seeds (a few hundred at each fault level, and E4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      # Plays 300 seeds at each level in a release build. The first seed that
+      # breaks a rule fails the job, printed with the rule and the command
+      # that replays it with the trace on.
+      - run: just seeds 300
+      # E4: every deliberate mistake is caught. They also run in the Rust
+      # job's `cargo test`; here they print which checker caught each, and
+      # at which seed.
+      - run: cargo test --release -p host --test mistakes -- --nocapture
 
   web:
     name: Web (wasm, typecheck, test, build)
@@ -55,6 +76,8 @@ jobs:
         working-directory: web
       - run: just wasm
       - run: cargo clippy -p airport-sim-wasm --target wasm32-unknown-unknown -- -D warnings
+      # The build that shows E4's mistakes in the browser (`just dev-mistakes`).
+      - run: cargo clippy -p airport-sim-wasm --target wasm32-unknown-unknown --features mistakes -- -D warnings
       - run: bun run typecheck
         working-directory: web
       - run: bun test

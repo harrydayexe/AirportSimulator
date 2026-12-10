@@ -2,7 +2,8 @@
 use det::{ClientId, NodeId, seq::Seq};
 
 /// Everything one node can say to another. Grows as the tickets land.
-#[derive(Debug, PartialEq, Eq, Hash)]
+/// Cloned only by a network that delivers a message twice.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Message<C, O> {
     /// Replica to replica message, in the same group.
     Raft(det::objects::Message<Request<C>>),
@@ -12,8 +13,8 @@ pub enum Message<C, O> {
     Reply(ClientReply<O>),
 }
 
-/// What a client asks of an airport.
-#[derive(Debug, PartialEq, Eq, Hash)]
+/// What a client asks of an airport. Cloned by the Raft member that stores it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Request<C> {
     /// The ID of the client sending the request.
     pub client: ClientId,
@@ -24,7 +25,7 @@ pub struct Request<C> {
 }
 
 /// The reply to a client's [`Request`].
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ClientReply<O> {
     /// The request has been processed.
     Done {

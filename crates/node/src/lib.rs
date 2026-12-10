@@ -14,13 +14,24 @@
 //! Nothing in this crate may depend on `host`, so the code a real deployment
 //! would ship is exactly the code the simulation tests.
 //!
-//! The replica and the group client arrive with tickets D1 and D3.
+//! The [`Replica`] is the first node: it carries its Raft member's messages
+//! (ticket D1a), applies what the member commits to its airport and answers
+//! clients' requests (D1b), applying each request only once however often it
+//! is committed (D2). The [`GroupClient`] is not a node but the code
+//! any node holds to command an airport: it gets each command agreed by the
+//! replicas and hands back the outputs (D3).
 
+pub mod client;
 pub mod effect;
 pub mod input;
 pub mod message;
+#[cfg(feature = "mistakes")]
+pub mod mistakes;
 pub mod node;
+pub mod replica;
 
+pub use client::{ClientConfig, ClientEffect, ClientInput, GroupClient};
 pub use effect::Effect;
 pub use input::Input;
 pub use node::Node;
+pub use replica::{AirportMessage, Applied, ClientRow, ClientTable, Replica};

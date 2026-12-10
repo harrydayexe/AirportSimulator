@@ -20,6 +20,9 @@ enum Ping {
 impl Node for Pinger {
     type Message = Ping;
 
+    /// Nothing survives a crash: a pinger starts again from scratch.
+    type Durable = ();
+
     fn id(&self) -> NodeId {
         self.id
     }
@@ -52,6 +55,8 @@ impl Node for Pinger {
     fn next_wake(&self) -> Option<Ms> {
         Some(self.due)
     }
+
+    fn into_durable(self) {}
 }
 
 fn pinger() -> Pinger {

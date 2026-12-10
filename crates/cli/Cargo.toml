@@ -10,5 +10,17 @@ license.workspace = true
 [dependencies]
 host.workspace = true
 
+[dev-dependencies]
+# The deliberate mistakes of spec ticket E4, so that a test can break the
+# build on purpose and see `seeds` report it. A normal build has none.
+host = { workspace = true, features = ["mistakes"] }
+serde_json.workspace = true
+
 [lints]
 workspace = true
+
+[features]
+# The deliberate mistakes of spec ticket E4: `seeds` and `replay` take
+# `--mistake N`. For showing what a mistake does, never for a normal build
+# (`just seeds-mistake`).
+mistakes = ["host/mistakes"]

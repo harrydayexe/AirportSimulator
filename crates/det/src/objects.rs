@@ -5,7 +5,7 @@
 use crate::{Index, NodeId, Term};
 
 /// What a log entry carries.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Payload<C> {
     /// An empty entry a new leader adds in its own term so that entries left
     /// from earlier terms can be committed. Skipped when applying.
@@ -15,7 +15,7 @@ pub enum Payload<C> {
 }
 
 /// One position in the log.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Entry<C> {
     /// The election term of the leader that added the entry.
     pub term: Term,
@@ -147,9 +147,8 @@ pub enum Role {
     Leader,
 }
 
-/// A message between Raft members. A placeholder until the election and log-copying
-/// messages are added.
-#[derive(Debug, PartialEq, Eq, Hash)]
+/// A message between Raft members: the sender's term and what it says.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Message<C> {
     /// The term number of the sender.
     pub term: Term,
@@ -164,19 +163,39 @@ impl<C> Message<C> {
         Self { term, command }
     }
 
-    /// Checks the shape every message has, whoever sent it (O4, O5). Every
+    /// Checks the shape every message has, whoever sent it (O4, O5, O10). Every
     /// member runs this code, so a malformed message is a bug in the sender.
     ///
     /// # Panics
-    /// If the term is 0, or an `AppendEntries` has `prev_index` and
+    /// If the term is 0, a `RequestVote` has `last_log_index` and
+    /// `last_log_term` disagreeing about whether the log is empty or a last
+    /// term not below its own, or an `AppendEntries` has `prev_index` and
     /// `prev_term` disagreeing about the start of the log, or entries whose
     /// terms fall, start before `prev_term` or end after the message's term.
     pub fn assert_valid(&self) {
         assert!(self.term >= Term(1), "message carries term 0");
+        if let MessageCommand::RequestVote {
+            last_log_index,
+            last_log_term,
+        } = &self.command
+        {
+            // O10
+            assert_eq!(
+                *last_log_index == Index(0),
+                *last_log_term == Term(0),
+                "RequestVote: last_log_index {last_log_index} with last_log_term {last_log_term}"
+            );
+            assert!(
+                *last_log_term < self.term,
+                "RequestVote: last_log_term {last_log_term} not below the election's term {}",
+                self.term
+            );
+        }
         if let MessageCommand::AppendEntries {
             prev_index,
             prev_term,
             entries,
+            ..
         } = &self.command
         {
             assert_eq!(
@@ -197,15 +216,28 @@ impl<C> Message<C> {
 }
 
 /// The type of message sent between two Raft members.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MessageCommand<C> {
-    /// Requesting a vote for leader.
-    /// Should grant if we have voted for them last, or not voted for anyone.
-    RequestVote,
-    /// A vote in our favour. Ignore if not a candidate, add the voter to a set and on majority
-    /// become the leader
-    VoteReply,
-    /// Append the new entries, if checks match.
+    /// A candidate asks for a vote in the message's term. Granted only if the
+    /// receiver has not voted for anyone else in that term and the
+    /// candidate's log is at least as up to date as its own.
+    RequestVote {
+        /// The position of the last entry in the candidate's log; 0 when its
+        /// log is empty.
+        last_log_index: Index,
+        /// The term of the last entry in the candidate's log; 0 when its log
+        /// is empty.
+        last_log_term: Term,
+    },
+    /// The answer to a [`MessageCommand::RequestVote`]. A candidate counts
+    /// the sender towards a majority only if it is still a candidate in the
+    /// reply's term and the vote was granted.
+    VoteReply {
+        /// Whether the vote was given to the candidate.
+        granted: bool,
+    },
+    /// From a leader: append the new entries, if checks match. With no
+    /// entries it is the heartbeat that tells followers the leader exists.
     AppendEntries {
         /// The index of the entry just before these new ones; 0 when they
         /// start the log.
@@ -214,13 +246,20 @@ pub enum MessageCommand<C> {
         prev_term: Term,
         /// The list of entries from the leader.
         entries: Vec<Entry<C>>,
+        /// The leader's commit position. A follower that accepts the message
+        /// commits up to this position, but never past the last entry the
+        /// message vouches for (`prev_index` plus the number of entries).
+        leader_commit: Index,
     },
-    /// Reply from a follower to a leader after appending messages to it's log
+    /// The answer to a [`MessageCommand::AppendEntries`]. A follower sends
+    /// one whether it accepted the entries or not.
     AppendReply {
-        /// Whether the append was successful or not
+        /// Whether the follower held the entry just before the ones sent, and
+        /// so took them. False also when the request came from an earlier
+        /// term; the reply's term then tells the sender it is out of date.
         success: bool,
         /// On success, how far its log is known to match the leader's, i.e. the position of the
-        /// last entry the message covered.
+        /// last entry the message covered. 0 on a refusal.
         last_match_index: Index,
     },
 }
@@ -230,18 +269,24 @@ impl<C> MessageCommand<C> {
     #[must_use]
     pub fn is_request(&self) -> bool {
         match self {
-            MessageCommand::RequestVote | MessageCommand::AppendEntries { .. } => true,
-            MessageCommand::VoteReply | MessageCommand::AppendReply { .. } => false,
+            MessageCommand::RequestVote { .. } | MessageCommand::AppendEntries { .. } => true,
+            MessageCommand::VoteReply { .. } | MessageCommand::AppendReply { .. } => false,
         }
     }
 }
 
-/// A member's role, term and positions, for checkers and the web view. A
-/// placeholder until those are filled in.
+/// A read-only summary of a member, for checkers and the web view: its role,
+/// election term and commit position.
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub enum Status {
-    /// Placeholder value.
-    Healthy,
+pub struct Status {
+    /// The part the member plays in `term`.
+    pub role: Role,
+    /// The latest election term the member has seen.
+    pub term: Term,
+    /// The highest position this member knows to be committed; 0 for none.
+    /// It never falls within one life of the member, and starts again from 0
+    /// after a crash.
+    pub commit: Index,
 }
 
 #[cfg(test)]
@@ -254,13 +299,18 @@ mod tests {
             prev_index: Index(0),
             prev_term: Term(0),
             entries: Vec::new(),
+            leader_commit: Index(0),
         };
         let reply = MessageCommand::<u8>::AppendReply {
             success: true,
             last_match_index: Index(0),
         };
-        assert!(MessageCommand::<u8>::RequestVote.is_request());
-        assert!(!MessageCommand::<u8>::VoteReply.is_request());
+        let vote = MessageCommand::<u8>::RequestVote {
+            last_log_index: Index(0),
+            last_log_term: Term(0),
+        };
+        assert!(vote.is_request());
+        assert!(!MessageCommand::<u8>::VoteReply { granted: true }.is_request());
         assert!(append.is_request());
         assert!(!reply.is_request());
     }
@@ -283,9 +333,53 @@ mod tests {
         );
         durable.assert_valid();
 
-        let message = Message::new(Term(4), MessageCommand::<u8>::VoteReply);
+        let message = Message::new(Term(4), MessageCommand::<u8>::VoteReply { granted: false });
         assert_eq!(message.term, Term(4));
-        assert_eq!(message.command, MessageCommand::VoteReply);
+        assert_eq!(
+            message.command,
+            MessageCommand::VoteReply { granted: false }
+        );
         message.assert_valid();
+    }
+
+    #[test]
+    fn a_vote_request_states_a_log_that_could_exist() {
+        let request = |index, term| {
+            Message::new(
+                Term(3),
+                MessageCommand::<u8>::RequestVote {
+                    last_log_index: Index(index),
+                    last_log_term: Term(term),
+                },
+            )
+        };
+        request(0, 0).assert_valid();
+        request(4, 2).assert_valid();
+    }
+
+    #[test]
+    #[should_panic(expected = "last_log_index 0 with last_log_term 2")]
+    fn a_vote_request_for_an_empty_log_has_no_last_term() {
+        Message::new(
+            Term(3),
+            MessageCommand::<u8>::RequestVote {
+                last_log_index: Index(0),
+                last_log_term: Term(2),
+            },
+        )
+        .assert_valid();
+    }
+
+    #[test]
+    #[should_panic(expected = "not below the election's term")]
+    fn a_candidates_last_entry_is_older_than_its_election() {
+        Message::new(
+            Term(3),
+            MessageCommand::<u8>::RequestVote {
+                last_log_index: Index(5),
+                last_log_term: Term(3),
+            },
+        )
+        .assert_valid();
     }
 }

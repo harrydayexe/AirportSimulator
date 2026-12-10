@@ -9,6 +9,14 @@ license.workspace = true
 
 [dependencies]
 det.workspace = true
+airport.workspace = true
+raft.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# Deliberate mistakes for the host's tests to catch (spec ticket E4), with
+# those of the Raft member. Only the host's `mistakes` feature turns it on:
+# never part of a normal build.
+mistakes = ["raft/mistakes"]

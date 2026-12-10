@@ -89,11 +89,12 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | O2 | `Durable` | PRE | `term == 0` implies `voted_for == None` and an empty log. |
 | O3 | `Durable` | PRE | `voted_for`, if set, is this node or one of its peers. |
 | O4 | `Message` (checked on receipt) | PRE | `term >= 1`. |
-| O5 | `AppendEntries` | PRE | `prev_index == 0` exactly when `prev_term == 0`. Entry terms never decrease, the first is `>= prev_term`, the last is `<= message.term`. `leader_commit <= prev_index + entries.len()` is **not** required (the leader may be further ahead), which is why N19 exists. |
+| O5 | `AppendEntries` | PRE | `prev_index == 0` exactly when `prev_term == 0`. Entry terms never decrease, the first is `>= prev_term`, the last is `<= message.term`. `leader_commit <= prev_index + entries.len()` is **not** required (the leader may be further ahead), which is why N26 exists. |
 | O6 | `AppendReply` (leader side) | PRE | For a same-term successful reply, `last_match_index <= log.len()`. A follower cannot hold more of this term's log than the leader has. |
 | O7 | `Effect::Send` (checked where effects are built) | POST | `to != self.id`, `to` is a peer, and `message.term == self.term` at the moment of sending. |
 | O8 | `Effect::NotLeader` | POST | `hint != Some(self.id)`, and it is only emitted in answer to `Propose`. |
-| O9 | `Effect::Committed` | POST | Within one `step`, indices are consecutive and start at the old commit position plus one. |
+| O9 | `Effect::Committed` | POST | Within one `step`, indices are consecutive, start at the old commit position plus one and end at the new one, and each carries the entry the log holds there (`check_committed`). |
+| O10 | `RequestVote` (checked on receipt) | PRE | `last_log_index == 0` exactly when `last_log_term == 0`, and `last_log_term < message.term`: a candidate raised its term before asking, and no entry in its log is from a term later than the one it left. |
 
 ## 5. `raft` crate: `Member`
 
@@ -109,8 +110,8 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | N6 | Leader: `voted_for == Some(id)`. | A leader won this term having voted for itself, and any term change demotes it first. |
 | N7 | Not a candidate: `votes` is empty. | Clear it on every role change. |
 | N8 | Log shape: O1 holds for `log` and `term` at all times. | |
-| N9 | `commit <= log.len()`. (When `commit` is added.) | |
-| N10 | Leader, for each peer: `1 <= next[p] <= log.len() + 1`, `matched[p] <= log.len()`, `matched[p] < next[p]`. (When added.) | |
+| N9 | `commit <= log.len()`. | Also checked each time the commit position moves (`commit_up_to`). |
+| N10 | Leader: `next` and `matched` have exactly one entry per peer, and for each peer `1 <= next[p] <= log.len() + 1`, `matched[p] <= log.len()`, `matched[p] < next[p]`. Not a leader: both are empty. | Only a leader tracks its followers, and a new term starts them afresh. |
 | N11 | `leader_hint != Some(id)` unless this node is the leader. | |
 
 ### Step-level invariants (compare the state at the start and end of one `step`)
@@ -121,14 +122,14 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | N13 | `term` never decreases. | Terms only rise. |
 | N14 | If `term` did not change and `voted_for` was `Some(x)`, it is still `Some(x)`. | One vote per term. |
 | N15 | If the node was leader at the start and is leader at the end in the same term, its old log is a prefix of its new log. Cheap form: `log.len()` did not shrink and the old last entry's term is unchanged. | Leaders only append. |
-| N16 | `commit` never decreases. | Commit only rises. |
+| N16 | `commit` never decreases. | Commit only rises, within one life of the member. A member rebuilt from `Durable` starts again from 0 (B6). |
 | N17 | A role change to leader happens only from candidate; to candidate only from follower or candidate. | The state diagram in spec 10.1. |
 
 ### Per function
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
-| N18 | `new` | POST | `role == Follower` whatever `durable` says, `votes` empty, `leader_hint == None`, plus C1, O1 to O3, N1. |
+| N18 | `new` | POST | `role == Follower` whatever `durable` says, `votes` empty, `leader_hint == None`, `commit == 0`, plus C1, O1 to O3, N1. |
 | N19 | `handle_message` | PRE | `from != self.id` and `from` is a peer. A message from a stranger or from itself is a routing bug in the replica that runs the member. |
 | N20 | `handle_message`, at the dispatch `match` | INV | `message.term == self.term`. Higher terms were adopted and lower ones answered or dropped above it. **Fires today:** a stale *reply* is not returned early (the `return` is inside the `is_request` branch), so it falls through. Probe: a candidate in term 5 with one vote receives `VoteReply` from term 3, counts it, and reaches `become_leader`. |
 | N21 | `handle_message`, higher term seen | POST | `voted_for == None`, `role == Follower`, `leader_hint == None`. **Fires today** on the hint: it is set to `Some(from)`, but the sender may be a candidate, so a later `NotLeader` points clients at a node that is not the leader. |
@@ -148,6 +149,8 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | N35 | `step`, `Input::Wake` | — | Must be harmless at any time. **Fires today:** the arm is `todo!()`. |
 | N36 | `next_wake` | POST | Calling it twice gives the same answer and leaves `rng` untouched (it takes `&self`, so the compiler already guarantees this as long as `rng` is not put behind a `Cell`). |
 | N37 | `into_durable` | POST | Returns exactly `term`, `voted_for`, `log`. Nothing volatile leaks in. |
+| N38 | `AppendEntries`, on acceptance (`accept_entries`) | POST | The entry at `prev_index` still has `prev_term`, and the entry at `prev_index + entries.len()` has the term of the last entry sent. By Raft's log matching property the follower's log now equals the leader's up to that position, which is what the reply reports. Entries already held with the same term are left alone, so a repeated or late message never shortens the log (RF-17, RF-18). |
+| N39 | `AppendReply`, on refusal (`step_back`) | PRE / POST | PRE: `role == Leader`. POST: if `next[from] > matched[from] + 1` before, it is one lower and the `AppendEntries` is sent again from there; otherwise the refusal is stale or repeated (`from` is known to hold the entry before `next[from]`) and nothing changes. Either way `next[from] > matched[from]`, and the leader's own log is untouched (N15). |
 
 ## 6. `host` crate
 
@@ -183,14 +186,14 @@ S2 is retired: `Seeds::child` was removed with the nested hosts. Every generator
 
 ### `sim.rs`, `host.rs` and the nodes (spec tickets A3, C2, C3, D1 to D4)
 
-H1, H3, H4 and H5 are asserted or held by construction today. The rest are for when the code lands.
+H1, H3 to H5, H7 to H9, H11, H13 and H16 to H20 are asserted or held by construction today, and the group client asserts H6 for its own calls. The rest are for when the code lands.
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
 | H1 | `Sim::new` | PRE | No two nodes share a `NodeId`. Every node has exactly one host. |
 | H2 | `Sim::step` | POST | The popped time is `>= clock.now()` (K1), and exactly one host is stepped per `Wake` or `Deliver`, or none if its node is crashed. |
-| H3 | `Sim::inject(at, ..)` | PRE | `at >= clock.now()`, and `event.target()` is a node this run was built with. |
-| H4 | `Sim::step_host` | POST | Every `Send` has `to != id` and `to` a node this run was built with, and becomes zero, one or two `Deliver` events as the network decides. On the perfect network, exactly one. |
+| H3 | `Sim::inject(at, ..)` | PRE | `at >= clock.now()`, and every node in `event.nodes()` is a node this run was built with. |
+| H4 | `Sim::step_host` | POST | Every `Send` has `to != id` and `to` a node this run was built with, and becomes zero, one or two `Deliver` events as the network decides (C4). On the perfect network, exactly one. |
 | H5 | `SimHost::wake_to_schedule` | POST | Returns `Some(t)` only when `t == node.next_wake()` and `t` differs from the last time returned. Any `Wake` the `Sim` then pushes is at `>= now`. |
 | H6 | `Node::step` (any node) | PRE | `now` is not earlier than the previous call's. |
 | H7 | Replica (D1) | PRE | A `Message::Raft` comes from a replica of its own group. Otherwise it is a routing bug in the sender. |
@@ -202,6 +205,46 @@ H1, H3, H4 and H5 are asserted or held by construction today. The rest are for w
 | H13 | Group client (D3) | PRE | A reply comes from one of the replicas it was created with. |
 | H14 | Workspace | CONST | `det`, `airport`, `raft` and `node` do not depend on `host`. Checked by `just check` (A3). |
 | H15 | `SimHost` | INV | A host holds no clock, no queue and no reference to another host. Anything involving order or more than one node is the `Sim`'s. |
+| H16 | `Sim` trace (C6) | INV | Recording the trace does not change the run. The `Sim` reads a node for the trace only through `Observe::view` and `Observe::describe`, which take shared references, and draws no random numbers for it. A run with the trace on ends in the same state as one with it off (test `the_trace_does_not_change_the_run`). |
+| H17 | `Trace::push` (C6) | PRE | Records are added in time order: `at` is not earlier than the last record's. |
+| H18 | `Sim::step` (E1a) | POST | Once a checker has failed the run, the `Sim` does nothing more: every later `step` returns the same `Failure` without popping an event or moving the clock. |
+| H19 | Replica (D1b) | POST | After every `step`, the last position applied equals its member's commit position: every committed entry has been applied, and nothing else. |
+| H20 | Driver (D4) | PRE / INV | The driver is handed only replicas' replies: a `Message::Raft` or `Message::Request` addressed to it is a routing bug in the sender. It never collects more answers than its scenario has commands. |
+
+### `network.rs` (spec ticket C4)
+
+| ID | Function | Kind | Invariant |
+|---|---|---|---|
+| N1 | `NetworkConfig::assert_valid`, `Permille::happens` | PRE | `min_delay <= max_delay`, and every chance is at most 1000 out of 1000. Settings come from code, so a bad one is a bug. |
+| N2 | `Network::block`, `Sim::inject` | PRE | A link joins two different nodes: a node never sends to itself (H4), so there is no link from a node to itself to block. |
+| N3 | `Sim` | INV | The network decides by address alone, never by the kind of node at either end or by what a message holds: `Network` is given no message and no node. Whether a link is blocked is decided when a message falls due, not when it is sent. Held by construction. |
+
+### `faults.rs` (spec ticket C5)
+
+| ID | Function | Kind | Invariant |
+|---|---|---|---|
+| F1 | `Schedule::generate` | POST | Every fault makes sense at its time: a schedule never crashes a crashed replica, restarts a running one, blocks a blocked link or opens an open one, and its faults are in time order. Only replicas crash. The last fault is the one `Heal`, at `heal_at`, and every other is earlier. At the rough level, never more than one replica is crashed or cut off at once. Asserted as each fault is added; the `Sim` itself still treats a crash of a crashed node or a restart of a running one as a bug (C3). |
+
+### Checkers (spec piece E)
+
+These are not assertions in the code they check. They run in the `Sim` after every event, see each replica only through its read-only accessors, and stop the run with a `Failure` (seed, simulated time, rule) when broken. Each has a unit test that feeds it a broken state.
+
+| ID | Checker | Rule |
+|---|---|---|
+| CH1 | `OneLeaderPerTerm` (E1a) | No two members of one Raft group are ever leader in the same election term, across the whole run. A group is told apart by its members (a replica and its peers), so separate groups in one run keep separate terms. |
+| CH2 | `LeadersOnlyAppend` (E1b) | While a member leads one term in one life, every entry its log held when last seen is still there, unchanged. |
+| CH3 | `LogsMatch` (E1b) | If two members of a group have entries of the same term at the same position, their logs are identical from position 1 up to it. |
+| CH4 | `LeadersAreComplete` (E1b) | An entry first seen committed while the member reporting it was in term `t` is in the log of every member seen leading a term after `t`. |
+| CH5 | `SameEntryAtEachPosition` (E1b) | No two replicas of a group, and no two lives of one replica, apply different entries at the same position. The entry applied is read from the log straight after the step that committed it. |
+| CH6 | `TermsOnlyRise` (E1b) | A member's election term never falls, across crashes too. |
+| CH7 | `OneVotePerTerm` (E1b) | Once a member is seen holding a vote in a term, it holds that vote whenever it is seen in that term again, across crashes too. |
+| CH8 | `CommitOnlyRises` (E1b) | Within one life a member's commit position never falls, its log reaches its commit position, and the number of committed entries its log holds from position 1 never falls, across crashes too. |
+| CH9 | `ReplicasAgree` (E2) | Two replicas of a group (or two lives of one) that applied the same position report the same fingerprint after it. |
+| CH10 | `ExactlyOnce` (E2) | In one life of a replica, no `(client, seq)` changes its fingerprint (airport and table of clients) at more than one applied position. |
+| CH11 | `SameAnswer` (E2) | At the end of a run the driver's outputs, in order, and every running replica's airport fingerprint equal `scenario::run`'s for the same scenario. Judged once, as the last line of the run's `Report`. |
+| CH12 | `Progress` (E3) | At the end of a run, `Schedule::AFTER_HEAL` after the heal of its fault schedule: every replica is running, one of them leads the latest term any of them is in, the driver has the answers to every command of the scenario, and every replica has applied the same last position. Judged once, as the line of the run's `Report` before the last. The run itself always ends at the end of its schedule, so a group that never elects a leader is reported, not left to hang. |
+
+CH2, CH3 and CH8 compare logs with the checker's copy of each as last seen (`Shadow`): a log whose last shared entry is unchanged, and that was not cut, is taken to have only grown, and the whole log is compared when that is not so and at every 128th look. A change further back than the end of a log is still found, but up to 127 looks after it is made.
 
 ## 7. `airport` crate
 

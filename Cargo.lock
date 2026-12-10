@@ -17,6 +17,7 @@ name = "airport-sim"
 version = "0.1.0"
 dependencies = [
  "host",
+ "serde_json",
 ]
 
 [[package]]
@@ -53,8 +54,10 @@ version = "0.1.0"
 dependencies = [
  "airport",
  "det",
+ "host",
  "node",
  "raft",
+ "serde",
  "serde_json",
 ]
 
@@ -74,7 +77,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "node"
 version = "0.1.0"
 dependencies = [
+ "airport",
  "det",
+ "raft",
 ]
 
 [[package]]

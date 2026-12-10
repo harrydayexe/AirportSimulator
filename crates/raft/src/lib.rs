@@ -4,5 +4,7 @@
 //! node sits in the simulated host or in a process of its own.
 
 pub mod member;
+#[cfg(feature = "mistakes")]
+pub mod mistakes;
 
 pub use member::Member;

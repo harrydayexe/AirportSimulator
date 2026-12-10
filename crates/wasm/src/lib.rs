@@ -32,3 +32,31 @@ pub fn demo_scenario(
 pub fn run_scenario(scenario_json: &str) -> Result<String, JsError> {
     host::run_scenario_json(scenario_json).map_err(|message| JsError::new(&message))
 }
+
+/// The trial of `seed` at the fault `level` (`"calm"`, `"rough"` or
+/// `"hostile"`): a short scenario played by three replicas and the driver
+/// under that level's seeded faults, with every checker on, and the
+/// switches of spec ticket E4 numbered in `mistakes`, if given, on. Returns
+/// its replay as JSON: each node's view at the start, the whole trace, and
+/// how the run ended. See `host::replay_json`. The same seed, level and
+/// switches give the same JSON as `airport-sim replay --seed S --level L
+/// --json` (with `--mistake N` for each switch).
+///
+/// # Errors
+/// Throws if `level` names no level, or `mistakes` a switch this build does
+/// not have: a normal build has none (see [`mistakes`]).
+#[wasm_bindgen(js_name = runTrial)]
+pub fn run_trial(seed: u64, level: &str, mistakes: Option<Vec<u32>>) -> Result<String, JsError> {
+    host::replay_json(seed, level, &mistakes.unwrap_or_default())
+        .map_err(|message| JsError::new(&message))
+}
+
+/// The switches of spec ticket E4 this build has, as JSON: a list of
+/// objects with each one's `number` and `mistake`. See
+/// `host::mistakes::switches_json`. Always `[]` in a normal build: only a
+/// build with the `mistakes` feature (`just dev-mistakes`) has any.
+#[wasm_bindgen]
+#[must_use]
+pub fn mistakes() -> String {
+    host::mistakes::switches_json()
+}
