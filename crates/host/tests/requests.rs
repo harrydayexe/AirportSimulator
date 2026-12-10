@@ -61,6 +61,9 @@ impl fmt::Display for TestView {
 impl Node for TestNode {
     type Message = AirportMessage;
 
+    /// These runs crash nothing.
+    type Durable = ();
+
     fn id(&self) -> NodeId {
         match self {
             TestNode::Replica(replica) => replica.id(),
@@ -90,6 +93,8 @@ impl Node for TestNode {
             TestNode::Inbox(_) => None,
         }
     }
+
+    fn into_durable(self) {}
 }
 
 impl Observe for TestNode {

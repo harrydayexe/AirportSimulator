@@ -18,6 +18,17 @@ pub enum Event<M> {
         /// The message that was sent.
         message: M,
     },
+    /// Crash `node`: its host keeps its durable state and throws the rest
+    /// away. A fault, so it never reaches a node as an input.
+    Crash {
+        /// The node to crash.
+        node: NodeId,
+    },
+    /// Restart the crashed `node` from the durable state its host kept.
+    Restart {
+        /// The node to restart.
+        node: NodeId,
+    },
 }
 
 impl<M> Event<M> {
@@ -25,7 +36,7 @@ impl<M> Event<M> {
     #[must_use]
     pub fn target(&self) -> NodeId {
         match self {
-            Event::Wake { node } => *node,
+            Event::Wake { node } | Event::Crash { node } | Event::Restart { node } => *node,
             Event::Deliver { to, .. } => *to,
         }
     }

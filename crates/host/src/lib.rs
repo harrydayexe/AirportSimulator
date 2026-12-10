@@ -12,7 +12,9 @@
 //! A replicated run ([`run::build`]) is the replicas of one airport and a
 //! [`driver::Driver`], the one node that exists only in the simulation: it
 //! plays a scenario's commands at the replicas, standing in for the
-//! real-world sources of events.
+//! real-world sources of events. A replica's host can crash it, keeping only
+//! its durable state (its fake disk), and later build it again from that
+//! state ([`event::Event::Crash`], [`event::Event::Restart`]).
 //!
 //! The wrappers still run a single airport: they turn a scenario written as
 //! JSON into the outputs of that airport, also as JSON. Both go through the
