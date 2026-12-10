@@ -4,8 +4,12 @@
 //! replica or the group client (`host::mistakes` numbers them as the spec
 //! does; they exist only in builds with the `mistakes` feature). Its test plays whole runs, seed after seed,
 //! until a checker fails one, and fails itself if none does within a fixed
-//! number of seeds. It prints which checker caught the mistake, at which
-//! seed and in which kind of run: see them with
+//! number of seeds. Each switch names the rules that should catch it, and
+//! a catch by any other rule fails the test: a mistake that breaks a safety
+//! rule must be caught by that rule, not by a symptom of it that shows only
+//! at the end of a run (CH11, CH12), or a weakened checker would go
+//! unnoticed. It prints which checker caught the mistake, at which seed and
+//! in which kind of run: see them with
 //! `cargo test -p host --test mistakes -- --nocapture`, best with
 //! `--release`. `MISTAKE_SEEDS=n` sets how many seeds a switch may take, and
 //! `CONTROL_SEEDS=n` how many the runs with no mistake made are played with.
@@ -23,7 +27,9 @@
 //! situation of Figure 8 of the Raft paper, and one strands a follower
 //! with the old leader on the minority side of a split. A fifth makes the
 //! driver deaf for a while. Every kind passes with no mistake made, which
-//! the first test here checks, so a run that fails does so because of the
+//! the first test here checks for a few seeds; and before a hunt counts a
+//! catch, it plays the same seed and kind of run again with no mistake made
+//! and requires that to pass, so a run that fails does so because of the
 //! mistake.
 //!
 //! Two mistakes cannot do harm in this implementation as it is, because
@@ -41,7 +47,11 @@ use std::{
 
 use det::{Ms, NodeId, Rng, Role, Term};
 use host::{
-    checker::{Failure, SameAnswer},
+    checker::{
+        CommitOnlyRises, ExactlyOnce, Failure, LeadersAreComplete, OneLeaderPerTerm,
+        OneVotePerTerm, Progress, ReplicasAgree, SameAnswer, SameEntryAtEachPosition,
+        TermsOnlyRise,
+    },
     event::Event,
     faults::Level,
     mistakes::{self, Switches},
@@ -477,14 +487,25 @@ impl<'a> Adversary<'a> {
     }
 }
 
-/// One switch of ticket E4 (`host::mistakes`), and the kinds of run to
-/// hunt it in.
+/// One switch of ticket E4 (`host::mistakes`), the kinds of run to hunt
+/// it in, and the rules that should catch it.
 struct Switch<'a> {
     /// Its number in the spec's table.
     number: u32,
     /// The kinds of run to try, for each seed in turn.
     setups: &'a [Setup],
+    /// The rules (`RULE` of a checker) that should catch the mistake. A
+    /// catch by any other rule fails the test.
+    rules: &'a [&'static str],
 }
+
+/// The rules that guard committed entries: whichever of them sees a lost or
+/// replaced committed entry first catches it.
+const COMMITTED: &[&str] = &[
+    LeadersAreComplete::RULE,
+    CommitOnlyRises::RULE,
+    SameEntryAtEachPosition::RULE,
+];
 
 /// Runs of both seeded levels, with three replicas and with five.
 const SCHEDULES: &[Setup] = &[
@@ -498,7 +519,9 @@ const SCHEDULES: &[Setup] = &[
 /// run. Prints, and returns, the failure, the seed and the setup.
 ///
 /// # Panics
-/// If no checker fails a run within the budget of seeds.
+/// If no checker fails a run within the budget of seeds, if the first rule
+/// to fail one is not among the switch's rules, or if that run fails with
+/// no mistake made too.
 fn hunt(switch: &Switch<'_>) -> (u64, Setup, Failure) {
     let mistake = mistakes::switch(switch.number)
         .expect("the tests are built with every switch")
@@ -524,6 +547,25 @@ fn hunt(switch: &Switch<'_>) -> (u64, Setup, Failure) {
                             stopped.len()
                         );
                     }
+                    assert!(
+                        switch.rules.contains(&failure.rule),
+                        "switch {} ({}) was caught by the rule \"{}\", not one of {:?}",
+                        switch.number,
+                        mistake,
+                        failure.rule,
+                        switch.rules
+                    );
+                    let control = {
+                        let _off = Switches::of(&[]).expect("no switch").make();
+                        play(seed, setup)
+                    };
+                    assert!(
+                        matches!(control, Outcome::Held),
+                        "switch {} ({}): seed {seed}, {setup} fails with no mistake made \
+                         too, so the catch does not show the mistake: {control:?}",
+                        switch.number,
+                        mistake
+                    );
                     return (seed, setup, failure);
                 }
             }
@@ -542,7 +584,7 @@ fn hunt(switch: &Switch<'_>) -> (u64, Setup, Failure) {
 
 #[test]
 fn every_kind_of_run_passes_with_no_mistake_made() {
-    let setups = [
+    let steered = [
         setup(Shape::CutOffLeaders, 3),
         setup(Shape::CutOffLeaders, 5),
         setup(Shape::StrandFollower, 5),
@@ -550,7 +592,7 @@ fn every_kind_of_run_passes_with_no_mistake_made() {
         setup(Shape::DeafDriver, 3),
     ];
     for seed in 0..control_seeds() {
-        for setup in setups {
+        for &setup in steered.iter().chain(SCHEDULES) {
             let outcome = play(seed, setup);
             assert!(
                 matches!(outcome, Outcome::Held),
@@ -584,6 +626,7 @@ fn switch_1_vote_without_comparing_logs() {
     hunt(&Switch {
         number: 1,
         setups: SCHEDULES,
+        rules: COMMITTED,
     });
 }
 
@@ -592,6 +635,7 @@ fn switch_2_forget_the_vote_on_restart() {
     hunt(&Switch {
         number: 2,
         setups: SCHEDULES,
+        rules: &[OneVotePerTerm::RULE, OneLeaderPerTerm::RULE],
     });
 }
 
@@ -600,6 +644,7 @@ fn switch_3_forget_the_term_on_restart() {
     hunt(&Switch {
         number: 3,
         setups: SCHEDULES,
+        rules: &[TermsOnlyRise::RULE],
     });
 }
 
@@ -608,6 +653,7 @@ fn switch_4_commit_an_earlier_term_by_counting() {
     hunt(&Switch {
         number: 4,
         setups: &[setup(Shape::CutOffLeaders, 3)],
+        rules: COMMITTED,
     });
 }
 
@@ -616,6 +662,7 @@ fn switch_5_cut_the_log_after_every_append() {
     hunt(&Switch {
         number: 5,
         setups: SCHEDULES,
+        rules: COMMITTED,
     });
 }
 
@@ -626,6 +673,11 @@ fn switch_6_commit_whatever_the_leader_says() {
         setups: &[
             setup(Shape::CutOffLeaders, 3),
             setup(Shape::Schedule(Level::Hostile), 3),
+        ],
+        rules: &[
+            SameEntryAtEachPosition::RULE,
+            CommitOnlyRises::RULE,
+            ReplicasAgree::RULE,
         ],
     });
 }
@@ -640,6 +692,7 @@ fn switch_7_count_a_repeated_vote_twice() {
             setup(Shape::Schedule(Level::Hostile), 5),
             setup(Shape::Schedule(Level::Rough), 5),
         ],
+        rules: &[OneLeaderPerTerm::RULE],
     });
 }
 
@@ -647,9 +700,22 @@ fn switch_7_count_a_repeated_vote_twice() {
 fn switch_8_let_a_stale_reply_count() {
     // Only a group of five or more can strand a follower with entries the
     // leader no longer has while a majority goes on without both.
+    //
+    // Only the liveness effect is shown: the leader, misled by the late
+    // reply about what the follower holds, never brings it up to date, and
+    // only CH12 (progress) sees that. A stale acceptance could also have
+    // the leader count the follower towards a majority for entries it does
+    // not hold, which a rule on committed entries would catch, so those
+    // are accepted too; no run seen so far does that.
     hunt(&Switch {
         number: 8,
         setups: &[setup(Shape::StrandFollower, 5)],
+        rules: &[
+            Progress::RULE,
+            LeadersAreComplete::RULE,
+            CommitOnlyRises::RULE,
+            SameEntryAtEachPosition::RULE,
+        ],
     });
 }
 
@@ -658,6 +724,7 @@ fn switch_9_skip_the_duplicate_table() {
     hunt(&Switch {
         number: 9,
         setups: SCHEDULES,
+        rules: &[ExactlyOnce::RULE],
     });
 }
 
@@ -668,8 +735,13 @@ fn switch_10_give_a_resend_a_new_seq() {
     // the replica's own check (H10) refuses it loudly before any checker
     // can look. A lone replica that cannot be heard for a while takes
     // every resend, so it applies each request again under a new number.
+    //
+    // Only the end-to-end effect is shown: each copy carries its own
+    // number, so CH10 (exactly once) sees nothing wrong, and only CH11
+    // (same answer as one airport) sees the extra changes.
     hunt(&Switch {
         number: 10,
         setups: &[setup(Shape::DeafDriver, 1)],
+        rules: &[SameAnswer::RULE],
     });
 }
