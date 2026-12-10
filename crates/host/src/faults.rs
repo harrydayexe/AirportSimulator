@@ -10,7 +10,9 @@
 //!
 //! After the heal every replica is running, every link is open and the
 //! network is calm, and the run goes on for [`Schedule::AFTER_HEAL`]: a known
-//! point after which the group ought to make progress. Before it, at the
+//! point after which the group ought to make progress, which
+//! [`Progress`](crate::checker::Progress) checks at the end of the run
+//! ([`Sim::finish`](crate::sim::Sim::finish)). Before it, at the
 //! hostile level, the group may make none for long periods. Only safety is
 //! tested there, by the checkers, which run throughout.
 //!

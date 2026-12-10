@@ -242,6 +242,7 @@ These are not assertions in the code they check. They run in the `Sim` after eve
 | CH9 | `ReplicasAgree` (E2) | Two replicas of a group (or two lives of one) that applied the same position report the same fingerprint after it. |
 | CH10 | `ExactlyOnce` (E2) | In one life of a replica, no `(client, seq)` changes its fingerprint (airport and table of clients) at more than one applied position. |
 | CH11 | `SameAnswer` (E2) | At the end of a run the driver's outputs, in order, and every running replica's airport fingerprint equal `scenario::run`'s for the same scenario. Judged once, as the last line of the run's `Report`. |
+| CH12 | `Progress` (E3) | At the end of a run, `Schedule::AFTER_HEAL` after the heal of its fault schedule: every replica is running, one of them leads the latest term any of them is in, the driver has the answers to every command of the scenario, and every replica has applied the same last position. Judged once, as the line of the run's `Report` before the last. The run itself always ends at the end of its schedule, so a group that never elects a leader is reported, not left to hang. |
 
 CH2, CH3 and CH8 compare logs with the checker's copy of each as last seen (`Shadow`): a log whose last shared entry is unchanged, and that was not cut, is taken to have only grown, and the whole log is compared when that is not so and at every 128th look. A change further back than the end of a log is still found, but up to 127 looks after it is made.
 

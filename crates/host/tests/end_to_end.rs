@@ -135,7 +135,13 @@ fn a_run_cut_short_is_reported_as_not_the_same_answer() {
         )),
         "{last}"
     );
-    assert_eq!(text.lines().count(), 4);
+    // The progress line before it says the same, in its own words.
+    let progress = text.lines().nth(3).unwrap();
+    assert!(
+        progress.contains("progress once the faults stop broken: the driver has the answers to"),
+        "{progress}"
+    );
+    assert_eq!(text.lines().count(), 5);
 }
 
 #[test]

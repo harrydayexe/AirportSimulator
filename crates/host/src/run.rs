@@ -15,7 +15,7 @@ use node::{AirportMessage, ClientConfig, Effect, Input, Node, Replica, message::
 use serde::Serialize;
 
 use crate::{
-    checker::{AsReplica, Failure, SameAnswer, airport_checkers, raft_checkers},
+    checker::{AsReplica, Failure, Progress, SameAnswer, airport_checkers, raft_checkers},
     driver::{Driver, DriverView},
     faults::{Level, Schedule},
     host::{Rebuild, SimHost},
@@ -285,8 +285,10 @@ fn rebuild_replica(peers: Vec<NodeId>, raft: Config, airport: AirportConfig) -> 
     })
 }
 
-/// What a run says about itself at its end, a line at a time. Its last line
-/// is always the verdict of the rule [`SameAnswer`] (spec ticket E2).
+/// What a run says about itself at its end, a line at a time: the rules
+/// checked after every event, then the two judged at the end, [`Progress`]
+/// (spec ticket E3) and, always the last line, [`SameAnswer`] (spec ticket
+/// E2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
     /// The seed the run was started from.
@@ -299,6 +301,9 @@ pub struct Report {
     pub commands: usize,
     /// The first rule a checker found broken after an event, if any.
     pub failure: Option<Failure>,
+    /// Why the group had not made progress by the end of the run, or `None`
+    /// if it had.
+    pub progress: Option<Failure>,
     /// Why the run's answer differs from one airport's, or `None` if it is
     /// the same.
     pub same_answer: Option<Failure>,
@@ -307,10 +312,20 @@ pub struct Report {
 }
 
 impl Report {
-    /// Whether every rule held, the last one included.
+    /// Whether every rule held, the two judged at the end included.
     #[must_use]
     pub fn passed(&self) -> bool {
-        self.failure.is_none() && self.same_answer.is_none()
+        self.failure.is_none() && self.progress.is_none() && self.same_answer.is_none()
+    }
+
+    /// The first rule found broken: after an event, or else at the end of
+    /// the run, or `None` if every rule held.
+    #[must_use]
+    pub fn first_failure(&self) -> Option<&Failure> {
+        self.failure
+            .as_ref()
+            .or(self.progress.as_ref())
+            .or(self.same_answer.as_ref())
     }
 }
 
@@ -324,6 +339,10 @@ impl fmt::Display for Report {
         )?;
         match &self.failure {
             None => writeln!(f, "every checker held")?,
+            Some(failure) => writeln!(f, "{failure}")?,
+        }
+        match &self.progress {
+            None => writeln!(f, "{}: held", Progress::RULE)?,
             Some(failure) => writeln!(f, "{failure}")?,
         }
         match &self.same_answer {
@@ -341,22 +360,26 @@ impl fmt::Display for Report {
 impl Sim<RunNode> {
     /// The report of this run as it stands, judged against `answer`, one
     /// airport's answer for the run's scenario. Call it once the run is
-    /// over.
+    /// over: for a run with a fault schedule, at the schedule's end, as
+    /// [`Sim::finish`] does.
     #[must_use]
     pub fn report(&self, answer: &SameAnswer) -> Report {
         let driver = self.driver();
-        let same_answer = answer.check(self).err().map(|violation| Failure {
+        let failure = |violation: crate::checker::Violation| Failure {
             seed: self.seeds().root(),
             at: self.now(),
             rule: violation.rule,
             detail: violation.detail,
-        });
+        };
+        let progress = Progress::check(self).err().map(failure);
+        let same_answer = answer.check(self).err().map(failure);
         Report {
             seed: self.seeds().root(),
             at: self.now(),
             answered: driver.answered(),
             commands: driver.commands(),
             failure: self.failure().cloned(),
+            progress,
             same_answer,
             fingerprint: answer.fingerprint().to_owned(),
         }
@@ -376,6 +399,18 @@ impl Sim<RunNode> {
     /// Every replica of the run, in `NodeId` order.
     pub fn replicas(&self) -> impl Iterator<Item = &Replica> {
         self.nodes().filter_map(AsReplica::as_replica)
+    }
+
+    /// Play a run built with `schedule` ([`build_with_faults`]) to the end
+    /// of the schedule, [`Schedule::AFTER_HEAL`] after its heal, or until a
+    /// checker fails, and report on it, judged against `answer`. The run
+    /// always ends: one that would sit forever with no leader stops at the
+    /// end of its schedule, and its report says it made no progress
+    /// ([`Progress`]).
+    pub fn finish(&mut self, schedule: &Schedule, answer: &SameAnswer) -> Report {
+        // A checker's failure is kept by the `Sim`, and is in the report.
+        let _ = self.run_until(schedule.end());
+        self.report(answer)
     }
 
     /// Step until the driver has every answer, or the next event is later
