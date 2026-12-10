@@ -9,6 +9,8 @@ license.workspace = true
 
 [dependencies]
 det.workspace = true
+airport.workspace = true
+raft.workspace = true
 
 [lints]
 workspace = true
