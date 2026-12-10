@@ -171,7 +171,7 @@ impl Schedule {
     ///
     /// Only replicas crash. Every link can be blocked at the hostile level,
     /// clients' included. A schedule never crashes a crashed replica or
-    /// restarts a running one (F1).
+    /// restarts a running one (FS1).
     ///
     /// # Panics
     /// If `replicas` is empty, or a node is named twice.
@@ -209,7 +209,7 @@ impl Schedule {
         if let Some(&(last, fault)) = faults.last() {
             assert!(
                 last < heal_at,
-                "F1: {fault:?} at {last} ms, not before the heal at {heal_at} ms"
+                "FS1: {fault:?} at {last} ms, not before the heal at {heal_at} ms"
             );
         }
         faults.push((heal_at, Fault::Heal));
@@ -278,10 +278,10 @@ impl Maker {
     ///
     /// # Panics
     /// If it crashes a crashed replica, restarts a running one, blocks a
-    /// blocked link or opens an open one (F1), or goes back in time.
+    /// blocked link or opens an open one (FS1), or goes back in time.
     fn add(&mut self, at: Ms, fault: Fault) {
         if let Some(&(last, _)) = self.faults.last() {
-            assert!(at >= last, "F1: a fault at {at} ms after one at {last} ms");
+            assert!(at >= last, "FS1: a fault at {at} ms after one at {last} ms");
         }
         let changed = match fault {
             Fault::Crash { node } => self.crashed.insert(node),
@@ -290,7 +290,7 @@ impl Maker {
             Fault::Unblock { from, to } => self.blocked.remove(&(from, to)),
             Fault::Heal => unreachable!("the heal is added last, by generate"),
         };
-        assert!(changed, "F1: {fault:?} at {at} ms changes nothing");
+        assert!(changed, "FS1: {fault:?} at {at} ms changes nothing");
         self.faults.push((at, fault));
     }
 
@@ -325,7 +325,7 @@ impl Maker {
             }
             assert!(
                 self.crashed.is_empty() && self.blocked.is_empty(),
-                "F1: a rough episode starts at {t} ms while {:?} are crashed and {:?} blocked",
+                "FS1: a rough episode starts at {t} ms while {:?} are crashed and {:?} blocked",
                 self.crashed,
                 self.blocked
             );

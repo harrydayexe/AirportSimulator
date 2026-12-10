@@ -28,9 +28,9 @@ impl Permille {
     /// no numbers for it.
     ///
     /// # Panics
-    /// If the chance is above a thousand (N1).
+    /// If the chance is above a thousand (NW1).
     pub fn happens(self, rng: &mut Rng) -> bool {
-        assert!(self <= Self::CERTAIN, "N1: a chance of {self} out of 1000");
+        assert!(self <= Self::CERTAIN, "NW1: a chance of {self} out of 1000");
         self.0 > 0 && rng.below(1_000) < u64::from(self.0)
     }
 }
@@ -89,18 +89,18 @@ impl NetworkConfig {
     ///
     /// # Panics
     /// If `min_delay` is above `max_delay`, or a chance is above a thousand
-    /// (N1). A delay of 0 is allowed: the message is then handled after
+    /// (NW1). A delay of 0 is allowed: the message is then handled after
     /// everything already due at the same time.
     pub fn assert_valid(&self) {
         assert!(
             self.min_delay <= self.max_delay,
-            "N1: min_delay {} ms is above max_delay {} ms",
+            "NW1: min_delay {} ms is above max_delay {} ms",
             self.min_delay,
             self.max_delay
         );
         assert!(
             self.loss <= Permille::CERTAIN && self.duplication <= Permille::CERTAIN,
-            "N1: a chance above 1000 in {self:?}"
+            "NW1: a chance above 1000 in {self:?}"
         );
     }
 }
@@ -133,7 +133,7 @@ impl Network {
     /// A network with these settings and no link blocked.
     ///
     /// # Panics
-    /// If the settings are not valid (N1).
+    /// If the settings are not valid (NW1).
     #[must_use]
     pub fn new(config: NetworkConfig, rng: Rng) -> Self {
         config.assert_valid();
@@ -154,7 +154,7 @@ impl Network {
     /// the delays they were given. Blocked links stay blocked.
     ///
     /// # Panics
-    /// If the settings are not valid (N1).
+    /// If the settings are not valid (NW1).
     pub fn set_config(&mut self, config: NetworkConfig) {
         config.assert_valid();
         self.config = config;
@@ -205,10 +205,10 @@ impl Network {
     /// is. Returns whether it was open until now.
     ///
     /// # Panics
-    /// If `from` and `to` are the same node (N2): a node never sends to
+    /// If `from` and `to` are the same node (NW2): a node never sends to
     /// itself, so there is no such link.
     pub fn block(&mut self, from: NodeId, to: NodeId) -> bool {
-        assert_ne!(from, to, "N2: no link from node {from} to itself");
+        assert_ne!(from, to, "NW2: no link from node {from} to itself");
         self.blocked.insert((from, to))
     }
 
@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "N1")]
+    #[should_panic(expected = "NW1")]
     fn delays_must_not_be_upside_down() {
         let _ = network(
             NetworkConfig {
@@ -358,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "N1")]
+    #[should_panic(expected = "NW1")]
     fn a_chance_is_out_of_a_thousand() {
         let _ = network(
             NetworkConfig {
@@ -370,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "N2")]
+    #[should_panic(expected = "NW2")]
     fn a_node_has_no_link_to_itself() {
         network(NetworkConfig::calm(), 1).block(NodeId(1), NodeId(1));
     }
