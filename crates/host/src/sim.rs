@@ -35,8 +35,9 @@ use crate::{
 /// ends the same with the trace on or off (H16).
 ///
 /// After every event it runs its [`Checker`]s, which see the whole run
-/// read-only. The first rule broken stops the run with a [`Failure`] naming
-/// the seed, the simulated time and the rule.
+/// read-only, and they look once more when the run's owner says it has
+/// ended ([`Sim::check_at_end`]). The first rule broken stops the run with a
+/// [`Failure`] naming the seed, the simulated time and the rule.
 ///
 /// Nodes crash and restart through [`Event::Crash`] and [`Event::Restart`],
 /// which the `Sim` hands to the node's host, never to the node. While a node
@@ -221,14 +222,38 @@ impl<N: Observe> Sim<N> {
         Ok(())
     }
 
+    /// Give every checker its last look at the run, once it has ended
+    /// ([`Checker::at_end`]), for whatever they only sample after each
+    /// event. Call it once no more events will be stepped.
+    ///
+    /// # Errors
+    /// The [`Failure`] if a checker finds its rule broken, at the time the
+    /// run ended, or the one that has already stopped the run, in which
+    /// case the checkers do not look again.
+    pub fn check_at_end(&mut self) -> Result<(), Failure> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        self.run_checkers_with(|checker, sim| checker.at_end(sim))
+    }
+
     /// Run every checker on the run as it is now, stopping the run at the
     /// first that fails.
     fn run_checkers(&mut self) -> Result<(), Failure> {
+        self.run_checkers_with(|checker, sim| checker.check(sim))
+    }
+
+    /// Have every checker take `look` at the run as it is now, stopping the
+    /// run at the first that fails.
+    fn run_checkers_with(
+        &mut self,
+        look: impl Fn(&mut dyn Checker<N>, &Self) -> Result<(), Violation>,
+    ) -> Result<(), Failure> {
         // Taken out so that each can be handed the whole `Sim` read-only.
         let mut checkers = std::mem::take(&mut self.checkers);
         let result = checkers
             .iter_mut()
-            .try_for_each(|checker| checker.check(self));
+            .try_for_each(|checker| look(checker.as_mut(), self));
         self.checkers = checkers;
         result.map_err(|Violation { rule, detail }| {
             let failure = Failure {
@@ -797,9 +822,62 @@ mod tests {
         assert_eq!(sim.failure(), Some(&expected));
         assert_eq!(calls.get(), 4);
         // H18: stopped for good, with the 3 it answered still in flight.
-        assert_eq!(sim.step(), Err(expected));
+        assert_eq!(sim.step(), Err(expected.clone()));
         assert_eq!((sim.now(), sim.next_event_at()), (Ms(25), Some(Ms(30))));
         assert_eq!(calls.get(), 4);
+        // Nor do the checkers look again at the end.
+        assert_eq!(sim.check_at_end(), Err(expected));
+    }
+
+    /// Passes after every event, and fails at the end of the run once its
+    /// counters have seen `most` numbers in all.
+    struct AtTheEnd {
+        most: usize,
+        ends: std::rc::Rc<std::cell::Cell<u32>>,
+    }
+
+    impl Checker<Counter> for AtTheEnd {
+        fn check(&mut self, _: &Sim<Counter>) -> Result<(), Violation> {
+            Ok(())
+        }
+
+        fn at_end(&mut self, sim: &Sim<Counter>) -> Result<(), Violation> {
+            self.ends.set(self.ends.get() + 1);
+            let seen: usize = sim.nodes().map(|n| n.seen.len()).sum();
+            if seen < self.most {
+                return Ok(());
+            }
+            Err(Violation {
+                rule: "at the end",
+                detail: format!("{seen} numbers seen"),
+            })
+        }
+    }
+
+    #[test]
+    fn checkers_look_once_more_at_the_end_of_the_run() {
+        let (mut sim, calls) = checked(9);
+        let ends = std::rc::Rc::default();
+        sim.add_checker(Box::new(AtTheEnd {
+            most: 4,
+            ends: std::rc::Rc::clone(&ends),
+        }));
+        sim.run_until(Ms(20)).unwrap();
+        // Two numbers seen by 20 ms: fine.
+        assert_eq!(sim.check_at_end(), Ok(()));
+        sim.run_until(Ms(1_000)).unwrap();
+        // The at-end look is the checkers' only one at the end.
+        assert_eq!(calls.get(), 5);
+        let expected = Failure {
+            seed: 77,
+            at: Ms(30),
+            rule: "at the end",
+            detail: "4 numbers seen".into(),
+        };
+        assert_eq!(sim.check_at_end(), Err(expected.clone()));
+        assert_eq!(sim.failure(), Some(&expected));
+        assert_eq!(sim.check_at_end(), Err(expected));
+        assert_eq!(ends.get(), 2);
     }
 
     #[test]

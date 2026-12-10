@@ -359,11 +359,14 @@ impl fmt::Display for Report {
 
 impl Sim<RunNode> {
     /// The report of this run as it stands, judged against `answer`, one
-    /// airport's answer for the run's scenario. Call it once the run is
-    /// over: for a run with a fault schedule, at the schedule's end, as
+    /// airport's answer for the run's scenario, once every checker has had
+    /// its last look ([`Sim::check_at_end`]). Call it once the run is over:
+    /// for a run with a fault schedule, at the schedule's end, as
     /// [`Sim::finish`] does.
     #[must_use]
-    pub fn report(&self, answer: &SameAnswer) -> Report {
+    pub fn report(&mut self, answer: &SameAnswer) -> Report {
+        // A checker's failure is kept by the `Sim`, and is in the report.
+        let _ = self.check_at_end();
         let driver = self.driver();
         let failure = |violation: crate::checker::Violation| Failure {
             seed: self.seeds().root(),

@@ -97,6 +97,17 @@ struct Tenure {
 /// Keeps a copy of each leader's log from the moment it is first seen
 /// leading, and after every event checks how much of it is unchanged in the
 /// leader's log (see [`Shadow`] for how much of the log that looks at).
+///
+/// When a stretch of leadership ends, the copy is compared whole with the
+/// member's log as it is then, so that a change the samples have not yet
+/// seen is not forgotten with it. The step that ends the stretch may rightly
+/// change the log: a member that steps down for a leader of a later term
+/// takes that leader's entries in place of its own from the first position
+/// where their terms differ. So only an entry found replaced by another of
+/// the same term, which no step of a correct member does, is reported then;
+/// an entry replaced by one of another term in a stretch's last few looks
+/// can still go unseen. At the end of a run, every running leader's whole
+/// log is compared ([`Checker::at_end`]).
 #[derive(Debug, Default)]
 pub struct LeadersOnlyAppend {
     /// Each member seen leading, while it still leads.
@@ -113,46 +124,80 @@ impl LeadersOnlyAppend {
     /// # Errors
     /// If it leads the same term in the same life as when last seen, and its
     /// log has lost or changed an entry since.
+    ///
+    /// Also if it led in an earlier life or term, or has stopped leading,
+    /// and an entry of its log as last seen while leading has since been
+    /// replaced by another of the same term.
     pub fn observe(&mut self, member: &impl Inspect, life: u32) -> Result<(), Violation> {
         let id = member.id();
         let Status { role, term, .. } = member.status();
-        if role != Role::Leader {
-            self.tenures.remove(&id);
-            return Ok(());
-        }
         let log = member.log();
-        match self.tenures.get_mut(&id) {
-            Some(tenure) if tenure.life == life && tenure.term == term => {
-                let kept = tenure.log.log.len();
-                let unchanged = tenure.log.update(log);
-                if unchanged == kept {
-                    return Ok(());
-                }
-                let detail = if unchanged == log.len() {
-                    format!(
-                        "node {id}, leader of term {term}, cut its log from {kept} entries to {}",
-                        log.len()
-                    )
-                } else {
-                    format!(
-                        "node {id}, leader of term {term}, changed the entry at position {}",
-                        unchanged + 1
-                    )
-                };
-                Err(Violation {
-                    rule: Self::RULE,
-                    detail,
-                })
+        let leads = role == Role::Leader;
+        let Some(tenure) = self
+            .tenures
+            .get_mut(&id)
+            .filter(|tenure| leads && tenure.life == life && tenure.term == term)
+        else {
+            if let Some(ended) = self.tenures.remove(&id) {
+                Self::ended(id, &ended, log)?;
             }
-            _ => {
+            if leads {
                 let tenure = Tenure {
                     life,
                     term,
                     log: Shadow::of(log),
                 };
                 self.tenures.insert(id, tenure);
-                Ok(())
             }
+            return Ok(());
+        };
+        let kept = tenure.log.log.len();
+        let unchanged = tenure.log.update(log);
+        if unchanged == kept {
+            return Ok(());
+        }
+        let detail = if unchanged == log.len() {
+            format!(
+                "node {id}, leader of term {term}, cut its log from {kept} entries to {}",
+                log.len()
+            )
+        } else {
+            format!(
+                "node {id}, leader of term {term}, changed the entry at position {}",
+                unchanged + 1
+            )
+        };
+        Err(Violation {
+            rule: Self::RULE,
+            detail,
+        })
+    }
+
+    /// Compare the whole log of `tenure`, a stretch of leadership of member
+    /// `id` that has ended, as last seen, with the member's `log` now.
+    ///
+    /// # Errors
+    /// If, at the first position where the two differ, the entry has been
+    /// replaced by another of the same term.
+    fn ended(id: NodeId, tenure: &Tenure, log: &[LogEntry]) -> Result<(), Violation> {
+        let was = &tenure.log.log;
+        match was.iter().zip(log).position(|(was, is)| was != is) {
+            Some(at) if was[at].term == log[at].term => Err(Violation {
+                rule: Self::RULE,
+                detail: format!(
+                    "node {id}, leader of term {}, changed the entry at position {}",
+                    tenure.term,
+                    at + 1
+                ),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Make the next look at each leader's log compare the whole of it.
+    fn look_whole_next(&mut self) {
+        for tenure in self.tenures.values_mut() {
+            tenure.log.look_whole_next();
         }
     }
 }
@@ -163,6 +208,11 @@ impl<N: Observe + AsReplica> Checker<N> for LeadersOnlyAppend {
             self.observe(replica, life)?;
         }
         Ok(())
+    }
+
+    fn at_end(&mut self, sim: &Sim<N>) -> Result<(), Violation> {
+        self.look_whole_next();
+        self.check(sim)
     }
 }
 
@@ -176,7 +226,8 @@ impl<N: Observe + AsReplica> Checker<N> for LeadersOnlyAppend {
 /// remembers, for each two members, how many entries from position 1 their
 /// logs were last seen to share. A [`Shadow`] of each log says how much of
 /// it is unchanged since, which is still shared; only the rest is compared
-/// again.
+/// again. At the end of a run every log is compared whole
+/// ([`Checker::at_end`]).
 #[derive(Debug, Default)]
 pub struct LogsMatch {
     /// Each member's log as last seen.
@@ -257,12 +308,24 @@ impl LogsMatch {
             }),
         }
     }
+
+    /// Make the next look at each log compare the whole of it.
+    fn look_whole_next(&mut self) {
+        for shadow in self.shadows.values_mut() {
+            shadow.look_whole_next();
+        }
+    }
 }
 
 impl<N: Observe + AsReplica> Checker<N> for LogsMatch {
     fn check(&mut self, sim: &Sim<N>) -> Result<(), Violation> {
         let members: Vec<&Replica> = running(sim).map(|(replica, _)| replica).collect();
         self.observe(&members)
+    }
+
+    fn at_end(&mut self, sim: &Sim<N>) -> Result<(), Violation> {
+        self.look_whole_next();
+        self.check(sim)
     }
 }
 
@@ -533,7 +596,8 @@ impl<N: Observe + AsReplica> Checker<N> for OneVotePerTerm {
 /// so that count may never fall, not even across a crash. A member's log
 /// must also reach its own commit position. A [`Shadow`] of each log says
 /// how much of it is unchanged since last seen, and still holds what it
-/// held; only the rest is compared again.
+/// held; only the rest is compared again. At the end of a run every log is
+/// compared whole ([`Checker::at_end`]).
 #[derive(Debug, Default)]
 pub struct CommitOnlyRises {
     /// Each member's life and commit position as last seen.
@@ -612,6 +676,13 @@ impl CommitOnlyRises {
             detail,
         }
     }
+
+    /// Make the next look at each log compare the whole of it.
+    fn look_whole_next(&mut self) {
+        for (shadow, _) in self.held.values_mut() {
+            shadow.look_whole_next();
+        }
+    }
 }
 
 impl<N: Observe + AsReplica> Checker<N> for CommitOnlyRises {
@@ -620,6 +691,11 @@ impl<N: Observe + AsReplica> Checker<N> for CommitOnlyRises {
             self.observe(replica, life)?;
         }
         Ok(())
+    }
+
+    fn at_end(&mut self, sim: &Sim<N>) -> Result<(), Violation> {
+        self.look_whole_next();
+        self.check(sim)
     }
 }
 
@@ -763,6 +839,83 @@ mod tests {
             .position(|_| checker.observe(&leader, 0).is_err())
             .unwrap();
         assert!(looks < WHOLE_LOOK_EVERY as usize);
+    }
+
+    #[test]
+    fn a_change_further_back_is_found_when_the_leader_steps_down() {
+        let mut checker = LeadersOnlyAppend::default();
+        let mut leader = Fake::new(1).as_(Role::Leader, 2).with_log(&[1, 2, 2]);
+        checker.observe(&leader, 0).unwrap();
+        leader.log[1] = entry(2, 7, 2);
+        // Too few looks for a whole one.
+        for _ in 0..50 {
+            checker.observe(&leader, 0).unwrap();
+        }
+        let follower = leader.clone().as_(Role::Follower, 3);
+        let violation = checker.observe(&follower, 0).unwrap_err();
+        assert_eq!(
+            violation.detail,
+            "node 1, leader of term 2, changed the entry at position 2"
+        );
+        // So it is too when the member is next seen leading another term,
+        // or in another life.
+        for (role, term, life) in [(Role::Leader, 5, 0), (Role::Leader, 2, 1)] {
+            let mut checker = LeadersOnlyAppend::default();
+            checker
+                .observe(&leader.clone().with_log(&[1, 2, 2]), 0)
+                .unwrap();
+            checker.observe(&leader, 0).unwrap();
+            let again = leader.clone().as_(role, term);
+            assert!(checker.observe(&again, life).is_err());
+        }
+    }
+
+    #[test]
+    fn a_leader_stepping_down_may_take_a_later_leaders_entries() {
+        let mut checker = LeadersOnlyAppend::default();
+        let leader = Fake::new(1).as_(Role::Leader, 2).with_log(&[1, 2, 2]);
+        checker.observe(&leader, 0).unwrap();
+        // In one step, node 1 hears from the leader of term 3, steps down,
+        // and replaces its own entries from position 2 with that leader's.
+        let follower = Fake::new(1).as_(Role::Follower, 3).with_log(&[1, 3]);
+        checker.observe(&follower, 0).unwrap();
+    }
+
+    #[test]
+    fn a_change_further_back_is_found_at_the_end_of_the_run() {
+        let mut checker = LeadersOnlyAppend::default();
+        let mut leader = Fake::new(1).as_(Role::Leader, 2).with_log(&[1, 2, 2]);
+        checker.observe(&leader, 0).unwrap();
+        leader.log[1] = entry(2, 7, 2);
+        checker.observe(&leader, 0).unwrap();
+        // The run ends: the checker's last look compares the whole log.
+        checker.look_whole_next();
+        assert!(checker.observe(&leader, 0).is_err());
+
+        // The same for logs that part further back.
+        let mut checker = LogsMatch::default();
+        let a = Fake::new(1).with_log(&[1, 1, 2]);
+        let mut b = Fake::new(2).with_log(&[1, 1, 2]);
+        checker.observe(&[&a, &b]).unwrap();
+        b.log[1] = entry(1, 7, 2);
+        checker.observe(&[&a, &b]).unwrap();
+        checker.look_whole_next();
+        assert!(checker.observe(&[&a, &b]).is_err());
+
+        // And for a committed entry changed further back.
+        let mut checker = CommitOnlyRises::default();
+        let committed = Fake::new(1).with_log(&[1, 1, 1]).committed(3);
+        checker.observe(&committed, 0).unwrap();
+        let mut holder = Fake::new(2).with_log(&[1, 1, 1]);
+        checker.observe(&holder, 0).unwrap();
+        holder.log[0] = entry(1, 7, 1);
+        checker.observe(&holder, 0).unwrap();
+        checker.look_whole_next();
+        let violation = checker.observe(&holder, 0).unwrap_err();
+        assert_eq!(
+            violation.detail,
+            "node 2's log no longer holds the entry committed at position 1"
+        );
     }
 
     /// What a brand new `LogsMatch` says of these members.
