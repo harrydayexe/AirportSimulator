@@ -20,7 +20,7 @@ I built a scratch copy with Rust 1.97.0 and ran it. All 78 existing Rust tests p
 |---|---|---|
 | `const _: () = assert!(..)` | Facts about the data tables and constants | Fails the build, not the run. |
 | `assert!` | Any O(1) check | Always on, so the native build and the release WebAssembly build stop at the same step. `debug_assert!` would make a debug run and a browser run disagree. |
-| `fn check_invariants(&self)` behind `#[cfg(any(test, debug_assertions, feature = "paranoid"))]` | Whole-state scans (O(n)) | Called at the end of `Airport::apply` and `Member::step`, and from `tests/invariants.rs` after every command. The bulk seeded runs of Phase 2 turn the feature on. |
+| `fn check_invariants(&self)` behind `#[cfg(any(test, debug_assertions, feature = "paranoid"))]` | Whole-state scans (O(n)) | Called at the end of `Airport::apply` and `Member::step`, and from `tests/invariants.rs` after every command. The bulk seeded runs of Phase 2 turn the feature on: the seed sweeps (`just seeds`, `seeds-overnight`, `seeds-mistake` and CI's) build the CLI with its `paranoid` feature. |
 | `expect("…")` / `unreachable!("…")` | Replacing a silent `else { return }` on an impossible branch | Several of these exist today and hide broken state. Listed per function below. |
 
 **Two workspace-level changes that do most of the work.**

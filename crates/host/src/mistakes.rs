@@ -12,6 +12,17 @@
 //! A [`Trial`](crate::trial::Trial) carries the [`Switches`] it is played
 //! with, so that a failing seed found with a switch on replays, on the
 //! command line or in the browser, with the same switch on.
+//!
+//! Not every switch is caught by a random trial (`just seeds-mistake N`).
+//! With three replicas, as the browser plays, the first few seeds at the
+//! rough or hostile level catch switches 1, 2, 3, 5 and 9. Switch 7 needs
+//! five (`--replicas 5`): in a group of three, one vote besides the
+//! candidate's own is already a majority. Switch 10 is stopped by the
+//! replica's own assertion (H10) before any checker sees it, which the
+//! browser cannot show. Switches 4, 6 and 8 do harm only after a particular
+//! history that random faults play out rarely or never: the steered runs of
+//! `cargo test -p host --test mistakes switch_N` catch them, and those of
+//! every other switch.
 
 use std::fmt;
 
@@ -22,7 +33,9 @@ use node::mistakes::{self as node_mistakes, Mistake as NodeMistake};
 #[cfg(feature = "mistakes")]
 use raft::mistakes::{self as raft_mistakes, Mistake as RaftMistake};
 
-/// One switch of ticket E4.
+/// One switch of ticket E4. Only some are caught by a random trial of
+/// three replicas: see the [module](self) for which, and where the others
+/// are caught.
 #[derive(Debug, Serialize)]
 pub struct Switch {
     /// Its number in the spec's table, from 1.
