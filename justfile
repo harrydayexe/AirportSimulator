@@ -30,8 +30,15 @@ build-rust:
 
 # Compile the wasm crate and generate JS bindings into web/src/wasm
 [group("build")]
-wasm:
-    cargo build -p airport-sim-wasm --target {{ wasm_target }} --release
+wasm: (wasm-with "")
+
+# The same, with the deliberate mistakes of spec ticket E4 in it (never for a release)
+[group("build")]
+wasm-mistakes: (wasm-with "--features mistakes")
+
+[private]
+wasm-with features:
+    cargo build -p airport-sim-wasm --target {{ wasm_target }} --release {{ features }}
     wasm-bindgen --target web --out-dir {{ wasm_out }} \
         target/{{ wasm_target }}/release/airport_sim_wasm.wasm
 
@@ -49,6 +56,11 @@ clean:
 # Run the web app dev server on http://localhost:3000
 [group("run")]
 dev: wasm
+    cd web && bun run dev
+
+# The same, with the switches of spec ticket E4 offered on the replica view
+[group("run")]
+dev-mistakes: wasm-mistakes
     cd web && bun run dev
 
 # Run the CLI, e.g. `just run demo --seed 7`
@@ -84,12 +96,19 @@ seeds count="300" levels="calm rough hostile":
 seeds-overnight level="hostile" from="0":
     cargo run --release -p airport-sim -- seeds --level {{ level }} --seeds "{{ from }}.."
 
+# Play seeds with switch N of spec ticket E4 on, until one fails, e.g. `just seeds-mistake 2 rough`
+[group("test")]
+seeds-mistake switch level="hostile" count="300":
+    cargo run --release -p airport-sim --features mistakes -- \
+        seeds --mistake {{ switch }} --level {{ level }} --seeds "0..{{ count }}"
+
 # Formatting, lints (incl. the determinism ban) and type checks
 [group("check")]
-check: wasm check-ban check-layers
+check: wasm check-ban check-layers check-no-mistakes
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p airport-sim-wasm --target {{ wasm_target }} -- -D warnings
+    cargo clippy -p airport-sim-wasm --target {{ wasm_target }} --features mistakes -- -D warnings
     cd web && bun run typecheck
 
 # Check the determinism ban still catches one of each banned item
@@ -124,6 +143,21 @@ check-layers:
     tree=$(cargo tree -p det -p airport -p raft -p node -e normal,build --prefix none)
     if grep -q '^host ' <<<"$tree"; then
         echo "det, airport, raft or node depends on host; see AGENTS.md" >&2
+        exit 1
+    fi
+
+# Check that a normal build of the command line and the wasm has none of E4's mistakes
+[group("check")]
+[script("bash")]
+check-no-mistakes:
+    set -euo pipefail
+    # Without dev-dependencies: what `cargo build` and `just wasm` compile.
+    # Each package with the features it is built with.
+    tree=$(cargo tree -p airport-sim -p airport-sim-wasm --target all \
+        -e normal,build --prefix none --format '{p} [{f}]')
+    if grep -E '\[([^]]*,)?mistakes(,[^]]*)?\]' <<<"$tree"; then
+        echo "a normal build turns on the mistakes of spec ticket E4; only tests and" >&2
+        echo "builds made on purpose (--features mistakes) may" >&2
         exit 1
     fi
 

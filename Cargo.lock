@@ -17,7 +17,7 @@ name = "airport-sim"
 version = "0.1.0"
 dependencies = [
  "host",
- "raft",
+ "serde_json",
 ]
 
 [[package]]
@@ -54,6 +54,7 @@ version = "0.1.0"
 dependencies = [
  "airport",
  "det",
+ "host",
  "node",
  "raft",
  "serde",

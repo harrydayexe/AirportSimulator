@@ -16,3 +16,9 @@ wasm-bindgen.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# The deliberate mistakes of spec ticket E4: `mistakes()` lists them and
+# `runTrial` takes them. For watching a mistake in the browser, never for a
+# normal build (`just dev-mistakes`).
+mistakes = ["host/mistakes"]

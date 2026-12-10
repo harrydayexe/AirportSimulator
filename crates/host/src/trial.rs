@@ -5,6 +5,9 @@
 //! A trial is fixed by its seed, its level and its number of replicas: the
 //! seed picks the scenario's traffic, the schedule of faults and every
 //! replica's generator, so the same three numbers always give the same run.
+//! In a build with the deliberate mistakes of spec ticket E4, it is also
+//! fixed by the switches it is played with ([`Switches`]); in a normal build
+//! there are none.
 //! The command line sweeps trials seed after seed and replays the one that
 //! failed, and the browser shows the trace of one; both go through here, as
 //! do the host's own fault tests, so they all play exactly the same runs.
@@ -24,6 +27,7 @@ use serde::{Serialize, Serializer};
 use crate::{
     checker::SameAnswer,
     faults::{Level, Schedule},
+    mistakes::Switches,
     observe::Observe,
     run::{Report, RunConfig, RunNode, RunView, build_with_faults},
     sim::Sim,
@@ -57,26 +61,31 @@ pub struct Trial {
     pub level: Level,
     /// How many replicas the airport has. At least one.
     pub replicas: u32,
+    /// The deliberate mistakes it is played with: none in a normal build.
+    pub mistakes: Switches,
 }
 
 impl Trial {
     /// The number of replicas a trial has unless told otherwise.
     pub const REPLICAS: u32 = 3;
 
-    /// The trial of `seed` at `level`, with [`Trial::REPLICAS`] replicas.
+    /// The trial of `seed` at `level`, with [`Trial::REPLICAS`] replicas
+    /// and no mistakes.
     #[must_use]
     pub fn new(seed: u64, level: Level) -> Self {
         Self {
             seed,
             level,
             replicas: Self::REPLICAS,
+            mistakes: Switches::NONE,
         }
     }
 
     /// The trial's run, built but not yet played, with its schedule of
     /// faults and one airport's answer for its scenario to judge it by.
     /// Turn tracing on ([`Sim::set_tracing`]) before playing it to keep a
-    /// trace, then play it with [`Sim::finish`].
+    /// trace, then play it with [`Sim::finish`], with the trial's mistakes
+    /// switched on ([`Switches::make`]) throughout.
     ///
     /// # Panics
     /// If the trial has no replicas, a bug in the caller.
@@ -100,6 +109,7 @@ impl Trial {
     /// run.
     #[must_use]
     pub fn run(&self) -> Report {
+        let _on = self.mistakes.make();
         let (mut sim, schedule, answer) = self.build();
         sim.finish(&schedule, &answer)
     }
@@ -114,6 +124,7 @@ impl Trial {
     /// then [`Replay::new`].
     #[must_use]
     pub fn replay(&self) -> Replay {
+        let _on = self.mistakes.make();
         let (mut sim, schedule, answer) = self.build();
         let start = Replay::watch(&mut sim);
         let report = sim.finish(&schedule, &answer);
@@ -126,7 +137,8 @@ impl Trial {
 ///
 /// Its JSON is an object with the trial's `seed` (as decimal digits, since a
 /// browser cannot hold every 64-bit number exactly), `level` and
-/// `replicas`; `start`, each node's view before anything happened; `trace`,
+/// `replicas`; `mistakes`, the numbers of its switches, only if it has any;
+/// `start`, each node's view before anything happened; `trace`,
 /// every record in order ([`Trace::to_json`]); and `end`, how it ended.
 /// Each node's view at any point is the last `changed` record for it, or
 /// its `start` view if there is none.
@@ -139,6 +151,9 @@ pub struct Replay {
     pub level: Level,
     /// How many replicas the airport had.
     pub replicas: u32,
+    /// The deliberate mistakes it was played with, if any.
+    #[serde(skip_serializing_if = "none")]
+    pub mistakes: Switches,
     /// Every node's view when tracing started, before the run's first
     /// event, in `NodeId` order: the driver, then the replicas.
     pub start: Vec<Start>,
@@ -247,6 +262,7 @@ impl Replay {
             seed: trial.seed,
             level: trial.level,
             replicas: trial.replicas,
+            mistakes: trial.mistakes,
             start,
             trace: sim.trace().clone(),
             end,
@@ -261,6 +277,15 @@ impl Replay {
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("a replay serialises to JSON")
     }
+}
+
+/// Whether `mistakes` holds no switch: a replay's JSON then leaves them out.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde hands a field over by reference"
+)]
+fn none(mistakes: &Switches) -> bool {
+    mistakes.is_empty()
 }
 
 /// Write a number as a string of its decimal digits.

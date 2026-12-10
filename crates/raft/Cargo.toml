@@ -18,5 +18,5 @@ workspace = true
 # (they always run in debug builds and tests).
 paranoid = []
 # Deliberate mistakes for the host's tests to catch (spec ticket E4). Only
-# the host's dev-dependencies turn it on: never part of a normal build.
+# the host's `mistakes` feature turns it on: never part of a normal build.
 mistakes = []

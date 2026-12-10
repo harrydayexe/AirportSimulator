@@ -1,8 +1,8 @@
 //! Proof that the checkers can catch mistakes (Phase 2 spec, ticket E4).
 //!
 //! Each switch turns on one well-known mistake in the Raft member, the
-//! replica or the group client (`raft::mistakes`, `node::mistakes`, which
-//! exist only in test builds). Its test plays whole runs, seed after seed,
+//! replica or the group client (`host::mistakes` numbers them as the spec
+//! does; they exist only in builds with the `mistakes` feature). Its test plays whole runs, seed after seed,
 //! until a checker fails one, and fails itself if none does within a fixed
 //! number of seeds. It prints which checker caught the mistake, at which
 //! seed and in which kind of run: see them with
@@ -44,11 +44,9 @@ use host::{
     checker::{Failure, SameAnswer},
     event::Event,
     faults::Level,
+    mistakes::{self, Switches},
     network::NetworkConfig,
-    node::{
-        Node,
-        mistakes::{self as node_mistakes, Mistake as NodeMistake},
-    },
+    node::Node,
     raft::mistakes::{self as raft_mistakes, Mistake as RaftMistake},
     run::{RunConfig, RunNode, build_with_faults},
     seeds::Stream,
@@ -479,17 +477,11 @@ impl<'a> Adversary<'a> {
     }
 }
 
-/// One switch of ticket E4: the mistakes it makes, and the kinds of run
-/// to hunt it in.
+/// One switch of ticket E4 (`host::mistakes`), and the kinds of run to
+/// hunt it in.
 struct Switch<'a> {
     /// Its number in the spec's table.
     number: u32,
-    /// The mistake, in the spec's words.
-    mistake: &'static str,
-    /// What it turns on in the Raft member.
-    raft: &'a [RaftMistake],
-    /// What it turns on in the replica or the group client.
-    node: &'a [NodeMistake],
     /// The kinds of run to try, for each seed in turn.
     setups: &'a [Setup],
 }
@@ -508,8 +500,12 @@ const SCHEDULES: &[Setup] = &[
 /// # Panics
 /// If no checker fails a run within the budget of seeds.
 fn hunt(switch: &Switch<'_>) -> (u64, Setup, Failure) {
-    let _raft = raft_mistakes::make(switch.raft);
-    let _node = node_mistakes::make(switch.node);
+    let mistake = mistakes::switch(switch.number)
+        .expect("the tests are built with every switch")
+        .mistake;
+    let _on = Switches::of(&[switch.number])
+        .expect("the tests are built with every switch")
+        .make();
     let mut stopped = Vec::new();
     for seed in 0..budget() {
         for &setup in switch.setups {
@@ -519,7 +515,7 @@ fn hunt(switch: &Switch<'_>) -> (u64, Setup, Failure) {
                 Outcome::Caught(failure) => {
                     println!(
                         "switch {} ({}): caught by the rule \"{}\" at seed {seed}, {setup}: {}",
-                        switch.number, switch.mistake, failure.rule, failure.detail
+                        switch.number, mistake, failure.rule, failure.detail
                     );
                     if let Some((seed, setup, message)) = stopped.first() {
                         println!(
@@ -537,7 +533,7 @@ fn hunt(switch: &Switch<'_>) -> (u64, Setup, Failure) {
         "switch {} ({}) was never caught in {} seeds; {} runs were stopped by an assertion, \
          the first: {:?}",
         switch.number,
-        switch.mistake,
+        mistake,
         budget(),
         stopped.len(),
         stopped.first()
@@ -587,9 +583,6 @@ fn a_leader_that_sends_one_entry_at_a_time_breaks_no_rule() {
 fn switch_1_vote_without_comparing_logs() {
     hunt(&Switch {
         number: 1,
-        mistake: "grant a vote without comparing logs",
-        raft: &[RaftMistake::VoteWithoutComparingLogs],
-        node: &[],
         setups: SCHEDULES,
     });
 }
@@ -598,9 +591,6 @@ fn switch_1_vote_without_comparing_logs() {
 fn switch_2_forget_the_vote_on_restart() {
     hunt(&Switch {
         number: 2,
-        mistake: "forget who you voted for when restarting",
-        raft: &[RaftMistake::ForgetVoteOnRestart],
-        node: &[],
         setups: SCHEDULES,
     });
 }
@@ -609,9 +599,6 @@ fn switch_2_forget_the_vote_on_restart() {
 fn switch_3_forget_the_term_on_restart() {
     hunt(&Switch {
         number: 3,
-        mistake: "forget the election term when restarting",
-        raft: &[RaftMistake::ForgetTermOnRestart],
-        node: &[],
         setups: SCHEDULES,
     });
 }
@@ -620,12 +607,6 @@ fn switch_3_forget_the_term_on_restart() {
 fn switch_4_commit_an_earlier_term_by_counting() {
     hunt(&Switch {
         number: 4,
-        mistake: "commit an entry from an earlier term as soon as a majority holds it",
-        raft: &[
-            RaftMistake::CommitEarlierTermByCounting,
-            RaftMistake::SendOneEntryAtATime,
-        ],
-        node: &[],
         setups: &[setup(Shape::CutOffLeaders, 3)],
     });
 }
@@ -634,9 +615,6 @@ fn switch_4_commit_an_earlier_term_by_counting() {
 fn switch_5_cut_the_log_after_every_append() {
     hunt(&Switch {
         number: 5,
-        mistake: "on accepting entries, always cut the log off after the last one sent",
-        raft: &[RaftMistake::CutLogAfterEveryAppend],
-        node: &[],
         setups: SCHEDULES,
     });
 }
@@ -645,12 +623,6 @@ fn switch_5_cut_the_log_after_every_append() {
 fn switch_6_commit_whatever_the_leader_says() {
     hunt(&Switch {
         number: 6,
-        mistake: "as a follower, set the commit position to whatever the leader says",
-        raft: &[
-            RaftMistake::CommitWhateverLeaderSays,
-            RaftMistake::SendOneEntryAtATime,
-        ],
-        node: &[],
         setups: &[
             setup(Shape::CutOffLeaders, 3),
             setup(Shape::Schedule(Level::Hostile), 3),
@@ -664,9 +636,6 @@ fn switch_7_count_a_repeated_vote_twice() {
     // a majority, so counting it twice changes nothing: five are needed.
     hunt(&Switch {
         number: 7,
-        mistake: "count two copies of the same vote reply as two votes",
-        raft: &[RaftMistake::CountRepeatedVote],
-        node: &[],
         setups: &[
             setup(Shape::Schedule(Level::Hostile), 5),
             setup(Shape::Schedule(Level::Rough), 5),
@@ -680,9 +649,6 @@ fn switch_8_let_a_stale_reply_count() {
     // leader no longer has while a majority goes on without both.
     hunt(&Switch {
         number: 8,
-        mistake: "let a reply from an earlier election term update what the leader believes",
-        raft: &[RaftMistake::StaleReplyUpdatesFollower],
-        node: &[],
         setups: &[setup(Shape::StrandFollower, 5)],
     });
 }
@@ -691,9 +657,6 @@ fn switch_8_let_a_stale_reply_count() {
 fn switch_9_skip_the_duplicate_table() {
     hunt(&Switch {
         number: 9,
-        mistake: "skip the duplicate table and apply every committed request",
-        raft: &[],
-        node: &[NodeMistake::ApplyEveryRequest],
         setups: SCHEDULES,
     });
 }
@@ -707,9 +670,6 @@ fn switch_10_give_a_resend_a_new_seq() {
     // every resend, so it applies each request again under a new number.
     hunt(&Switch {
         number: 10,
-        mistake: "in the group client, give a resend a new seq",
-        raft: &[],
-        node: &[NodeMistake::NewSeqOnResend],
         setups: &[setup(Shape::DeafDriver, 1)],
     });
 }

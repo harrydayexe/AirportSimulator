@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import * as wasmModule from "./wasm/airport_sim_wasm.js";
-import init, { demoScenario, runScenario, runTrial } from "./wasm/airport_sim_wasm.js";
+import init, { demoScenario, mistakes, runScenario, runTrial } from "./wasm/airport_sim_wasm.js";
 import type { AirportConfig, Replay, RunResult } from "./sim";
 import { describe as describeRecord, frameAt, prepare } from "./replay";
 import { buildTimeline } from "./timeline";
@@ -152,7 +152,16 @@ test("the WebAssembly module exports exactly the documented functions", () => {
     .filter(([, value]) => typeof value === "function")
     .map(([name]) => name)
     .sort();
-  expect(functions).toEqual(["default", "demoScenario", "initSync", "runScenario", "runTrial"]);
+  expect(functions).toEqual(["default", "demoScenario", "initSync", "mistakes", "runScenario", "runTrial"]);
+});
+
+// Spec ticket E4: the deliberate mistakes exist only in a build made to show
+// them (`just wasm-mistakes`), never in the normal one tested here.
+test("the normal WebAssembly build has no switches, and refuses one", () => {
+  expect(JSON.parse(mistakes())).toEqual([]);
+  expect(() => runTrial(0n, "hostile", [1])).toThrow("there is no switch 1: this build has no mistakes in it");
+  // Asking for none is the trial as it is.
+  expect(runTrial(0n, "calm", [])).toBe(runTrial(0n, "calm"));
 });
 
 test("the timeline accounts for every movement and closure", () => {

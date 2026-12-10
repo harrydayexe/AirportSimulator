@@ -25,7 +25,7 @@ import {
   shortLabel,
   verdict,
 } from "./replay";
-import { type Level, parseSeed, replayTrial } from "./sim";
+import { type Level, availableSwitches, parseSeed, replayTrial } from "./sim";
 
 const LEVELS: { level: Level; label: string }[] = [
   { level: "calm", label: "Calm" },
@@ -42,6 +42,15 @@ const SPEEDS: { ms: number; label: string }[] = [
   { ms: 1000, label: "1×" },
   { ms: 5000, label: "5×" },
 ];
+
+/** What the switch selector shows for no switch: the code as it is. */
+const NO_SWITCH = 0;
+
+/** The switches a replay was played with, in words: "" for none, else ", switch 2" or ", switches 2, 9". */
+function withSwitches(mistakes: number[] | undefined): string {
+  if (!mistakes?.length) return "";
+  return `, switch${mistakes.length === 1 ? "" : "es"} ${mistakes.join(", ")}`;
+}
 
 const DEFAULT_SEED = 1n;
 const DEFAULT_LEVEL: Level = "hostile";
@@ -173,14 +182,17 @@ export function ReplayPage({ ready, active }: { ready: boolean; active: boolean 
   const [seedText, setSeedText] = useState(String(DEFAULT_SEED));
   const seed = parseSeed(seedText);
   const [level, setLevel] = useState<Level>(DEFAULT_LEVEL);
+  // The switches of spec ticket E4 in the loaded build: none unless built with `just dev-mistakes`.
+  const switches = useMemo(() => (ready ? availableSwitches() : []), [ready]);
+  const [switchNo, setSwitchNo] = useState(NO_SWITCH);
   const [walk, setWalk] = useState<Walk | undefined>();
   const [head, setHead] = useState<Playhead>(START);
   const [speed, setSpeed] = useState(50);
   const [error, setError] = useState<string | undefined>();
 
-  const start = (s: bigint, l: Level) => {
+  const start = (s: bigint, l: Level, sw: number) => {
     try {
-      setWalk(prepare(replayTrial(s, l)));
+      setWalk(prepare(replayTrial(s, l, sw === NO_SWITCH ? [] : [sw])));
       setHead(START);
       setError(undefined);
     } catch (e: unknown) {
@@ -190,7 +202,7 @@ export function ReplayPage({ ready, active }: { ready: boolean; active: boolean 
   const act = (action: PlayAction) => walk && setHead((h) => move(walk, h, action));
 
   useEffect(() => {
-    if (ready && active && !walk && !error) start(DEFAULT_SEED, DEFAULT_LEVEL);
+    if (ready && active && !walk && !error) start(DEFAULT_SEED, DEFAULT_LEVEL, NO_SWITCH);
   }, [ready, active]);
 
   // Play: move simulated time on every animation frame. Pause when hidden.
@@ -214,6 +226,7 @@ export function ReplayPage({ ready, active }: { ready: boolean; active: boolean 
   const total = walk?.replay.trace.length ?? 0;
   const ending = walk && verdict(walk.replay.end);
   const log = walk ? walk.replay.trace.slice(Math.max(0, head.position - LOG_LINES), head.position) : [];
+  const switched = withSwitches(walk?.replay.mistakes);
 
   return (
     <>
@@ -223,11 +236,19 @@ export function ReplayPage({ ready, active }: { ready: boolean; active: boolean 
         a seed printed by a failing run of <code>airport-sim seeds</code> to watch that failure happen.
       </p>
 
+      {switches.length > 0 && (
+        <p className="mistakes-note" data-testid="mistakes-note">
+          This build has the deliberate mistakes of spec ticket E4 compiled in (<code>just dev-mistakes</code>); a
+          normal build has none. Pick a switch to break the code on purpose, then type a seed printed by{" "}
+          <code>just seeds-mistake N</code> with the same switch and fault level to watch a checker catch it.
+        </p>
+      )}
+
       <form
         className="controls"
         onSubmit={(e) => {
           e.preventDefault();
-          if (seed !== undefined) start(seed, level);
+          if (seed !== undefined) start(seed, level, switchNo);
         }}
       >
         <label>
@@ -253,6 +274,19 @@ export function ReplayPage({ ready, active }: { ready: boolean; active: boolean 
             ))}
           </select>
         </label>
+        {switches.length > 0 && (
+          <label>
+            Mistake
+            <select value={switchNo} onChange={(e) => setSwitchNo(Number(e.target.value))}>
+              <option value={NO_SWITCH}>None: the code as it is</option>
+              {switches.map(({ number, mistake }) => (
+                <option key={number} value={number}>
+                  {`Switch ${number}: ${mistake}`}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <button type="submit" disabled={!ready || seed === undefined}>
           Replay
         </button>
@@ -287,12 +321,14 @@ export function ReplayPage({ ready, active }: { ready: boolean; active: boolean 
               <dd>{ending.title}</dd>
               <dd className="sub">
                 seed {walk.replay.seed}, {walk.replay.level}
+                {switched}
               </dd>
             </div>
           </dl>
 
           <h2>
-            Seed {walk.replay.seed} at the {walk.replay.level} level: {walk.replay.replicas} replicas and the driver
+            Seed {walk.replay.seed} at the {walk.replay.level} level
+            {switched && `, with ${switched.slice(2)} on`}: {walk.replay.replicas} replicas and the driver
           </h2>
           <section className="timeline replay" aria-label="Replica view">
             <div className="timeline-bar">

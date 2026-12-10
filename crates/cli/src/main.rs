@@ -9,6 +9,7 @@ use host::DemoOptions;
 use host::airport::Output;
 use host::airport::scenario::RunResult;
 use host::faults::Level;
+use host::mistakes::Switches;
 use host::run::Report;
 use host::trial::{Replay, Trial};
 
@@ -38,6 +39,9 @@ options for demo and run:
 options for seeds and replay:
   --level L       how hard the faults are: calm, rough or hostile (default hostile)
   --replicas N    replicas of the airport (default 3)
+  --mistake N     play with switch N of spec ticket E4 on, a mistake made on
+                  purpose (repeat it for more); only in a build with the
+                  `mistakes` feature, such as `just seeds-mistake N`
 
 options for seeds:
   --seeds A..B    the seeds from A up to but not including B (default 0..100);
@@ -117,6 +121,7 @@ struct Options {
     file: Option<String>,
     level: Level,
     replicas: u32,
+    mistakes: Switches,
     seeds: SeedRange,
     trace: bool,
 }
@@ -130,6 +135,7 @@ impl Default for Options {
             file: None,
             level: Level::Hostile,
             replicas: Trial::REPLICAS,
+            mistakes: Switches::NONE,
             seeds: SeedRange {
                 first: 0,
                 end: Some(100),
@@ -141,6 +147,7 @@ impl Default for Options {
 
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut options = Options::default();
+    let mut mistakes = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut number = |name: &str| -> Result<u64, String> {
@@ -158,6 +165,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 0 => return Err(format!("--replicas needs at least one\n\n{USAGE}")),
                 n => options.replicas = n,
             },
+            "--mistake" => mistakes.push(small(number("--mistake")?)?),
             "--level" => {
                 options.level = args
                     .next()
@@ -181,6 +189,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             other => return Err(format!("unexpected argument {other}\n\n{USAGE}")),
         }
     }
+    options.mistakes = Switches::of(&mistakes)?;
     Ok(options)
 }
 
@@ -220,13 +229,30 @@ fn read(file: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// The trial of `seed` with the level and replicas of `options`.
+/// The trial of `seed` with the level, replicas and mistakes of `options`.
 fn trial(seed: u64, options: &Options) -> Trial {
     Trial {
         seed,
         level: options.level,
         replicas: options.replicas,
+        mistakes: options.mistakes,
     }
+}
+
+/// How a trial is played, after its seed: `hostile, 3 replicas`, then the
+/// switches it has on, if any.
+fn setting(trial: &Trial) -> String {
+    let mut text = format!("{}, {} replicas", trial.level, trial.replicas);
+    match trial.mistakes.numbers().count() {
+        0 => {}
+        1 => {
+            let _ = write!(text, ", switch {}", trial.mistakes);
+        }
+        _ => {
+            let _ = write!(text, ", switches {}", trial.mistakes);
+        }
+    }
+    text
 }
 
 /// Run `f`, turning a panic (an assertion in the code that stopped the run)
@@ -266,34 +292,39 @@ fn sweep(options: &Options) -> Printed {
             _ => break,
         }
     }
+    let switches = match options.mistakes.numbers().count() {
+        0 => String::new(),
+        1 => format!(", and switch {} on", options.mistakes),
+        _ => format!(", and switches {} on", options.mistakes),
+    };
     Printed::ok(format!(
-        "seeds {first} to {seed} passed at the {} level, with {} replicas\n",
+        "seeds {first} to {seed} passed at the {} level, with {} replicas{switches}\n",
         options.level, options.replicas
     ))
 }
 
 /// What a sweep prints about the trial that failed, after the seeds from
-/// `first` before it passed: the seed, the rule, and how to replay it.
+/// `first` before it passed: the seed, the rule, and how to replay it, on
+/// the command line and, if the web view can play it, in the browser.
 fn failed(trial: &Trial, first: u64, ended: &Result<Report, String>) -> String {
     let Trial {
         seed,
         level,
         replicas,
+        mistakes,
     } = *trial;
+    let setting = setting(trial);
     let mut text = String::new();
     match ended {
         Ok(report) => {
             let rule = report.first_failure().map_or("?", |failure| failure.rule);
-            let _ = writeln!(
-                text,
-                "seed {seed} broke the rule \"{rule}\" ({level}, {replicas} replicas)"
-            );
+            let _ = writeln!(text, "seed {seed} broke the rule \"{rule}\" ({setting})");
             let _ = writeln!(text, "{report}");
         }
         Err(message) => {
             let _ = writeln!(
                 text,
-                "seed {seed} was stopped by an assertion in the code ({level}, {replicas} replicas)"
+                "seed {seed} was stopped by an assertion in the code ({setting})"
             );
             let _ = writeln!(text, "{message}");
         }
@@ -301,12 +332,36 @@ fn failed(trial: &Trial, first: u64, ended: &Result<Report, String>) -> String {
     if seed > first {
         let _ = writeln!(text, "seeds {first} to {} passed before it", seed - 1);
     }
+    let features = if mistakes.is_empty() {
+        ""
+    } else {
+        " --features mistakes"
+    };
+    let mut switches = String::new();
+    for n in mistakes.numbers() {
+        let _ = write!(switches, " --mistake {n}");
+    }
     let _ = writeln!(text, "\nreplay it with the trace on:");
     let _ = writeln!(
         text,
-        "  cargo run --release -p airport-sim -- replay --seed {seed} --level {level} \
-         --replicas {replicas} --trace"
+        "  cargo run --release -p airport-sim{features} -- replay --seed {seed} --level {level} \
+         --replicas {replicas}{switches} --trace"
     );
+    // The web view plays the usual number of replicas with one switch at
+    // most, and cannot catch an assertion to show the trace up to it.
+    let one_switch = mistakes.numbers().count() <= 1;
+    if ended.is_ok() && replicas == Trial::REPLICAS && one_switch {
+        let (recipe, switch) = if mistakes.is_empty() {
+            ("dev", String::new())
+        } else {
+            ("dev-mistakes", format!(", switch {mistakes}"))
+        };
+        let _ = writeln!(text, "or watch it in the browser:");
+        let _ = writeln!(
+            text,
+            "  just {recipe}, then on the replica view: seed {seed}, faults {level}{switch}"
+        );
+    }
     text
 }
 
@@ -314,6 +369,7 @@ fn failed(trial: &Trial, first: u64, ended: &Result<Report, String>) -> String {
 /// print its report.
 fn replay(options: &Options) -> Printed {
     let trial = trial(options.demo.seed, options);
+    let _on = trial.mistakes.make();
     let (mut sim, schedule, answer) = trial.build();
     let start = if options.trace || options.json {
         Replay::watch(&mut sim)
@@ -710,7 +766,7 @@ mod tests {
         .unwrap();
         assert!(json.passed);
         // The replay the browser gets for the same trial.
-        assert_eq!(json.text, host::replay_json(2, "calm").unwrap() + "\n");
+        assert_eq!(json.text, host::replay_json(2, "calm", &[]).unwrap() + "\n");
     }
 
     #[test]
@@ -739,14 +795,15 @@ mod tests {
     #[test]
     fn a_broken_build_is_caught_with_a_seed_that_replays_to_the_same_failure() {
         // Switch 7 of spec ticket E4: count two copies of the same vote
-        // reply as two votes. On for this thread, so for every run below.
-        let _broken = raft::mistakes::make(&[raft::mistakes::Mistake::CountRepeatedVote]);
+        // reply as two votes.
         let swept = run(&args(&[
             "seeds",
             "--level",
             "rough",
             "--replicas",
             "5",
+            "--mistake",
+            "7",
             "--seeds",
             "0..100",
         ]))
@@ -760,19 +817,24 @@ mod tests {
             .unwrap_or_else(|| panic!("no seed: {text}"));
         assert!(
             text.starts_with(&format!(
-                "seed {seed} broke the rule \"one leader per term\" (rough, 5 replicas)\n"
+                "seed {seed} broke the rule \"one leader per term\" (rough, 5 replicas, switch 7)\n"
             )),
             "{text}"
         );
-        // The command it prints replays the seed, with the trace on.
+        // The command it prints replays the seed, with the trace on and the
+        // same switch, in a build that has it.
         let command = text
             .lines()
-            .find_map(|line| line.strip_prefix("  cargo run --release -p airport-sim -- "))
+            .find_map(|line| {
+                line.strip_prefix("  cargo run --release -p airport-sim --features mistakes -- ")
+            })
             .unwrap_or_else(|| panic!("no command: {text}"));
         assert_eq!(
             command,
-            format!("replay --seed {seed} --level rough --replicas 5 --trace")
+            format!("replay --seed {seed} --level rough --replicas 5 --mistake 7 --trace")
         );
+        // The web view plays three replicas, so it is not offered.
+        assert!(!text.contains("browser"), "{text}");
         let replayed = run(&args(&command.split(' ').collect::<Vec<_>>())).unwrap();
         assert!(!replayed.passed);
         // To the same failure: the report the sweep printed ends the replay,
@@ -781,12 +843,91 @@ mod tests {
             seed,
             level: Level::Rough,
             replicas: 5,
+            mistakes: Switches::of(&[7]).unwrap(),
         }
         .run();
         assert!(!report.passed());
         assert!(text.contains(&format!("\n{report}\n")), "{text}");
         assert!(replayed.text.ends_with(&format!("\n{report}\n")));
         assert!(replayed.text.lines().count() > 100);
+    }
+
+    #[test]
+    fn switches_are_read_by_number_and_checked() {
+        let options = parse(&args(&["--mistake", "9", "--mistake", "2"])).unwrap();
+        assert_eq!(options.mistakes, Switches::of(&[2, 9]).unwrap());
+        assert!(parse(&[]).unwrap().mistakes.is_empty());
+        for (list, start) in [
+            (&["--mistake"][..], "--mistake needs a whole number"),
+            (&["--mistake", "x"], "--mistake needs a whole number"),
+            (&["--mistake", "11"], "there is no switch 11"),
+        ] {
+            let Err(error) = parse(&args(list)) else {
+                panic!("{list:?} was accepted");
+            };
+            assert!(error.starts_with(start), "{list:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_seed_failed_by_one_switch_is_offered_to_the_browser() {
+        // Switch 2 of spec ticket E4, forget who you voted for when
+        // restarting: caught at the first seed at the rough level.
+        let swept = run(&args(&[
+            "seeds",
+            "--level",
+            "rough",
+            "--mistake",
+            "2",
+            "--seeds",
+            "0..1",
+        ]))
+        .unwrap();
+        assert!(!swept.passed);
+        assert!(
+            swept.text.starts_with(
+                "seed 0 broke the rule \"one vote per term\" (rough, 3 replicas, switch 2)\n"
+            ),
+            "{}",
+            swept.text
+        );
+        assert!(
+            swept.text.ends_with(
+                "\nreplay it with the trace on:\n  cargo run --release -p airport-sim --features \
+                 mistakes -- replay --seed 0 --level rough --replicas 3 --mistake 2 --trace\n\
+                 or watch it in the browser:\n  just dev-mistakes, then on the replica view: \
+                 seed 0, faults rough, switch 2\n"
+            ),
+            "{}",
+            swept.text
+        );
+        // The replay the browser gets for it is the one the command line
+        // prints, and fails the same way.
+        let json = run(&args(&[
+            "replay",
+            "--seed",
+            "0",
+            "--level",
+            "rough",
+            "--mistake",
+            "2",
+            "--json",
+        ]))
+        .unwrap();
+        assert!(!json.passed);
+        assert_eq!(
+            json.text,
+            host::replay_json(0, "rough", &[2]).unwrap() + "\n"
+        );
+        let replay: serde_json::Value = serde_json::from_str(&json.text).unwrap();
+        assert_eq!(replay["mistakes"], serde_json::json!([2]));
+        assert_eq!(replay["end"]["rule"], "one vote per term");
+        // With no switch, the same seed passes.
+        let plain = run(&args(&["seeds", "--level", "rough", "--seeds", "0..1"])).unwrap();
+        assert_eq!(
+            plain,
+            Printed::ok("seeds 0 to 0 passed at the rough level, with 3 replicas\n".to_owned())
+        );
     }
 
     #[test]
