@@ -27,10 +27,12 @@
 //! | CH9 | [`ReplicasAgree`] | replicas agree |
 //! | CH10 | [`ExactlyOnce`] | exactly once |
 //! | CH11 | [`SameAnswer`] | same answer as one airport (at the end of a run) |
+//! | CH12 | [`Progress`] | progress once the faults stop (at the end of a run) |
 //!
 //! [`Sim`]: crate::sim::Sim
 
 mod airport_rules;
+mod progress;
 mod raft_rules;
 
 use std::fmt;
@@ -41,6 +43,7 @@ use node::{Node, Replica, message::Request};
 use serde::Serialize;
 
 pub use airport_rules::{ExactlyOnce, ReplicasAgree, SameAnswer};
+pub use progress::Progress;
 pub use raft_rules::{
     CommitOnlyRises, LeadersAreComplete, LeadersOnlyAppend, LogsMatch, OneLeaderPerTerm,
     OneVotePerTerm, SameEntryAtEachPosition, TermsOnlyRise,
@@ -275,7 +278,7 @@ pub fn raft_checkers<N: Observe + AsReplica>() -> Vec<Box<dyn Checker<N>>> {
 
 /// Every checker of the airport's rules that runs after each event (CH9 and
 /// CH10), fresh for a new run. The third rule, [`SameAnswer`], can only be
-/// judged at the end of a run.
+/// judged at the end of a run, like [`Progress`].
 #[must_use]
 pub fn airport_checkers<N: Observe + AsReplica>() -> Vec<Box<dyn Checker<N>>> {
     vec![
