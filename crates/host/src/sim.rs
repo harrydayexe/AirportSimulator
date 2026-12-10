@@ -79,7 +79,7 @@ impl<N: Observe> Sim<N> {
     ///
     /// # Panics
     /// If two nodes share an id (H1), or the network's settings are not
-    /// valid (N1).
+    /// valid (NW1).
     #[must_use]
     pub fn new(seeds: Seeds, network: NetworkConfig, nodes: Vec<N>) -> Self {
         Self::with_hosts(
@@ -96,7 +96,7 @@ impl<N: Observe> Sim<N> {
     ///
     /// # Panics
     /// If two hosts share an id (H1), or the network's settings are not
-    /// valid (N1).
+    /// valid (NW1).
     #[must_use]
     pub fn with_hosts(seeds: Seeds, network: NetworkConfig, hosts: Vec<SimHost<N>>) -> Self {
         let mut sim = Self {
@@ -146,7 +146,7 @@ impl<N: Observe> Sim<N> {
     /// way keep the delays they were given, and blocked links stay blocked.
     ///
     /// # Panics
-    /// If the settings are not valid (N1).
+    /// If the settings are not valid (NW1).
     pub fn set_network(&mut self, config: NetworkConfig) {
         self.network.set_config(config);
     }
@@ -370,7 +370,7 @@ impl<N: Observe> Sim<N> {
     ///
     /// # Panics
     /// If `at` is earlier than `now`, a node the event names is not a node
-    /// of this run (H3), or it blocks a link from a node to itself (N2).
+    /// of this run (H3), or it blocks a link from a node to itself (NW2).
     pub fn inject(&mut self, at: Ms, event: Event<N::Message>) {
         let now = self.clock.now();
         assert!(at >= now, "Sim: event injected at {at} ms, before {now} ms");
@@ -381,7 +381,7 @@ impl<N: Observe> Sim<N> {
             );
         }
         if let Event::Block { from, to } | Event::Unblock { from, to } = event {
-            assert_ne!(from, to, "N2: no link from node {from} to itself");
+            assert_ne!(from, to, "NW2: no link from node {from} to itself");
         }
         self.queue.push(at, event);
     }
@@ -1158,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "N2")]
+    #[should_panic(expected = "NW2")]
     fn a_node_has_no_link_to_itself() {
         let mut sim = Sim::new(
             Seeds::new(1),
