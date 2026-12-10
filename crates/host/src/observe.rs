@@ -104,9 +104,9 @@ impl Observe for Replica {
                         prev_index,
                         prev_term,
                         entries,
-                        ..
+                        leader_commit,
                     } => format!(
-                        "AppendEntries term {term}, {} entries after {prev_index} (term {prev_term})",
+                        "AppendEntries term {term}, {} entries after {prev_index} (term {prev_term}), commit {leader_commit}",
                         entries.len()
                     ),
                     Raft::AppendReply {
@@ -185,8 +185,9 @@ mod tests {
                     prev_index: Index(0),
                     prev_term: Term(0),
                     entries: Vec::new(),
+                    leader_commit: Index(0),
                 }),
-                "AppendEntries term 2, 0 entries after 0 (term 0)",
+                "AppendEntries term 2, 0 entries after 0 (term 0), commit 0",
             ),
             (
                 raft(MessageCommand::AppendReply {
