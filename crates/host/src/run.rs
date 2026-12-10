@@ -9,14 +9,15 @@
 
 use std::fmt;
 
-use airport::{ConfigError, scenario::Scenario};
-use det::{ClientId, Config, Durable, Index, Ms, NodeId, Term};
-use node::{AirportMessage, ClientConfig, Effect, Input, Node, Replica};
+use airport::{AirportConfig, Command, ConfigError, scenario::Scenario};
+use det::{ClientId, Config, Durable, Index, Ms, NodeId, Rng, Term};
+use node::{AirportMessage, ClientConfig, Effect, Input, Node, Replica, message::Request};
 use serde::Serialize;
 
 use crate::{
     checker::{AsReplica, Failure, raft_checkers},
     driver::{Driver, DriverView},
+    host::{Rebuild, SimHost},
     observe::{self, Observe, ReplicaView},
     seeds::{Seeds, Stream},
     sim::Sim,
@@ -48,8 +49,18 @@ impl RunNode {
     }
 }
 
+/// What a [`RunNode`] keeps across a crash: that of the node it holds.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RunDurable {
+    /// The driver's, which is nothing: it never crashes.
+    Driver,
+    /// A replica's: its Raft member's durable state.
+    Replica(Durable<Request<Command>>),
+}
+
 impl Node for RunNode {
     type Message = AirportMessage;
+    type Durable = RunDurable;
 
     fn id(&self) -> NodeId {
         match self {
@@ -69,6 +80,14 @@ impl Node for RunNode {
         match self {
             RunNode::Driver(driver) => driver.next_wake(),
             RunNode::Replica(replica) => replica.next_wake(),
+        }
+    }
+
+    fn into_durable(self) -> RunDurable {
+        match self {
+            // The driver keeps nothing.
+            RunNode::Driver(_) => RunDurable::Driver,
+            RunNode::Replica(replica) => RunDurable::Replica(replica.into_durable()),
         }
     }
 }
@@ -167,12 +186,19 @@ impl Default for RunConfig {
 /// its commands at them, all handed to a [`Sim`] with every Raft checker on.
 /// Tracing is off.
 ///
+/// Every replica's host can crash it and build it again ([`Event::Crash`],
+/// [`Event::Restart`]); the driver's cannot, since the driver runs for the
+/// whole run.
+///
 /// # Errors
 /// If the scenario's airport is not valid.
 ///
 /// # Panics
 /// If `config` asks for no replicas, or its settings are not valid. Both are
 /// bugs in the caller.
+///
+/// [`Event::Crash`]: crate::event::Event::Crash
+/// [`Event::Restart`]: crate::event::Event::Restart
 pub fn build(
     seed: u64,
     scenario: &Scenario,
@@ -184,19 +210,23 @@ pub fn build(
     );
     let seeds = Seeds::new(seed);
     let ids: Vec<NodeId> = (1..=config.replicas).map(NodeId).collect();
-    let mut nodes = Vec::new();
+    let mut hosts = Vec::new();
     for &id in &ids {
-        let peers = ids.iter().copied().filter(|&p| p != id).collect();
+        let peers: Vec<NodeId> = ids.iter().copied().filter(|&p| p != id).collect();
         let replica = Replica::new(
             id,
-            peers,
+            peers.clone(),
             config.raft,
             scenario.airport.clone(),
             Durable::new(Term(0), None, Vec::new()),
             seeds.rng(Stream::Node { id, life: 0 }),
             Ms(0),
         )?;
-        nodes.push(RunNode::Replica(Box::new(replica)));
+        let rebuild = rebuild_replica(peers, config.raft, scenario.airport.clone());
+        hosts.push(SimHost::restartable(
+            RunNode::Replica(Box::new(replica)),
+            rebuild,
+        ));
     }
     let driver = Driver::new(
         DRIVER,
@@ -205,12 +235,27 @@ pub fn build(
         config.client,
         scenario.commands.clone(),
     );
-    nodes.push(RunNode::Driver(Box::new(driver)));
-    let mut sim = Sim::new(seeds, config.delay, nodes);
+    hosts.push(SimHost::new(RunNode::Driver(Box::new(driver))));
+    let mut sim = Sim::with_hosts(seeds, config.delay, hosts);
     for checker in raft_checkers() {
         sim.add_checker(checker);
     }
     Ok(sim)
+}
+
+/// How a replica's host builds it again after a crash: with the same peers,
+/// Raft settings and airport as before, from its member's durable state. The
+/// airport and the table of clients start brand new, to be rebuilt from the
+/// log.
+fn rebuild_replica(peers: Vec<NodeId>, raft: Config, airport: AirportConfig) -> Rebuild<RunNode> {
+    Box::new(move |id: NodeId, durable: RunDurable, rng: Rng, now: Ms| {
+        let RunDurable::Replica(durable) = durable else {
+            unreachable!("replica {id}: kept the driver's durable state")
+        };
+        let replica = Replica::new(id, peers.clone(), raft, airport.clone(), durable, rng, now)
+            .expect("the airport was valid when the run was built");
+        RunNode::Replica(Box::new(replica))
+    })
 }
 
 impl Sim<RunNode> {

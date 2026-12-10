@@ -144,6 +144,11 @@ impl Driver {
 impl Node for Driver {
     type Message = AirportMessage;
 
+    /// Nothing: the driver never crashes in Phase 2. A client that survives
+    /// its own crash needs its sequence number on disk, which is a problem
+    /// for a later phase.
+    type Durable = ();
+
     fn id(&self) -> NodeId {
         self.id
     }
@@ -188,6 +193,7 @@ impl Node for Driver {
             Some(Ms(0))
         }
     }
+    fn into_durable(self) {}
 }
 
 /// What the trace shows of a driver: how far through its scenario it is.

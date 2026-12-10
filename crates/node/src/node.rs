@@ -25,9 +25,21 @@ use crate::{effect::Effect, input::Input};
 /// A node owns its state and nothing else. It never holds a reference to
 /// another node: it knows the others only by their [`NodeId`]s and reaches
 /// them only by [`Effect::Send`].
+///
+/// Everything a node must not lose in a crash is in one value of its
+/// [`Durable`](Node::Durable) type, which its host keeps: in a file on a real
+/// machine, in memory in the simulation. The rest of the node is thrown away
+/// in a crash, and its host builds a new node from the durable state when
+/// the machine comes back. The messages a node returns from one `step` may
+/// leave only once its durable state as it stands at the end of that step is
+/// saved, so that, say, a vote is on disk before the reply that grants it is
+/// sent.
 pub trait Node {
     /// What nodes send one another.
     type Message;
+
+    /// Everything the node keeps across a crash. Nothing else survives one.
+    type Durable;
 
     /// This node's address.
     #[must_use]
@@ -41,4 +53,11 @@ pub trait Node {
     /// read: two calls in a row give the same answer.
     #[must_use]
     fn next_wake(&self) -> Option<Ms>;
+
+    /// The node's durable state, as its host saves it in a crash. The node
+    /// is consumed: whatever else it held is lost.
+    #[must_use]
+    fn into_durable(self) -> Self::Durable
+    where
+        Self: Sized;
 }

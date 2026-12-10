@@ -2,9 +2,9 @@
 //!
 //! The trace is the `Sim`'s. Nodes never write to it: the `Sim` records what
 //! it hands them, what they send, and what their read-only accessors show
-//! after each step (through [`Observe`]). Every later ticket that makes
-//! something new happen in a run (crashes, lost messages, blocked links)
-//! adds its own variant to [`TraceEvent`].
+//! after each step (through [`Observe`]), and the faults it applies to them,
+//! such as crashes. Every later ticket that makes something new happen in a
+//! run (lost messages, blocked links) adds its own variant to [`TraceEvent`].
 //!
 //! A trace prints as readable lines (its `Display`) or as JSON
 //! ([`Trace::to_json`]), one object per record.
@@ -78,6 +78,19 @@ pub enum TraceEvent<V> {
         /// The node's fingerprint straight after.
         fingerprint: Fingerprint,
     },
+    /// A node crashed: its host kept its durable state and threw the rest
+    /// away. Nothing reaches it until it is restarted.
+    Crashed {
+        /// The node that crashed.
+        node: NodeId,
+    },
+    /// A crashed node was built again from the durable state its host kept.
+    Restarted {
+        /// The node restarted.
+        node: NodeId,
+        /// Which life it is now in: 1 after its first restart.
+        life: u32,
+    },
     /// After a step, a node's view differed from the one before: for a
     /// replica, its role or election term changed.
     Changed {
@@ -112,6 +125,10 @@ impl<V: fmt::Display> fmt::Display for TraceEvent<V> {
                 f,
                 "node {node} applied entry {index}, fingerprint {fingerprint}"
             ),
+            TraceEvent::Crashed { node } => write!(f, "node {node} crashed"),
+            TraceEvent::Restarted { node, life } => {
+                write!(f, "node {node} restarted, life {life}")
+            }
             TraceEvent::Changed { node, view } => write!(f, "node {node} is now {view}"),
         }
     }
@@ -270,6 +287,14 @@ mod tests {
                 fingerprint: Fingerprint(0xab),
             },
         );
+        trace.push(Ms(6), TraceEvent::Crashed { node: NodeId(3) });
+        trace.push(
+            Ms(9),
+            TraceEvent::Restarted {
+                node: NodeId(3),
+                life: 1,
+            },
+        );
         trace
     }
 
@@ -287,6 +312,8 @@ mod tests {
                 "        5 ms  node 0 -> node 1  requested please",
                 "        5 ms  node 2 -> node 0  received done",
                 "        5 ms  node 2 applied entry 1, fingerprint 00000000000000ab",
+                "        6 ms  node 3 crashed",
+                "        9 ms  node 3 restarted, life 1",
             ]
         );
     }
@@ -302,7 +329,9 @@ mod tests {
                 r#"{"at":5,"event":"changed","node":2,"view":7},"#,
                 r#"{"at":5,"event":"requested","from":0,"to":1,"message":"please"},"#,
                 r#"{"at":5,"event":"received","from":2,"to":0,"message":"done"},"#,
-                r#"{"at":5,"event":"applied","node":2,"index":1,"fingerprint":"00000000000000ab"}]"#,
+                r#"{"at":5,"event":"applied","node":2,"index":1,"fingerprint":"00000000000000ab"},"#,
+                r#"{"at":6,"event":"crashed","node":3},"#,
+                r#"{"at":9,"event":"restarted","node":3,"life":1}]"#,
             )
         );
     }

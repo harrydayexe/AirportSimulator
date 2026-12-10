@@ -390,6 +390,10 @@ impl Replica {
 impl Node for Replica {
     type Message = AirportMessage;
 
+    /// Its member's durable state, and nothing else: the airport and the
+    /// table of clients are rebuilt from the log.
+    type Durable = Durable<Request<Command>>;
+
     fn id(&self) -> NodeId {
         self.id
     }
@@ -435,6 +439,10 @@ impl Node for Replica {
     /// H8: always the member's own.
     fn next_wake(&self) -> Option<Ms> {
         self.member.next_wake()
+    }
+
+    fn into_durable(self) -> Durable<Request<Command>> {
+        self.member.into_durable()
     }
 }
 
@@ -1107,6 +1115,23 @@ mod tests {
         assert_eq!(again.clients(), first.clients());
         assert_eq!(again.airport(), first.airport());
         assert_eq!(fingerprints(&again), fingerprints(&first));
+    }
+
+    #[test]
+    fn a_replicas_durable_state_is_its_members_and_nothing_else() {
+        let first = follower_with(1, &log_with_repeats());
+        let log = first.log().to_vec();
+        let term = first.status().term;
+        let durable = first.into_durable();
+        // It voted for no one: it learned of term 1 from its leader.
+        assert_eq!(durable, Durable::new(term, None, log));
+        // Built again from it, it has the log but has applied nothing.
+        let again = replica_with(1, &[2, 3], durable);
+        assert_eq!(again.status().role, Role::Follower);
+        assert_eq!(again.status().commit, Index(0));
+        assert_eq!(again.airport(), &new_airport());
+        assert!(again.clients().is_empty());
+        assert_eq!(again.last_applied().index, Index(0));
     }
 
     #[test]
