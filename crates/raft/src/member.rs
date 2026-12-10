@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use det::{
-    Config, Durable, Effect, Entry, Input, Ms, NodeId, Rng, Role, Status, Term,
+    Config, Durable, Effect, Entry, Index, Input, Ms, NodeId, Rng, Role, Status, Term,
     objects::{Message, MessageCommand},
 };
 
@@ -32,7 +32,6 @@ pub struct Member<C: Clone + Eq> {
     leader_hint: Option<NodeId>,
     heartbeat_deadline: Option<Ms>,
     election_deadline: Option<Ms>,
-    status: Status,
     votes: BTreeSet<NodeId>,
 }
 
@@ -114,41 +113,139 @@ impl<C: Clone + Eq> Member<C> {
         }
     }
 
-    fn send_append_to_all(&self) {
-        assert_eq!(self.role, Role::Leader, "member {}: N33", self.id);
-        unimplemented!("please implement send_append_to_all");
+    /// The term and position of the last entry in the log, or `(0, 0)` when
+    /// the log is empty. Compared as a pair, term first, this is what "at
+    /// least as up to date" means when granting a vote.
+    fn last_log_position(&self) -> (Term, Index) {
+        let index = Index(u64::try_from(self.log.len()).expect("log length fits in u64"));
+        (self.log.last().map_or(Term(0), |e| e.term), index)
     }
 
-    // TODO(N28) POST: term == old + 1, role == Candidate, voted_for == Some(id),
-    // votes == {id}, and now + base <= election_deadline <= now + 2 * base.
-    fn start_election(&self, _time: Ms) {
+    /// A heartbeat to every peer: an `AppendEntries` with no entries.
+    ///
+    /// For now each one names the leader's own last entry as the one "just
+    /// before" its (absent) entries, which is where a newly elected leader
+    /// starts every follower. Followers look only at its term until B3,
+    /// which adds per-follower positions and entries.
+    fn send_append_to_all(&self) -> Vec<Effect<C>> {
+        assert_eq!(self.role, Role::Leader, "member {}: N33", self.id);
+        let (prev_term, prev_index) = self.last_log_position();
+        self.peers
+            .iter()
+            .map(|&peer| {
+                self.send(
+                    peer,
+                    MessageCommand::AppendEntries {
+                        prev_index,
+                        prev_term,
+                        entries: vec![],
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Stands for election in the next term: votes for itself and asks every
+    /// peer for its vote. A member with no peers already has a majority and
+    /// becomes leader at once.
+    fn start_election(&mut self, now: Ms) -> Vec<Effect<C>> {
         assert_ne!(self.role, Role::Leader, "member {}: N28", self.id);
-        unimplemented!("please implement start_election");
+        let old_term = self.term;
+        self.term = Term(old_term.0 + 1);
+        self.voted_for = Some(self.id);
+        self.role = Role::Candidate;
+        self.leader_hint = None;
+        self.votes.clear();
+        self.votes.insert(self.id);
+        self.reset_election_deadline(now);
+
+        // N28 POST
+        let Ms(base) = self.config.base_election_timeout;
+        let deadline = self.election_deadline.expect("set just above");
+        assert!(
+            self.term == Term(old_term.0 + 1)
+                && self.votes.len() == 1
+                && now + Ms(base) <= deadline
+                && deadline <= now + Ms(2 * base),
+            "member {}: N28",
+            self.id
+        );
+
+        let (last_log_term, last_log_index) = self.last_log_position();
+        let mut effects: Vec<Effect<C>> = self
+            .peers
+            .iter()
+            .map(|&peer| {
+                self.send(
+                    peer,
+                    MessageCommand::RequestVote {
+                        last_log_index,
+                        last_log_term,
+                    },
+                )
+            })
+            .collect();
+        if self.votes.len() >= self.majority() {
+            effects.extend(self.become_leader(now));
+        }
+        effects
     }
 
     // TODO(N31) POST: log.len() == old + 1 and the new entry's term is self.term.
+    #[expect(dead_code, reason = "B3: a leader accepts proposals")]
     fn append_entry(&mut self, _term: Term, _command: C) {
         assert_eq!(self.role, Role::Leader, "member {}: N31", self.id);
         unimplemented!("Please implement append_entry");
     }
 
-    // TODO(N34): also assert the message being refused was a request.
-    fn send_refusal(&mut self, _to: NodeId, term: Term) {
+    /// The answer to a request from an earlier term, carrying this member's
+    /// term so the sender learns it is out of date (N34).
+    ///
+    /// Until B3 only a stale `RequestVote` is answered: a stale heartbeat is
+    /// dropped, as B2 asks.
+    fn send_refusal(&self, to: NodeId, term: Term, request: &MessageCommand<C>) -> Effect<C> {
         assert_eq!(term, self.term, "member {}: N34", self.id);
-        unimplemented!("Please implement send_refusal");
+        match request {
+            MessageCommand::RequestVote { .. } => {
+                self.send(to, MessageCommand::VoteReply { granted: false })
+            }
+            MessageCommand::AppendEntries { .. } => todo!("B3: refuse a stale AppendEntries"),
+            MessageCommand::VoteReply { .. } | MessageCommand::AppendReply { .. } => {
+                panic!("member {}: N34: refusing a reply", self.id)
+            }
+        }
     }
 
-    // TODO(N29) POST: the last log entry is a Noop with term == self.term,
-    // election_deadline == None, every matched[p] == 0 and every next[p] is
-    // the position of that Noop.
-    fn become_leader(&mut self) {
+    /// Takes office for the current term after winning a majority, and tells
+    /// every peer at once with a heartbeat.
+    ///
+    /// N29 also asks for a `Noop` entry from the new term (ticket B5) and for
+    /// `next` and `matched` per peer (ticket B3); neither exists yet, so only
+    /// the role and deadline parts of its post-condition are checked here.
+    fn become_leader(&mut self, now: Ms) -> Vec<Effect<C>> {
         assert_eq!(self.role, Role::Candidate, "member {}: N29", self.id);
         assert!(
             self.votes.len() >= self.majority(),
             "member {}: becoming leader without a majority",
             self.id
         );
-        unimplemented!("Please implement become_leader");
+        self.role = Role::Leader;
+        self.election_deadline = None;
+        self.votes.clear();
+        // A leader answers proposals itself; it never names itself (O8).
+        self.leader_hint = None;
+        // Spec 10.6: a leader with no peers has nothing to send, so no
+        // reason to wake.
+        if !self.peers.is_empty() {
+            self.reset_heartbeat_deadline(now);
+        }
+        // N29 POST (the parts that exist at B2).
+        assert!(
+            self.election_deadline.is_none() && self.voted_for == Some(self.id),
+            "member {}: N29",
+            self.id
+        );
+        self.send_append_to_all()
     }
 
     #[expect(
@@ -169,32 +266,46 @@ impl<C: Clone + Eq> Member<C> {
         if message.term > self.term {
             self.adopt_term(message.term, now);
         } else if message.term < self.term {
-            // Message is stale
-            // Requests get a refusal which carries our term. Replies are dropped.
-            if message.command.is_request() {
-                self.send_refusal(from, self.term);
-            }
-            return vec![];
+            // The message is stale. A vote request gets a refusal carrying our
+            // term; replies are dropped, and so, until B3, are heartbeats.
+            return match message.command {
+                MessageCommand::RequestVote { .. } => {
+                    vec![self.send_refusal(from, self.term, &message.command)]
+                }
+                _ => vec![],
+            };
         }
         // N20: higher terms were adopted and lower ones answered or dropped.
         assert_eq!(message.term, self.term);
 
         let mut effects = vec![];
         match message.command {
-            MessageCommand::RequestVote => {
-                // TODO: also require the candidate's log to be at least as up
-                // to date as ours (spec 10.4).
-                if self.voted_for.is_none_or(|v| v == from) {
+            MessageCommand::RequestVote {
+                last_log_index,
+                last_log_term,
+            } => {
+                let free = self.voted_for.is_none_or(|v| v == from);
+                let up_to_date = (last_log_term, last_log_index) >= self.last_log_position();
+                let deadline = self.election_deadline;
+                if free && up_to_date {
                     self.voted_for = Some(from);
                     self.reset_election_deadline(now);
-                    effects.push(self.send(from, MessageCommand::VoteReply));
+                    effects.push(self.send(from, MessageCommand::VoteReply { granted: true }));
+                } else {
+                    // N22: a refused vote leaves the timer alone, or a member
+                    // being ignored could stay quiet forever. A refusal in
+                    // the candidate's own term needs no answer: the candidate
+                    // can do nothing with it.
+                    assert_eq!(self.election_deadline, deadline, "member {}: N22", self.id);
                 }
             }
-            MessageCommand::VoteReply => {
-                if self.role == Role::Candidate {
+            MessageCommand::VoteReply { granted } => {
+                // N23: only a candidate counts votes, and only granted ones
+                // (a refusal from an earlier request may arrive in this term).
+                if self.role == Role::Candidate && granted {
                     self.votes.insert(from);
                     if self.votes.len() >= self.majority() {
-                        self.become_leader();
+                        effects.extend(self.become_leader(now));
                     }
                 }
             }
@@ -207,11 +318,21 @@ impl<C: Clone + Eq> Member<C> {
                     self.term,
                     self.id
                 );
+                // A leader exists in our term: a candidate has lost.
+                if self.role == Role::Candidate {
+                    self.role = Role::Follower;
+                    self.votes.clear();
+                }
+                self.leader_hint = Some(from);
+                self.reset_election_deadline(now);
+                // B2 looks only at the term. The consistency check, the
+                // entries and the reply come with B3.
                 // TODO(N25): before deleting a conflicting suffix starting at
                 // position i, assert i > commit.
-                todo!()
             }
-            MessageCommand::AppendReply { .. } => todo!(),
+            // Nobody sends one until B3, where the leader starts tracking
+            // what each follower holds.
+            MessageCommand::AppendReply { .. } => {}
         }
 
         effects
@@ -283,6 +404,12 @@ impl<C: Clone + Eq> Member<C> {
                 self.leader_hint,
                 Some(id),
                 "member {id}: names itself leader"
+            );
+        }
+        if let Some(hint) = self.leader_hint {
+            assert!(
+                self.is_peer(hint) || hint == id,
+                "member {id}: leader hint names stranger {hint}"
             );
         }
         // TODO(N9, N10) once `commit`, `next` and `matched` exist.
@@ -370,7 +497,6 @@ impl<C: Clone + Eq> Member<C> {
             heartbeat_deadline: None,
             election_deadline: None,
             role: Role::Follower,
-            status: Status::Healthy,
             votes: BTreeSet::new(),
         };
         // Spec 10.7: wait a full timeout before standing for election.
@@ -401,14 +527,14 @@ impl<C: Clone + Eq> Member<C> {
 
         let mut effects: Vec<Effect<C>> = vec![];
 
-        // Handle tim first, a wake that is early or late is harmless as we only compare agains our
-        // own deadlines. Checking on every input, not just [`Input::Wake`], means a late wake can
+        // Handle time first: a wake that is early or late is harmless as we only compare against
+        // our own deadlines. Checking on every input, not just [`Input::Wake`], means a late wake can
         // never hide an expired timer.
         if self.role == Role::Leader && self.heartbeat_deadline.is_some_and(|d| now >= d) {
-            self.send_append_to_all();
+            effects.extend(self.send_append_to_all());
             self.reset_heartbeat_deadline(now);
         } else if self.role != Role::Leader && self.election_deadline.is_some_and(|d| now >= d) {
-            self.start_election(now);
+            effects.extend(self.start_election(now));
         }
 
         match input {
@@ -417,18 +543,14 @@ impl<C: Clone + Eq> Member<C> {
             Input::Message { from, message } => {
                 effects.extend(self.handle_message(now, from, message));
             }
-            Input::Propose(command) => {
-                if self.role == Role::Leader {
-                    self.append_entry(self.term, command);
-                    self.send_append_to_all();
-                    self.reset_heartbeat_deadline(now);
-                } else {
-                    // O8
-                    assert_ne!(self.leader_hint, Some(self.id));
-                    effects.push(Effect::NotLeader {
-                        hint: self.leader_hint,
-                    });
-                }
+            // B2: no member accepts a proposal yet, not even a leader (B3
+            // adds that). Each points at the leader it last heard from.
+            Input::Propose(_) => {
+                // O8
+                assert_ne!(self.leader_hint, Some(self.id));
+                effects.push(Effect::NotLeader {
+                    hint: self.leader_hint,
+                });
             }
         }
 
@@ -456,10 +578,14 @@ impl<C: Clone + Eq> Member<C> {
         Durable::new(self.term, self.voted_for, self.log)
     }
 
-    /// Role, term and positions, for checkers and the web view.
+    /// Role and term, for checkers and the web view. Log positions join it
+    /// in later tickets.
     #[must_use]
     pub fn status(&self) -> Status {
-        self.status
+        Status {
+            role: self.role,
+            term: self.term,
+        }
     }
 
     /// The whole log, read-only, for checkers.
@@ -471,17 +597,37 @@ impl<C: Clone + Eq> Member<C> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, VecDeque};
+
+    use det::Payload;
+
     use super::*;
 
     fn member(term: u64, voted_for: Option<u32>) -> Member<u32> {
+        member_with_log(term, voted_for, &[])
+    }
+
+    /// Member 1 of a group of three, with a log of entries from `terms`.
+    fn member_with_log(term: u64, voted_for: Option<u32>, terms: &[u64]) -> Member<u32> {
         Member::new(
             NodeId(1),
             vec![NodeId(2), NodeId(3)],
             Config::default(),
-            Durable::new(Term(term), voted_for.map(NodeId), vec![]),
+            Durable::new(Term(term), voted_for.map(NodeId), log(terms)),
             Rng::new(7),
             Ms(1_000),
         )
+    }
+
+    /// A log with one command entry per term given, numbered from 1.
+    fn log(terms: &[u64]) -> Vec<Entry<u32>> {
+        (1..)
+            .zip(terms)
+            .map(|(n, &term)| Entry {
+                term: Term(term),
+                payload: Payload::Command(n),
+            })
+            .collect()
     }
 
     fn message(from: u32, term: u64, command: MessageCommand<u32>) -> Input<u32> {
@@ -490,6 +636,172 @@ mod tests {
             message: Message::new(Term(term), command),
         }
     }
+
+    fn vote_request(index: u64, term: u64) -> MessageCommand<u32> {
+        MessageCommand::RequestVote {
+            last_log_index: Index(index),
+            last_log_term: Term(term),
+        }
+    }
+
+    fn heartbeat() -> MessageCommand<u32> {
+        MessageCommand::AppendEntries {
+            prev_index: Index(0),
+            prev_term: Term(0),
+            entries: vec![],
+        }
+    }
+
+    fn send(to: u32, term: u64, command: MessageCommand<u32>) -> Effect<u32> {
+        Effect::Send {
+            to: NodeId(to),
+            message: Message::new(Term(term), command),
+        }
+    }
+
+    const GRANTED: MessageCommand<u32> = MessageCommand::VoteReply { granted: true };
+
+    /// Members of one group and the messages in flight between them, handed
+    /// over by hand: no simulation, no delays, nothing lost unless a test
+    /// throws it away.
+    struct Group {
+        members: BTreeMap<NodeId, Member<u32>>,
+        /// `(from, to, message)`, oldest first.
+        in_flight: VecDeque<(NodeId, NodeId, Message<u32>)>,
+        now: Ms,
+    }
+
+    impl Group {
+        /// Brand new members 1 to `size`, created at time 0.
+        fn new(size: u32, seed: u64) -> Self {
+            Self::with_logs(&vec![(0, vec![]); size as usize], seed)
+        }
+
+        /// Members 1, 2, ... with these durable terms and log entry terms.
+        fn with_logs(durables: &[(u64, Vec<u64>)], seed: u64) -> Self {
+            let ids: Vec<NodeId> = (1..).take(durables.len()).map(NodeId).collect();
+            let members = ids
+                .iter()
+                .zip(durables)
+                .map(|(&id, (term, terms))| {
+                    let peers = ids.iter().copied().filter(|&p| p != id).collect();
+                    let durable = Durable::new(Term(*term), None, log(terms));
+                    let rng = Rng::new(seed * 100 + u64::from(id.0));
+                    let member = Member::new(id, peers, Config::default(), durable, rng, Ms(0));
+                    (id, member)
+                })
+                .collect();
+            Self {
+                members,
+                in_flight: VecDeque::new(),
+                now: Ms(0),
+            }
+        }
+
+        fn get(&self, id: u32) -> &Member<u32> {
+            &self.members[&NodeId(id)]
+        }
+
+        /// Stands in for a member whose random timeout happened to be drawn
+        /// later than the others'.
+        fn hold_off(&mut self, id: u32, until: Ms) {
+            let member = self.members.get_mut(&NodeId(id)).unwrap();
+            assert_ne!(member.role, Role::Leader);
+            member.election_deadline = Some(until);
+        }
+
+        /// Steps one member at the group's time and puts what it sends in
+        /// flight. Returns any other effects.
+        fn step(&mut self, id: NodeId, input: Input<u32>) -> Vec<Effect<u32>> {
+            let member = self.members.get_mut(&id).unwrap();
+            let mut others = vec![];
+            for effect in member.step(self.now, input) {
+                match effect {
+                    Effect::Send { to, message } => self.in_flight.push_back((id, to, message)),
+                    other => others.push(other),
+                }
+            }
+            others
+        }
+
+        /// Moves time on to `id`'s own deadline (if it is later than now)
+        /// and wakes it.
+        fn time_out(&mut self, id: u32) {
+            let id = NodeId(id);
+            let at = self.members[&id].next_wake().expect("has a deadline");
+            self.now = self.now.max(at);
+            assert!(self.step(id, Input::Wake).is_empty());
+        }
+
+        /// The member whose deadline comes first, if no other shares it.
+        fn sole_earliest(&self) -> Option<u32> {
+            let mut wakes: Vec<(Ms, NodeId)> = self
+                .members
+                .iter()
+                .map(|(&id, m)| (m.next_wake().unwrap(), id))
+                .collect();
+            wakes.sort();
+            match wakes.as_slice() {
+                [(_, only)] => Some(only.0),
+                [(first, id), (second, _), ..] if first < second => Some(id.0),
+                _ => None,
+            }
+        }
+
+        /// Delivers the oldest message from `from` to `to`.
+        fn deliver(&mut self, from: u32, to: u32) {
+            let (from, to) = (NodeId(from), NodeId(to));
+            let at = self
+                .in_flight
+                .iter()
+                .position(|(f, t, _)| (*f, *t) == (from, to))
+                .expect("a message in flight");
+            let (_, _, message) = self.in_flight.remove(at).unwrap();
+            assert!(self.step(to, Input::Message { from, message }).is_empty());
+        }
+
+        /// Delivers everything in flight, and whatever that sends, oldest
+        /// first.
+        fn deliver_all(&mut self) {
+            while let Some((from, to, message)) = self.in_flight.pop_front() {
+                assert!(self.step(to, Input::Message { from, message }).is_empty());
+            }
+        }
+
+        /// Delivers everything in flight in an order drawn from `rng`.
+        fn deliver_all_shuffled(&mut self, rng: &mut Rng) {
+            while !self.in_flight.is_empty() {
+                let len = u64::try_from(self.in_flight.len()).unwrap();
+                let at = usize::try_from(rng.below(len)).unwrap();
+                let (from, to, message) = self.in_flight.remove(at).unwrap();
+                assert!(self.step(to, Input::Message { from, message }).is_empty());
+            }
+        }
+
+        fn leaders(&self) -> Vec<(NodeId, Term)> {
+            self.members
+                .iter()
+                .filter(|(_, m)| m.role == Role::Leader)
+                .map(|(&id, m)| (id, m.term))
+                .collect()
+        }
+
+        /// Elects whichever member times out first, for the first seed from
+        /// `seed` on whose timeouts are not tied.
+        fn elected(size: u32, seed: u64) -> (Self, u32) {
+            (seed..)
+                .find_map(|seed| {
+                    let mut group = Self::new(size, seed);
+                    let first = group.sole_earliest()?;
+                    group.time_out(first);
+                    group.deliver_all();
+                    Some((group, first))
+                })
+                .unwrap()
+        }
+    }
+
+    // B1
 
     #[test]
     fn a_new_member_has_an_election_deadline_to_wake_for() {
@@ -500,6 +812,23 @@ mod tests {
     }
 
     #[test]
+    fn a_member_starts_as_a_follower_whatever_it_was_before() {
+        let n = member_with_log(7, Some(1), &[1, 3, 7]);
+        assert_eq!(
+            n.status(),
+            Status {
+                role: Role::Follower,
+                term: Term(7)
+            }
+        );
+        assert_eq!(n.log(), log(&[1, 3, 7]));
+        assert_eq!(
+            n.into_durable(),
+            Durable::new(Term(7), Some(NodeId(1)), log(&[1, 3, 7]))
+        );
+    }
+
+    #[test]
     fn wake_before_the_deadline_does_nothing() {
         let mut n = member(0, None);
         assert!(n.step(Ms(1_001), Input::Wake).is_empty());
@@ -507,52 +836,470 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_reply_is_dropped() {
-        let mut n = member(5, Some(1));
-        n.role = Role::Candidate;
-        n.votes.insert(NodeId(1));
-        assert!(
-            n.step(Ms(1_001), message(2, 3, MessageCommand::VoteReply))
-                .is_empty()
-        );
-        assert_eq!(
-            n.votes.len(),
-            1,
-            "N20: a vote from term 3 counted in term 5"
-        );
+    fn a_new_member_takes_any_input_without_panicking() {
+        let inputs = [
+            Input::Wake,
+            Input::Propose(7),
+            message(2, 1, vote_request(0, 0)),
+            message(2, 1, GRANTED),
+            message(2, 1, MessageCommand::VoteReply { granted: false }),
+            message(3, 1, heartbeat()),
+            message(
+                3,
+                1,
+                MessageCommand::AppendReply {
+                    success: true,
+                    last_match_index: Index(0),
+                },
+            ),
+        ];
+        for input in inputs {
+            let mut n = member(0, None);
+            let _ = n.step(Ms(1_001), input);
+            let _ = n.into_durable();
+        }
+    }
+
+    // B2: elections, stepped by hand.
+
+    #[test]
+    fn three_members_elect_the_one_that_times_out() {
+        let mut g = Group::new(3, 1);
+        g.hold_off(2, Ms(10_000));
+        g.hold_off(3, Ms(10_000));
+
+        g.time_out(1);
+        let requests: Vec<_> = g.in_flight.iter().map(|(_, to, m)| (*to, m)).collect();
+        let ask = Message::new(Term(1), vote_request(0, 0));
+        assert_eq!(requests, [(NodeId(2), &ask), (NodeId(3), &ask)]);
+        assert_eq!(g.get(1).votes, BTreeSet::from([NodeId(1)]));
+
+        g.deliver(1, 2);
+        g.deliver(1, 3);
+        assert_eq!(g.get(2).voted_for, Some(NodeId(1)));
+        assert_eq!(g.get(3).voted_for, Some(NodeId(1)));
+        assert_eq!(g.in_flight.len(), 2, "two vote replies");
+
+        // The first vote is a majority of three: leader at once, and a
+        // heartbeat to every other member straight away.
+        g.deliver(2, 1);
+        assert_eq!(g.get(1).status().role, Role::Leader);
+        let beats: Vec<_> = g
+            .in_flight
+            .iter()
+            .skip(1)
+            .map(|(_, to, m)| (*to, m))
+            .collect();
+        let beat = Message::new(Term(1), heartbeat());
+        assert_eq!(beats, [(NodeId(2), &beat), (NodeId(3), &beat)]);
+
+        // The late vote changes nothing; the heartbeats name the leader.
+        g.deliver_all();
+        for (id, m) in &g.members {
+            let role = if id.0 == 1 {
+                Role::Leader
+            } else {
+                Role::Follower
+            };
+            assert_eq!(
+                m.status(),
+                Status {
+                    role,
+                    term: Term(1)
+                }
+            );
+            if id.0 != 1 {
+                assert_eq!(m.leader_hint, Some(NodeId(1)));
+            }
+        }
+        assert_eq!(g.get(1).next_wake(), Some(g.now + Ms(50)));
     }
 
     #[test]
-    fn a_higher_term_names_no_leader() {
-        let mut n = member(1, None);
-        let effects = n.step(Ms(1_001), message(2, 4, MessageCommand::RequestVote));
-        assert_eq!(n.term, Term(4));
-        assert_eq!(n.leader_hint, None, "N21: the sender is only a candidate");
-        assert_eq!(n.voted_for, Some(NodeId(2)));
+    fn groups_of_one_three_and_five_elect_the_first_to_time_out() {
+        for size in [1, 3, 5] {
+            for seed in 0..20 {
+                let mut g = Group::new(size, seed);
+                let Some(first) = g.sole_earliest() else {
+                    continue;
+                };
+                g.time_out(first);
+                g.deliver_all();
+                assert_eq!(g.leaders(), [(NodeId(first), Term(1))], "{size} {seed}");
+                for (id, m) in g.members.iter().filter(|(id, _)| id.0 != first) {
+                    assert_eq!(m.role, Role::Follower, "{id}");
+                    assert_eq!(m.voted_for, Some(NodeId(first)));
+                    assert_eq!(m.leader_hint, Some(NodeId(first)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_candidates_in_the_same_term_elect_at_most_one() {
+        let mut won = 0;
+        for size in [3, 4, 5] {
+            for seed in 0..100 {
+                let mut g = Group::new(size, seed);
+                for id in 3..=size {
+                    g.hold_off(id, Ms(10_000));
+                }
+                g.time_out(1);
+                g.time_out(2);
+                assert_eq!(g.get(1).status().role, Role::Candidate);
+                assert_eq!(g.get(2).status().term, Term(1));
+                g.deliver_all_shuffled(&mut Rng::new(seed));
+                let leaders = g.leaders();
+                assert!(leaders.len() <= 1, "{size} {seed}: {leaders:?}");
+                won += leaders.len();
+            }
+        }
+        assert!(won > 0, "no election was ever won");
+    }
+
+    #[test]
+    fn a_split_vote_is_retried_in_a_new_term() {
+        let mut g = Group::new(4, 1);
+        g.hold_off(2, Ms(10_000));
+        g.hold_off(3, Ms(10_000));
+        g.hold_off(4, Ms(10_000));
+        g.time_out(1);
+        g.hold_off(2, g.now);
+        g.time_out(2);
+        // 3 votes for 1 and 4 for 2: two votes each, three needed.
+        g.deliver(1, 3);
+        g.deliver(2, 4);
+        g.deliver_all();
+        assert!(g.leaders().is_empty());
+        assert_eq!(g.get(1).votes.len(), 2);
+        assert_eq!(g.get(2).votes.len(), 2);
+
+        g.time_out(1);
+        assert_eq!(g.get(1).status().term, Term(2));
+        g.deliver_all();
+        assert_eq!(g.leaders(), [(NodeId(1), Term(2))]);
+        assert_eq!(g.get(2).status().role, Role::Follower);
+    }
+
+    #[test]
+    fn a_vote_is_granted_again_to_the_same_candidate_but_not_to_another() {
+        let mut n = member(0, None);
         assert_eq!(
-            effects,
-            [Effect::Send {
-                to: NodeId(2),
-                message: Message::new(Term(4), MessageCommand::VoteReply)
-            }]
+            n.step(Ms(1_001), message(2, 1, vote_request(0, 0))),
+            [send(2, 1, GRANTED)]
         );
+        assert!(
+            n.step(Ms(1_002), message(3, 1, vote_request(0, 0)))
+                .is_empty()
+        );
+        assert_eq!(
+            n.step(Ms(1_003), message(2, 1, vote_request(0, 0))),
+            [send(2, 1, GRANTED)]
+        );
+        assert_eq!(n.voted_for, Some(NodeId(2)));
     }
 
     #[test]
     fn one_vote_per_term() {
         let mut n = member(4, Some(2));
         assert!(
-            n.step(Ms(1_001), message(3, 4, MessageCommand::RequestVote))
+            n.step(Ms(1_001), message(3, 4, vote_request(0, 0)))
                 .is_empty()
         );
         assert_eq!(n.voted_for, Some(NodeId(2)));
     }
 
     #[test]
+    fn a_candidate_with_a_shorter_log_is_refused() {
+        let mut n = member_with_log(1, None, &[1, 1]);
+        let deadline = n.next_wake();
+        assert!(
+            n.step(Ms(1_001), message(2, 2, vote_request(1, 1)))
+                .is_empty()
+        );
+        assert_eq!(n.status().term, Term(2), "the term is adopted all the same");
+        assert_eq!(n.voted_for, None);
+        assert_eq!(n.next_wake(), deadline, "N22: a refusal resets nothing");
+        // A log as long as ours is enough.
+        assert_eq!(
+            n.step(Ms(1_002), message(3, 2, vote_request(2, 1))),
+            [send(3, 2, GRANTED)]
+        );
+    }
+
+    #[test]
+    fn the_last_term_counts_before_the_length() {
+        let mut n = member_with_log(2, None, &[1, 1, 2]);
+        assert!(
+            n.step(Ms(1_001), message(2, 3, vote_request(5, 1)))
+                .is_empty(),
+            "longer, but its last entry is older"
+        );
+        assert!(
+            n.step(Ms(1_002), message(3, 3, vote_request(2, 2)))
+                .is_empty(),
+            "as recent, but shorter"
+        );
+        assert_eq!(
+            n.step(Ms(1_003), message(3, 4, vote_request(1, 3))),
+            [send(3, 4, GRANTED)],
+            "shorter, but more recent"
+        );
+    }
+
+    #[test]
+    fn the_member_with_the_longer_log_wins() {
+        let mut g = Group::with_logs(&[(1, vec![]), (1, vec![1]), (1, vec![1])], 3);
+        g.hold_off(2, Ms(10_000));
+        g.hold_off(3, Ms(20_000));
+        g.time_out(1);
+        g.deliver_all();
+        assert_eq!(g.get(1).status().role, Role::Candidate, "both refused");
+        assert_eq!(g.get(2).voted_for, None);
+
+        g.time_out(2);
+        g.deliver_all();
+        assert_eq!(g.leaders(), [(NodeId(2), Term(3))]);
+    }
+
+    #[test]
+    fn a_cluster_of_one_elects_itself() {
+        let mut n = Member::new(
+            NodeId(1),
+            vec![],
+            Config::default(),
+            Durable::<u32>::new(Term(0), None, vec![]),
+            Rng::new(1),
+            Ms(0),
+        );
+        let deadline = n.next_wake().unwrap();
+        assert!(n.step(deadline, Input::Wake).is_empty());
+        assert_eq!(
+            n.status(),
+            Status {
+                role: Role::Leader,
+                term: Term(1)
+            }
+        );
+        assert_eq!(n.next_wake(), None, "spec 10.6: nothing to send");
+        assert!(n.step(Ms(1_000_000), Input::Wake).is_empty());
+        assert_eq!(n.status().term, Term(1));
+    }
+
+    #[test]
+    fn a_vote_reply_from_an_earlier_term_changes_nothing() {
+        let mut n = member(0, None);
+        let first = n.next_wake().unwrap();
+        let _ = n.step(first, Input::Wake);
+        let second = n.next_wake().unwrap();
+        let _ = n.step(second, Input::Wake);
+        assert_eq!(
+            n.status().term,
+            Term(2),
+            "a candidate that times out stands again"
+        );
+        assert!(n.step(second, message(2, 1, GRANTED)).is_empty());
+        assert_eq!(
+            n.votes.len(),
+            1,
+            "N20: a vote from term 1 counted in term 2"
+        );
+        assert_eq!(n.role, Role::Candidate);
+    }
+
+    #[test]
+    fn a_refusal_that_arrives_in_a_later_election_is_not_counted() {
+        // Member 1 is behind, in term 1; the others are in term 2.
+        let mut g = Group::with_logs(&[(1, vec![]), (2, vec![]), (2, vec![])], 1);
+        g.hold_off(2, Ms(10_000));
+        g.hold_off(3, Ms(10_000));
+        // A vote request member 1 sent in term 1 reaches 3, which refuses it
+        // with its own term, 2.
+        assert!(
+            g.step(NodeId(3), message(1, 1, vote_request(0, 0)))
+                .is_empty()
+        );
+        // Before the refusal arrives, 1 times out and stands in term 2. The
+        // refusal now carries 1's own term, but is still not a vote.
+        g.time_out(1);
+        assert_eq!(g.get(1).status().term, Term(2));
+        g.deliver(3, 1);
+        assert_eq!(g.get(1).votes.len(), 1, "a refusal is not a vote");
+        assert_eq!(g.get(1).role, Role::Candidate);
+    }
+
+    #[test]
+    fn the_same_vote_twice_counts_once_and_four_need_three() {
+        let mut n = Member::new(
+            NodeId(1),
+            vec![NodeId(2), NodeId(3), NodeId(4)],
+            Config::default(),
+            Durable::<u32>::new(Term(0), None, vec![]),
+            Rng::new(1),
+            Ms(0),
+        );
+        let at = n.next_wake().unwrap();
+        assert_eq!(n.step(at, Input::Wake).len(), 3);
+        let _ = n.step(at, message(2, 1, GRANTED));
+        let _ = n.step(at, message(2, 1, GRANTED));
+        assert_eq!(n.votes.len(), 2);
+        assert_eq!(n.role, Role::Candidate, "two of four is not a majority");
+        assert_eq!(n.step(at, message(3, 1, GRANTED)).len(), 3, "heartbeats");
+        assert_eq!(n.role, Role::Leader);
+        assert!(n.step(at, message(4, 1, GRANTED)).is_empty());
+    }
+
+    #[test]
+    fn a_follower_ignores_vote_replies() {
+        let mut n = member(1, None);
+        assert!(n.step(Ms(1_001), message(2, 1, GRANTED)).is_empty());
+        assert_eq!(n.role, Role::Follower);
+        assert!(n.votes.is_empty());
+    }
+
+    #[test]
+    fn only_a_granted_vote_resets_the_election_deadline() {
+        let mut n = member(1, Some(3));
+        let deadline = n.next_wake();
+        assert!(
+            n.step(Ms(1_100), message(2, 1, vote_request(0, 0)))
+                .is_empty()
+        );
+        assert_eq!(n.next_wake(), deadline);
+        let _ = n.step(Ms(1_100), message(3, 1, vote_request(0, 0)));
+        let reset = n.next_wake().unwrap();
+        assert!(reset >= Ms(1_250) && reset <= Ms(1_400), "{reset:?}");
+    }
+
+    #[test]
+    fn a_stale_vote_request_is_refused_with_our_term() {
+        let mut n = member(5, None);
+        assert_eq!(
+            n.step(Ms(1_001), message(2, 3, vote_request(0, 0))),
+            [send(2, 5, MessageCommand::VoteReply { granted: false })]
+        );
+        assert_eq!(n.status().term, Term(5));
+        assert_eq!(n.voted_for, None);
+    }
+
+    #[test]
+    fn a_stale_heartbeat_is_dropped() {
+        let mut n = member(5, None);
+        let deadline = n.next_wake();
+        assert!(n.step(Ms(1_001), message(2, 3, heartbeat())).is_empty());
+        assert_eq!(n.leader_hint, None);
+        assert_eq!(n.next_wake(), deadline);
+    }
+
+    #[test]
+    fn a_higher_term_names_no_leader() {
+        let mut n = member(1, None);
+        let effects = n.step(Ms(1_001), message(2, 4, vote_request(0, 0)));
+        assert_eq!(n.term, Term(4));
+        assert_eq!(n.leader_hint, None, "N21: the sender is only a candidate");
+        assert_eq!(n.voted_for, Some(NodeId(2)));
+        assert_eq!(effects, [send(2, 4, GRANTED)]);
+    }
+
+    #[test]
+    fn a_candidate_steps_down_for_a_leader_of_its_term() {
+        let mut n = member(0, None);
+        let at = n.next_wake().unwrap();
+        let _ = n.step(at, Input::Wake);
+        assert!(n.step(at, message(2, 1, heartbeat())).is_empty());
+        assert_eq!(n.role, Role::Follower);
+        assert_eq!(n.leader_hint, Some(NodeId(2)));
+        assert_eq!(n.voted_for, Some(NodeId(1)), "the vote stays cast");
+        assert!(n.votes.is_empty());
+    }
+
+    #[test]
+    fn a_leader_steps_down_on_seeing_a_higher_term() {
+        let (mut g, leader) = Group::elected(3, 0);
+        let other = if leader == 1 { 2 } else { 1 };
+        let effects = g.step(NodeId(leader), message(other, 2, vote_request(0, 0)));
+        assert!(effects.is_empty());
+        let n = g.get(leader);
+        assert_eq!(
+            n.status(),
+            Status {
+                role: Role::Follower,
+                term: Term(2)
+            }
+        );
+        assert_eq!(n.voted_for, Some(NodeId(other)));
+        assert!(n.heartbeat_deadline.is_none() && n.election_deadline.is_some());
+    }
+
+    #[test]
+    #[should_panic(expected = "two leaders in term 1")]
+    fn a_heartbeat_to_a_leader_of_the_same_term_is_a_safety_violation() {
+        let (mut g, leader) = Group::elected(3, 0);
+        let other = if leader == 1 { 2 } else { 1 };
+        let _ = g.step(NodeId(leader), message(other, 1, heartbeat()));
+    }
+
+    #[test]
+    fn while_heartbeats_are_delivered_followers_never_time_out() {
+        for size in [3, 5] {
+            let (mut g, leader) = Group::elected(size, 0);
+            let mut beats = 0;
+            while g.now < Ms(60_000) {
+                let (at, id) = g
+                    .members
+                    .iter()
+                    .map(|(&id, m)| (m.next_wake().unwrap(), id))
+                    .min()
+                    .unwrap();
+                assert_eq!(id, NodeId(leader), "a follower's timer came first");
+                g.now = at;
+                assert!(g.step(id, Input::Wake).is_empty());
+                beats += g.in_flight.len();
+                g.deliver_all();
+            }
+            assert_eq!(g.leaders(), [(NodeId(leader), Term(1))]);
+            assert!(beats > 1_000, "{beats}");
+        }
+    }
+
+    #[test]
+    fn without_heartbeats_a_follower_times_out() {
+        let (mut g, leader) = Group::elected(3, 0);
+        let follower = if leader == 1 { 2 } else { 1 };
+        g.time_out(follower);
+        assert_eq!(
+            g.get(follower).status(),
+            Status {
+                role: Role::Candidate,
+                term: Term(2)
+            }
+        );
+    }
+
+    #[test]
     #[should_panic(expected = "stranger")]
     fn a_message_from_a_stranger_is_a_routing_bug() {
         let mut n = member(1, None);
-        let _ = n.step(Ms(1_001), message(99, 1, MessageCommand::VoteReply));
+        let _ = n.step(Ms(1_001), message(99, 1, GRANTED));
+    }
+
+    #[test]
+    fn a_proposal_is_answered_with_the_leader_it_last_heard_from() {
+        let (mut g, leader) = Group::elected(3, 0);
+        for id in 1..=3 {
+            let hint = (id != leader).then_some(NodeId(leader));
+            assert_eq!(
+                g.step(NodeId(id), Input::Propose(7)),
+                [Effect::NotLeader { hint }],
+                "B2: not even the leader accepts a proposal yet"
+            );
+            assert!(g.get(id).log().is_empty());
+        }
+        let mut fresh = member(0, None);
+        assert_eq!(
+            fresh.step(Ms(1_001), Input::Propose(7)),
+            [Effect::NotLeader { hint: None }]
+        );
     }
 
     #[test]
