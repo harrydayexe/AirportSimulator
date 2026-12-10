@@ -17,6 +17,7 @@ use serde::Serialize;
 use crate::{
     checker::{AsReplica, Failure, SameAnswer, airport_checkers, raft_checkers},
     driver::{Driver, DriverView},
+    faults::{Level, Schedule},
     host::{Rebuild, SimHost},
     network::NetworkConfig,
     observe::{self, Observe, ReplicaView},
@@ -242,6 +243,31 @@ pub fn build(
         sim.add_checker(checker);
     }
     Ok(sim)
+}
+
+/// The run of `scenario` from `seed`, as [`build`] makes it, with the
+/// fault schedule for `level` from the same seed added: the network the
+/// level calls for until `heal_at`, the level's faults, and a heal at
+/// `heal_at`. Returns the schedule too, which says when the run should end
+/// ([`Schedule::end`]).
+///
+/// # Errors
+/// If the scenario's airport is not valid.
+///
+/// # Panics
+/// As [`build`] does.
+pub fn build_with_faults(
+    seed: u64,
+    scenario: &Scenario,
+    config: RunConfig,
+    level: Level,
+    heal_at: Ms,
+) -> Result<(Sim<RunNode>, Schedule), ConfigError> {
+    let mut sim = build(seed, scenario, config)?;
+    let replicas: Vec<NodeId> = (1..=config.replicas).map(NodeId).collect();
+    let schedule = Schedule::generate(&sim.seeds(), level, &replicas, &[DRIVER], heal_at);
+    sim.add_schedule(&schedule);
+    Ok((sim, schedule))
 }
 
 /// How a replica's host builds it again after a crash: with the same peers,

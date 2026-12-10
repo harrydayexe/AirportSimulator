@@ -49,11 +49,14 @@ pub enum Event<M> {
         /// The receiving end.
         to: NodeId,
     },
+    /// End every fault: restart every crashed node, open every link and
+    /// make the network calm (`NetworkConfig::calm`).
+    Heal,
 }
 
 impl<M> Event<M> {
     /// The nodes this event names, each of which must be a node of the run:
-    /// the one it is for, or both ends of a link.
+    /// the one it is for, both ends of a link, or none for `Heal`.
     #[must_use]
     pub fn nodes(&self) -> Vec<NodeId> {
         match self {
@@ -61,6 +64,7 @@ impl<M> Event<M> {
             Event::Deliver { from, to, .. }
             | Event::Block { from, to }
             | Event::Unblock { from, to } => vec![*from, *to],
+            Event::Heal => Vec::new(),
         }
     }
 }
