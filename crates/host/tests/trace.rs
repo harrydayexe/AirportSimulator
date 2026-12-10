@@ -61,13 +61,8 @@ fn an_election_prints_as_readable_lines_and_as_json() {
     assert!(text.contains("delivered VoteReply term"));
     assert!(text.contains("woken"));
     // The leader's status agrees with the last thing the trace said about it.
-    assert_eq!(
-        sim.node(leader).unwrap().status(),
-        Status {
-            role: Role::Leader,
-            term
-        }
-    );
+    let status = sim.node(leader).unwrap().status();
+    assert_eq!((status.role, status.term), (Role::Leader, term));
 
     let json: serde_json::Value = serde_json::from_str(&trace.to_json()).unwrap();
     let records = json.as_array().unwrap();

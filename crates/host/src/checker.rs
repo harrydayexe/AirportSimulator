@@ -154,12 +154,15 @@ impl<N: Observe + AsReplica> Checker<N> for OneLeaderPerTerm {
 
 #[cfg(test)]
 mod tests {
+    use det::Index;
+
     use super::*;
 
     fn status(role: Role, term: u64) -> Status {
         Status {
             role,
             term: Term(term),
+            commit: Index(0),
         }
     }
 
