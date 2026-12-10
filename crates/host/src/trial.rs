@@ -59,7 +59,8 @@ pub struct Trial {
     pub seed: u64,
     /// How hard the faults are.
     pub level: Level,
-    /// How many replicas the airport has. At least one.
+    /// How many replicas the airport has: at least one, and at most
+    /// [`Trial::MAX_REPLICAS`].
     pub replicas: u32,
     /// The deliberate mistakes it is played with: none in a normal build.
     pub mistakes: Switches,
@@ -68,6 +69,14 @@ pub struct Trial {
 impl Trial {
     /// The number of replicas a trial has unless told otherwise.
     pub const REPLICAS: u32 = 3;
+
+    /// The most replicas a trial may have; the command line refuses more.
+    /// Nine tolerates four replicas failing at once, more than any test
+    /// needs, and keeps one seed well under a second: a run's cost grows
+    /// faster than its number of replicas (a calm seed takes over a second
+    /// with 20). It is also far below what the fault schedule can split into
+    /// two sides (fewer than 64 nodes, the driver included).
+    pub const MAX_REPLICAS: u32 = 9;
 
     /// The trial of `seed` at `level`, with [`Trial::REPLICAS`] replicas
     /// and no mistakes.
@@ -88,7 +97,9 @@ impl Trial {
     /// switched on ([`Switches::make`]) throughout.
     ///
     /// # Panics
-    /// If the trial has no replicas, a bug in the caller.
+    /// If the trial has no replicas, a bug in the caller. A trial with more
+    /// than [`Trial::MAX_REPLICAS`] is not refused here, but may be stopped
+    /// by an assertion or take minutes, so callers refuse it first.
     #[must_use]
     pub fn build(&self) -> (Sim<RunNode>, Schedule, SameAnswer) {
         let scenario = short_scenario(self.seed);

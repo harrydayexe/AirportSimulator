@@ -38,10 +38,14 @@ options for demo and run:
 
 options for seeds and replay:
   --level L       how hard the faults are: calm, rough or hostile (default hostile)
-  --replicas N    replicas of the airport (default 3)
+  --replicas N    replicas of the airport, 1 to 9 (default 3)
   --mistake N     play with switch N of spec ticket E4 on, a mistake made on
                   purpose (repeat it for more); only in a build with the
-                  `mistakes` feature, such as `just seeds-mistake N`
+                  `mistakes` feature, such as `just seeds-mistake N`. With 3
+                  replicas, a few seeds catch switches 1, 2, 3, 5 and 9;
+                  7 needs --replicas 5; an assertion, not a checker, stops
+                  10; 4, 6 and 8 are rarely or never caught here: see
+                  `cargo test -p host --test mistakes switch_N`
 
 options for seeds:
   --seeds A..B    the seeds from A up to but not including B (default 0..100);
@@ -53,6 +57,26 @@ options for replay:
   --json          print only the replay as JSON: the nodes as they started,
                   the trace and how the run ended, as the web app gets it
 ";
+
+/// Each option, and the commands that take it, as [`USAGE`] lists them.
+/// [`FILE`] stands for the scenario file of `run`.
+const TAKEN_BY: &[(&str, &[&str])] = &[
+    ("--seed", &["demo", "gen", "replay"]),
+    ("--hours", &["demo", "gen"]),
+    ("--arrivals", &["demo", "gen"]),
+    ("--departures", &["demo", "gen"]),
+    ("--json", &["demo", "run", "replay"]),
+    ("--quiet", &["demo", "run", "seeds"]),
+    ("--level", &["seeds", "replay"]),
+    ("--replicas", &["seeds", "replay"]),
+    ("--mistake", &["seeds", "replay"]),
+    ("--seeds", &["seeds"]),
+    ("--trace", &["replay"]),
+    (FILE, &["run"]),
+];
+
+/// The name [`TAKEN_BY`] gives a scenario file.
+const FILE: &str = "a scenario file";
 
 /// How often a sweep of seeds says how far it has got.
 const PROGRESS_EVERY: u64 = 10_000;
@@ -124,6 +148,9 @@ struct Options {
     mistakes: Switches,
     seeds: SeedRange,
     trace: bool,
+    /// The options given, by their names in [`TAKEN_BY`], so that one the
+    /// command does not take can be refused rather than ignored.
+    given: Vec<&'static str>,
 }
 
 impl Default for Options {
@@ -141,6 +168,7 @@ impl Default for Options {
                 end: Some(100),
             },
             trace: false,
+            given: Vec::new(),
         }
     }
 }
@@ -150,6 +178,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut mistakes = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
+        if let Some(&(name, _)) = TAKEN_BY.iter().find(|&&(name, _)| name == arg) {
+            options.given.push(name);
+        }
         let mut number = |name: &str| -> Result<u64, String> {
             args.next()
                 .and_then(|v| v.parse().ok())
@@ -161,10 +192,15 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--hours" => options.demo.hours = small(number("--hours")?)?,
             "--arrivals" => options.demo.arrivals_per_hour = small(number("--arrivals")?)?,
             "--departures" => options.demo.departures_per_hour = small(number("--departures")?)?,
-            "--replicas" => match small(number("--replicas")?)? {
-                0 => return Err(format!("--replicas needs at least one\n\n{USAGE}")),
-                n => options.replicas = n,
-            },
+            "--replicas" => {
+                let n = number("--replicas")?;
+                options.replicas = u32::try_from(n)
+                    .ok()
+                    .filter(|n| (1..=Trial::MAX_REPLICAS).contains(n))
+                    .ok_or_else(|| {
+                        format!("--replicas needs 1 to {}\n\n{USAGE}", Trial::MAX_REPLICAS)
+                    })?;
+            }
             "--mistake" => mistakes.push(small(number("--mistake")?)?),
             "--level" => {
                 options.level = args
@@ -185,6 +221,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--trace" => options.trace = true,
             file if options.file.is_none() && (file == "-" || !file.starts_with('-')) => {
                 options.file = Some(file.to_owned());
+                options.given.push(FILE);
             }
             other => return Err(format!("unexpected argument {other}\n\n{USAGE}")),
         }
@@ -193,11 +230,32 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
+/// Refuse any option in `options` that `command` does not take, rather
+/// than ignore it: `seeds --seed 19` would otherwise play seeds 0 to 99.
+fn check_taken(command: &str, options: &Options) -> Result<(), String> {
+    for &given in &options.given {
+        let takes = TAKEN_BY
+            .iter()
+            .any(|&(name, commands)| name == given && commands.contains(&command));
+        if !takes {
+            return Err(format!("{command} does not take {given}\n\n{USAGE}"));
+        }
+    }
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<Printed, String> {
     let Some((command, rest)) = args.split_first() else {
         return Err(USAGE.to_owned());
     };
+    if !TAKEN_BY
+        .iter()
+        .any(|(_, commands)| commands.contains(&command.as_str()))
+    {
+        return Err(USAGE.to_owned());
+    }
     let options = parse(rest)?;
+    check_taken(command, &options)?;
     let scenario = match command.as_str() {
         "gen" => return Ok(Printed::ok(host::demo_scenario_json(options.demo) + "\n")),
         "demo" => host::demo_scenario_json(options.demo),
@@ -242,7 +300,7 @@ fn trial(seed: u64, options: &Options) -> Trial {
 /// How a trial is played, after its seed: `hostile, 3 replicas`, then the
 /// switches it has on, if any.
 fn setting(trial: &Trial) -> String {
-    let mut text = format!("{}, {} replicas", trial.level, trial.replicas);
+    let mut text = format!("{}, {}", trial.level, replicas(trial.replicas));
     match trial.mistakes.numbers().count() {
         0 => {}
         1 => {
@@ -298,9 +356,19 @@ fn sweep(options: &Options) -> Printed {
         _ => format!(", and switches {} on", options.mistakes),
     };
     Printed::ok(format!(
-        "seeds {first} to {seed} passed at the {} level, with {} replicas{switches}\n",
-        options.level, options.replicas
+        "seeds {first} to {seed} passed at the {} level, with {}{switches}\n",
+        options.level,
+        replicas(options.replicas)
     ))
+}
+
+/// `1 replica`, `3 replicas`.
+fn replicas(n: u32) -> String {
+    if n == 1 {
+        "1 replica".to_owned()
+    } else {
+        format!("{n} replicas")
+    }
 }
 
 /// What a sweep prints about the trial that failed, after the seeds from
@@ -332,10 +400,14 @@ fn failed(trial: &Trial, first: u64, ended: &Result<Report, String>) -> String {
     if seed > first {
         let _ = writeln!(text, "seeds {first} to {} passed before it", seed - 1);
     }
-    let features = if mistakes.is_empty() {
-        ""
-    } else {
-        " --features mistakes"
+    // The replay is built as this sweep was: with the switches, and with
+    // the whole-state scans if the sweep had them, since one may be what
+    // stopped it.
+    let features = match (!mistakes.is_empty(), cfg!(feature = "paranoid")) {
+        (false, false) => "",
+        (true, false) => " --features mistakes",
+        (false, true) => " --features paranoid",
+        (true, true) => " --features mistakes,paranoid",
     };
     let mut switches = String::new();
     for n in mistakes.numbers() {
@@ -542,6 +614,8 @@ fn describe(output: &Output) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use host::airport::{Emergency, Reason, RejectReason};
 
     use super::*;
@@ -720,7 +794,11 @@ mod tests {
         for (list, start) in [
             (&["--level"][..], "--level needs a level"),
             (&["--level", "stormy"], "stormy is not a level"),
-            (&["--replicas", "0"], "--replicas needs at least one"),
+            (&["--replicas", "0"], "--replicas needs 1 to 9"),
+            (&["--replicas", "10"], "--replicas needs 1 to 9"),
+            (&["--replicas", "63"], "--replicas needs 1 to 9"),
+            (&["--replicas", "4000000000"], "--replicas needs 1 to 9"),
+            (&["--replicas", "4294967296"], "--replicas needs 1 to 9"),
             (&["--replicas", "x"], "--replicas needs a whole number"),
             (&["--seeds"], "--seeds needs a range"),
             (&["--seeds", "5"], "--seeds needs a range"),
@@ -734,6 +812,67 @@ mod tests {
             };
             assert!(error.starts_with(start), "{list:?}: {error}");
         }
+        // The usage and the error agree on the bound.
+        assert!(USAGE.contains(&format!("1 to {} (default 3)", Trial::MAX_REPLICAS)));
+        assert!(parse(&args(&["--replicas", "9"])).is_ok());
+    }
+
+    #[test]
+    fn an_option_for_another_command_is_refused() {
+        for (list, start) in [
+            (&["seeds", "--seed", "1"][..], "seeds does not take --seed"),
+            (
+                &["replay", "--seeds", "0..1"],
+                "replay does not take --seeds",
+            ),
+            (&["gen", "--trace"], "gen does not take --trace"),
+            (&["gen", "--json"], "gen does not take --json"),
+            (&["run", "-", "--seed", "1"], "run does not take --seed"),
+            (&["demo", "file.json"], "demo does not take a scenario file"),
+            (
+                &["seeds", "--level", "calm", "--seeds", "0..1", "--trace"],
+                "seeds does not take --trace",
+            ),
+            (&["replay", "--quiet"], "replay does not take --quiet"),
+        ] {
+            let Err(error) = run(&args(list)) else {
+                panic!("{list:?} was accepted");
+            };
+            assert!(error.starts_with(start), "{list:?}: {error}");
+        }
+        // The table and the usage agree: the blocks of options in the usage
+        // pair each option with the commands that take it.
+        let mut listed = BTreeSet::new();
+        for block in USAGE.split("\n\n") {
+            let Some((head, lines)) = block
+                .strip_prefix("options for ")
+                .and_then(|block| block.split_once(":\n"))
+            else {
+                continue;
+            };
+            for line in lines.lines() {
+                let Some(name) = line.strip_prefix("  --") else {
+                    continue;
+                };
+                let name = format!("--{}", name.split(' ').next().unwrap_or_default());
+                for command in head
+                    .split([',', ' '])
+                    .filter(|w| !w.is_empty() && *w != "and")
+                {
+                    listed.insert((command.to_owned(), name.clone()));
+                }
+            }
+        }
+        let table: BTreeSet<_> = TAKEN_BY
+            .iter()
+            .filter(|&&(name, _)| name != FILE)
+            .flat_map(|&(name, commands)| {
+                commands
+                    .iter()
+                    .map(move |&command| (command.to_owned(), name.to_owned()))
+            })
+            .collect();
+        assert_eq!(listed, table);
     }
 
     #[test]
@@ -743,6 +882,25 @@ mod tests {
             printed,
             Printed::ok("seeds 3 to 4 passed at the rough level, with 3 replicas\n".to_owned())
         );
+        let one = run(&args(&[
+            "seeds",
+            "--seeds",
+            "3..4",
+            "--level",
+            "calm",
+            "--replicas",
+            "1",
+        ]))
+        .unwrap();
+        assert_eq!(
+            one,
+            Printed::ok("seeds 3 to 3 passed at the calm level, with 1 replica\n".to_owned())
+        );
+        let trial = Trial {
+            replicas: 1,
+            ..Trial::new(3, Level::Calm)
+        };
+        assert_eq!(setting(&trial), "calm, 1 replica");
     }
 
     #[test]
