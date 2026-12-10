@@ -41,6 +41,42 @@ test.each(["1", "7", "123456", "18446744073709551615"])(
   300_000,
 );
 
+/** Fails at the first trace entry where `actual` differs from `expected`, naming it. */
+function expectSameReplay(actual: Replay, expected: Replay): void {
+  expect(actual.start).toEqual(expected.start);
+  const shorter = Math.min(actual.trace.length, expected.trace.length);
+  for (let entry = 0; entry < shorter; entry++) {
+    if (JSON.stringify(actual.trace[entry]) !== JSON.stringify(expected.trace[entry])) {
+      expect({ entry, record: actual.trace[entry] }).toEqual({ entry, record: expected.trace[entry] });
+    }
+  }
+  expect(actual.trace.length).toBe(expected.trace.length);
+  expect(actual.end).toEqual(expected.end);
+}
+
+// Run it twice (spec ticket F2): a replicated trial played twice natively and
+// once as WebAssembly gives the same replay, compared trace entry by entry, at
+// every fault level. The last seed is the largest `u64`.
+const LEVELS = ["calm", "rough", "hostile"] as const;
+const TRIAL_SEEDS = ["0", "1", "42", "18446744073709551615"];
+test.each(LEVELS.flatMap((level) => TRIAL_SEEDS.map((seed) => [level, seed] as const)))(
+  "a %s trial from seed %s replays the same natively, twice, and as WebAssembly",
+  (level, seed) => {
+    const args = ["replay", "--seed", seed, "--level", level, "--json"];
+    const first = native(args);
+    const second = native(args);
+    const wasm = runTrial(BigInt(seed), level);
+    const [one, two, browser] = [first, second, wasm].map((json) => JSON.parse(json) as Replay);
+    expect(one!.trace.length).toBeGreaterThan(1_000);
+    expect([one!.seed, one!.level]).toEqual([seed, level]);
+    expectSameReplay(two!, one!);
+    expectSameReplay(browser!, one!);
+    expect(second).toBe(first);
+    expect(wasm).toBe(first);
+  },
+  300_000,
+);
+
 test("runScenario reports a bad scenario", () => {
   expect(() => runScenario("{")).toThrow("invalid scenario");
 });
