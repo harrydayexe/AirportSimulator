@@ -225,6 +225,9 @@ These are not assertions in the code they check. They run in the `Sim` after eve
 | CH6 | `TermsOnlyRise` (E1b) | A member's election term never falls, across crashes too. |
 | CH7 | `OneVotePerTerm` (E1b) | Once a member is seen holding a vote in a term, it holds that vote whenever it is seen in that term again, across crashes too. |
 | CH8 | `CommitOnlyRises` (E1b) | Within one life a member's commit position never falls, its log reaches its commit position, and the number of committed entries its log holds from position 1 never falls, across crashes too. |
+| CH9 | `ReplicasAgree` (E2) | Two replicas of a group (or two lives of one) that applied the same position report the same fingerprint after it. |
+| CH10 | `ExactlyOnce` (E2) | In one life of a replica, no `(client, seq)` changes its fingerprint (airport and table of clients) at more than one applied position. |
+| CH11 | `SameAnswer` (E2) | At the end of a run the driver's outputs, in order, and every running replica's airport fingerprint equal `scenario::run`'s for the same scenario. Judged once, as the last line of the run's `Report`. |
 
 CH2, CH3 and CH8 compare logs with the checker's copy of each as last seen (`Shadow`): a log whose last shared entry is unchanged, and that was not cut, is taken to have only grown, and the whole log is compared when that is not so and at every 128th look. A change further back than the end of a log is still found, but up to 127 looks after it is made.
 
