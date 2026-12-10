@@ -288,7 +288,9 @@ fn rebuild_replica(peers: Vec<NodeId>, raft: Config, airport: AirportConfig) -> 
 /// What a run says about itself at its end, a line at a time: the rules
 /// checked after every event, then the two judged at the end, [`Progress`]
 /// (spec ticket E3) and, always the last line, [`SameAnswer`] (spec ticket
-/// E2).
+/// E2). Once a checker has stopped the run, those two are not judged: it
+/// did not run to the end they are judged at, and its first broken rule is
+/// already known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
     /// The seed the run was started from.
@@ -302,10 +304,12 @@ pub struct Report {
     /// The first rule a checker found broken after an event, if any.
     pub failure: Option<Failure>,
     /// Why the group had not made progress by the end of the run, or `None`
-    /// if it had.
+    /// if it had, or if a checker stopped the run ([`Report::failure`]) and
+    /// it was not judged.
     pub progress: Option<Failure>,
     /// Why the run's answer differs from one airport's, or `None` if it is
-    /// the same.
+    /// the same, or if a checker stopped the run ([`Report::failure`]) and it
+    /// was not judged.
     pub same_answer: Option<Failure>,
     /// One airport's final fingerprint, as 16 hexadecimal digits.
     pub fingerprint: String,
@@ -337,10 +341,13 @@ impl fmt::Display for Report {
             "driver answered {} of {} commands",
             self.answered, self.commands
         )?;
-        match &self.failure {
-            None => writeln!(f, "every checker held")?,
-            Some(failure) => writeln!(f, "{failure}")?,
+        if let Some(failure) = &self.failure {
+            let stopped = format!("not judged: the run stopped at {} ms", failure.at);
+            writeln!(f, "{failure}")?;
+            writeln!(f, "{}: {stopped}", Progress::RULE)?;
+            return write!(f, "{}: {stopped}", SameAnswer::RULE);
         }
+        writeln!(f, "every checker held")?;
         match &self.progress {
             None => writeln!(f, "{}: held", Progress::RULE)?,
             Some(failure) => writeln!(f, "{failure}")?,
@@ -362,7 +369,8 @@ impl Sim<RunNode> {
     /// airport's answer for the run's scenario, once every checker has had
     /// its last look ([`Sim::check_at_end`]). Call it once the run is over:
     /// for a run with a fault schedule, at the schedule's end, as
-    /// [`Sim::finish`] does.
+    /// [`Sim::finish`] does. If a checker stopped the run, [`Progress`] and
+    /// [`SameAnswer`] are not judged.
     #[must_use]
     pub fn report(&mut self, answer: &SameAnswer) -> Report {
         // A checker's failure is kept by the `Sim`, and is in the report.
@@ -374,8 +382,14 @@ impl Sim<RunNode> {
             rule: violation.rule,
             detail: violation.detail,
         };
-        let progress = Progress::check(self).err().map(failure);
-        let same_answer = answer.check(self).err().map(failure);
+        let (progress, same_answer) = if self.failure().is_some() {
+            (None, None)
+        } else {
+            (
+                Progress::check(self).err().map(failure),
+                answer.check(self).err().map(failure),
+            )
+        };
         Report {
             seed: self.seeds().root(),
             at: self.now(),
@@ -488,6 +502,41 @@ mod tests {
         assert_eq!(
             sim.node(DRIVER).unwrap().view().to_string(),
             "answered 0 of 1 commands, waiting on nothing, believes 1 leads"
+        );
+    }
+
+    /// Fails the run at its first event.
+    struct Never;
+
+    impl crate::checker::Checker<RunNode> for Never {
+        fn check(&mut self, _: &Sim<RunNode>) -> Result<(), crate::checker::Violation> {
+            Err(crate::checker::Violation {
+                rule: "never",
+                detail: "an event happened".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_run_a_checker_stopped_is_not_judged_at_the_end() {
+        let scenario = scenario(vec![Command::AdvanceTime { now_ms: 1 }]);
+        let answer = SameAnswer::new(&scenario).unwrap();
+        let mut sim = build(4, &scenario, RunConfig::default()).unwrap();
+        sim.add_checker(Box::new(Never));
+        assert!(sim.play(Ms(10_000)).is_err());
+        let report = sim.report(&answer);
+        assert!(!report.passed());
+        assert_eq!(report.first_failure().map(|f| f.rule), Some("never"));
+        // The driver has no answer, yet neither rule judged at the end is
+        // said to be broken.
+        assert!(report.progress.is_none() && report.same_answer.is_none());
+        assert_eq!(
+            report.to_string(),
+            "seed 4, ended at 0 ms\n\
+             driver answered 0 of 1 commands\n\
+             seed 4, at 0 ms: never broken: an event happened\n\
+             progress once the faults stop: not judged: the run stopped at 0 ms\n\
+             same answer as one airport: not judged: the run stopped at 0 ms"
         );
     }
 
