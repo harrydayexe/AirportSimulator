@@ -24,9 +24,13 @@
 //! | CH6 | [`TermsOnlyRise`] | terms only rise |
 //! | CH7 | [`OneVotePerTerm`] | one vote per term |
 //! | CH8 | [`CommitOnlyRises`] | commit only rises |
+//! | CH9 | [`ReplicasAgree`] | replicas agree |
+//! | CH10 | [`ExactlyOnce`] | exactly once |
+//! | CH11 | [`SameAnswer`] | same answer as one airport (at the end of a run) |
 //!
 //! [`Sim`]: crate::sim::Sim
 
+mod airport_rules;
 mod raft_rules;
 
 use std::fmt;
@@ -36,6 +40,7 @@ use det::{Entry, Index, Ms, NodeId, Status};
 use node::{Node, Replica, message::Request};
 use serde::Serialize;
 
+pub use airport_rules::{ExactlyOnce, ReplicasAgree, SameAnswer};
 pub use raft_rules::{
     CommitOnlyRises, LeadersAreComplete, LeadersOnlyAppend, LogsMatch, OneLeaderPerTerm,
     OneVotePerTerm, SameEntryAtEachPosition, TermsOnlyRise,
@@ -265,6 +270,17 @@ pub fn raft_checkers<N: Observe + AsReplica>() -> Vec<Box<dyn Checker<N>>> {
         Box::new(TermsOnlyRise::default()),
         Box::new(OneVotePerTerm::default()),
         Box::new(CommitOnlyRises::default()),
+    ]
+}
+
+/// Every checker of the airport's rules that runs after each event (CH9 and
+/// CH10), fresh for a new run. The third rule, [`SameAnswer`], can only be
+/// judged at the end of a run.
+#[must_use]
+pub fn airport_checkers<N: Observe + AsReplica>() -> Vec<Box<dyn Checker<N>>> {
+    vec![
+        Box::new(ReplicasAgree::default()),
+        Box::new(ExactlyOnce::default()),
     ]
 }
 

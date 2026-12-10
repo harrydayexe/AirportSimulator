@@ -15,7 +15,7 @@ use node::{AirportMessage, ClientConfig, Effect, Input, Node, Replica, message::
 use serde::Serialize;
 
 use crate::{
-    checker::{AsReplica, Failure, raft_checkers},
+    checker::{AsReplica, Failure, SameAnswer, airport_checkers, raft_checkers},
     driver::{Driver, DriverView},
     host::{Rebuild, SimHost},
     observe::{self, Observe, ReplicaView},
@@ -183,8 +183,8 @@ impl Default for RunConfig {
 
 /// The run of `scenario` from `seed`: brand new replicas of its airport,
 /// each with its own generator from the seed, and a driver that will play
-/// its commands at them, all handed to a [`Sim`] with every Raft checker on.
-/// Tracing is off.
+/// its commands at them, all handed to a [`Sim`] with every checker of
+/// Raft's rules and of the airport's on. Tracing is off.
 ///
 /// Every replica's host can crash it and build it again ([`Event::Crash`],
 /// [`Event::Restart`]); the driver's cannot, since the driver runs for the
@@ -237,7 +237,7 @@ pub fn build(
     );
     hosts.push(SimHost::new(RunNode::Driver(Box::new(driver))));
     let mut sim = Sim::with_hosts(seeds, config.delay, hosts);
-    for checker in raft_checkers() {
+    for checker in raft_checkers().into_iter().chain(airport_checkers()) {
         sim.add_checker(checker);
     }
     Ok(sim)
@@ -258,7 +258,83 @@ fn rebuild_replica(peers: Vec<NodeId>, raft: Config, airport: AirportConfig) -> 
     })
 }
 
+/// What a run says about itself at its end, a line at a time. Its last line
+/// is always the verdict of the rule [`SameAnswer`] (spec ticket E2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// The seed the run was started from.
+    pub seed: u64,
+    /// The simulated time the run ended at.
+    pub at: Ms,
+    /// How many of the scenario's commands the driver had answered.
+    pub answered: usize,
+    /// How many commands the scenario has.
+    pub commands: usize,
+    /// The first rule a checker found broken after an event, if any.
+    pub failure: Option<Failure>,
+    /// Why the run's answer differs from one airport's, or `None` if it is
+    /// the same.
+    pub same_answer: Option<Failure>,
+    /// One airport's final fingerprint, as 16 hexadecimal digits.
+    pub fingerprint: String,
+}
+
+impl Report {
+    /// Whether every rule held, the last one included.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.failure.is_none() && self.same_answer.is_none()
+    }
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "seed {}, ended at {} ms", self.seed, self.at)?;
+        writeln!(
+            f,
+            "driver answered {} of {} commands",
+            self.answered, self.commands
+        )?;
+        match &self.failure {
+            None => writeln!(f, "every checker held")?,
+            Some(failure) => writeln!(f, "{failure}")?,
+        }
+        match &self.same_answer {
+            None => write!(
+                f,
+                "{}: held, fingerprint {}",
+                SameAnswer::RULE,
+                self.fingerprint
+            ),
+            Some(failure) => write!(f, "{failure}"),
+        }
+    }
+}
+
 impl Sim<RunNode> {
+    /// The report of this run as it stands, judged against `answer`, one
+    /// airport's answer for the run's scenario. Call it once the run is
+    /// over.
+    #[must_use]
+    pub fn report(&self, answer: &SameAnswer) -> Report {
+        let driver = self.driver();
+        let same_answer = answer.check(self).err().map(|violation| Failure {
+            seed: self.seeds().root(),
+            at: self.now(),
+            rule: violation.rule,
+            detail: violation.detail,
+        });
+        Report {
+            seed: self.seeds().root(),
+            at: self.now(),
+            answered: driver.answered(),
+            commands: driver.commands(),
+            failure: self.failure().cloned(),
+            same_answer,
+            fingerprint: answer.fingerprint().to_owned(),
+        }
+    }
+
     /// The run's driver.
     ///
     /// # Panics
