@@ -186,6 +186,13 @@ impl Replica {
         self.member.log()
     }
 
+    /// The replica its member voted for in its current election term, if
+    /// any, for checkers.
+    #[must_use]
+    pub fn voted_for(&self) -> Option<NodeId> {
+        self.member.voted_for()
+    }
+
     /// The airport as the entries applied so far have made it, read-only.
     #[must_use]
     pub fn airport(&self) -> &Airport {

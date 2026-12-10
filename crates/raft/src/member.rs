@@ -963,6 +963,13 @@ impl<C: Clone + Eq> Member<C> {
     pub fn log(&self) -> &[Entry<C>] {
         &self.log
     }
+
+    /// The member this one voted for in its current election term, if any,
+    /// for checkers.
+    #[must_use]
+    pub fn voted_for(&self) -> Option<NodeId> {
+        self.voted_for
+    }
 }
 
 #[cfg(test)]
@@ -1585,6 +1592,7 @@ mod tests {
             [send(2, 1, GRANTED)]
         );
         assert_eq!(n.voted_for, Some(NodeId(2)));
+        assert_eq!(n.voted_for(), Some(NodeId(2)), "and the accessor says so");
     }
 
     #[test]
