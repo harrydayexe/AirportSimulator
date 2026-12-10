@@ -1,34 +1,16 @@
 //! Replicas, each behind its own `SimHost` on the perfect network, elect a
 //! leader and keep it (Phase 2 spec, ticket D1a).
-use det::{Config, Durable, Ms, NodeId, Role, Status, Term};
+mod common;
+
+use common::group;
+use det::{Config, Ms, NodeId, Role, Status, Term};
 use host::{
     node::{Node, Replica},
-    seeds::{Seeds, Stream},
     sim::Sim,
 };
 
-/// The perfect network's fixed delay.
-const DELAY: Ms = Ms(5);
-
 /// How long each run lasts: many election timeouts and heartbeats.
 const RUN: Ms = Ms(10_000);
-
-/// `size` brand new replicas, numbered from 1, each with its generator from
-/// the seed, handed to a `Sim`.
-fn group(seed: u64, size: u32) -> Sim<Replica> {
-    let seeds = Seeds::new(seed);
-    let ids: Vec<NodeId> = (1..=size).map(NodeId).collect();
-    let replicas = ids
-        .iter()
-        .map(|&id| {
-            let peers = ids.iter().copied().filter(|&p| p != id).collect();
-            let rng = seeds.rng(Stream::Node { id, life: 0 });
-            let durable = Durable::new(Term(0), None, Vec::new());
-            Replica::new(id, peers, Config::default(), durable, rng, Ms(0))
-        })
-        .collect();
-    Sim::new(seeds, DELAY, replicas)
-}
 
 /// Every replica's status, in `NodeId` order.
 fn statuses(sim: &Sim<Replica>) -> Vec<(NodeId, Status)> {
@@ -64,7 +46,7 @@ fn elect(seed: u64, size: u32) -> (Ms, NodeId, Term) {
     let mut leaders: Vec<(Term, NodeId)> = Vec::new();
     let mut settled: Option<(Ms, Vec<(NodeId, Status)>)> = None;
     while sim.next_event_at().is_some_and(|at| at <= RUN) {
-        assert!(sim.step());
+        assert_eq!(sim.step(), Ok(true));
         let now = statuses(&sim);
         for &(id, status) in &now {
             if status.role == Role::Leader && !leaders.contains(&(status.term, id)) {

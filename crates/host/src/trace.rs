@@ -1,0 +1,223 @@
+//! The [`Trace`]: everything a [`Sim`] did, in order.
+//!
+//! The trace is the `Sim`'s. Nodes never write to it: the `Sim` records what
+//! it hands them, what they send, and what their read-only accessors show
+//! after each step (through [`Observe`]). Every later ticket that makes
+//! something new happen in a run (crashes, lost messages, blocked links)
+//! adds its own variant to [`TraceEvent`].
+//!
+//! A trace prints as readable lines (its `Display`) or as JSON
+//! ([`Trace::to_json`]), one object per record.
+//!
+//! [`Sim`]: crate::sim::Sim
+//! [`Observe`]: crate::observe::Observe
+
+use std::fmt;
+
+use det::{Ms, NodeId};
+use serde::Serialize;
+
+/// One thing the `Sim` did or saw. `V` is what the nodes' views look like
+/// (`Observe::View`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum TraceEvent<V> {
+    /// A node asked for a message to be sent, and the `Sim` put it on the
+    /// network.
+    Sent {
+        /// The sender.
+        from: NodeId,
+        /// The address it was sent to.
+        to: NodeId,
+        /// What the message was, in one line.
+        message: String,
+    },
+    /// The `Sim` handed a message to the node it was addressed to.
+    Delivered {
+        /// The sender.
+        from: NodeId,
+        /// The node it was handed to.
+        to: NodeId,
+        /// What the message was, in one line.
+        message: String,
+    },
+    /// The `Sim` woke a node at a time it had asked for. The node may find it
+    /// has nothing to do, if it has since asked for another time.
+    Woken {
+        /// The node woken.
+        node: NodeId,
+    },
+    /// After a step, a node's view differed from the one before: for a
+    /// replica, its role or election term changed.
+    Changed {
+        /// The node that changed.
+        node: NodeId,
+        /// Its view after the step.
+        view: V,
+    },
+}
+
+impl<V: fmt::Display> fmt::Display for TraceEvent<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TraceEvent::Sent { from, to, message } => {
+                write!(f, "node {from} -> node {to}  sent {message}")
+            }
+            TraceEvent::Delivered { from, to, message } => {
+                write!(f, "node {from} -> node {to}  delivered {message}")
+            }
+            TraceEvent::Woken { node } => write!(f, "node {node} woken"),
+            TraceEvent::Changed { node, view } => write!(f, "node {node} is now {view}"),
+        }
+    }
+}
+
+/// One line of the trace: an event and the simulated time it happened at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Record<V> {
+    /// The simulated time.
+    pub at: Ms,
+    /// What happened.
+    #[serde(flatten)]
+    pub event: TraceEvent<V>,
+}
+
+impl<V: fmt::Display> fmt::Display for Record<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:>9} ms  {}", self.at, self.event)
+    }
+}
+
+/// Everything a `Sim` did while tracing was on, oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Trace<V> {
+    /// The records, in the order they happened.
+    records: Vec<Record<V>>,
+}
+
+impl<V> Default for Trace<V> {
+    fn default() -> Self {
+        Self {
+            records: Vec::new(),
+        }
+    }
+}
+
+impl<V> Trace<V> {
+    /// Add a record at the end. Only the `Sim` calls this.
+    pub(crate) fn push(&mut self, at: Ms, event: TraceEvent<V>) {
+        if let Some(last) = self.records.last() {
+            // H17: the trace is in time order, because the clock never goes back.
+            assert!(
+                last.at <= at,
+                "Trace: record at {at} ms after one at {} ms",
+                last.at
+            );
+        }
+        self.records.push(Record { at, event });
+    }
+
+    /// The records, oldest first.
+    #[must_use]
+    pub fn records(&self) -> &[Record<V>] {
+        &self.records
+    }
+
+    /// Whether nothing has been recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
+impl<V: Serialize> Trace<V> {
+    /// The trace as a JSON array, one object per record, such as
+    /// `{"at":150,"event":"woken","node":2}`.
+    ///
+    /// # Panics
+    /// If a view does not serialise to JSON, which none of this crate's do.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("a trace serialises to JSON")
+    }
+}
+
+impl<V: fmt::Display> fmt::Display for Trace<V> {
+    /// One record per line.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for record in &self.records {
+            writeln!(f, "{record}")?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trace() -> Trace<u32> {
+        let mut trace = Trace::default();
+        trace.push(Ms(0), TraceEvent::Woken { node: NodeId(1) });
+        trace.push(
+            Ms(0),
+            TraceEvent::Sent {
+                from: NodeId(1),
+                to: NodeId(2),
+                message: "hello".into(),
+            },
+        );
+        trace.push(
+            Ms(5),
+            TraceEvent::Delivered {
+                from: NodeId(1),
+                to: NodeId(2),
+                message: "hello".into(),
+            },
+        );
+        trace.push(
+            Ms(5),
+            TraceEvent::Changed {
+                node: NodeId(2),
+                view: 7,
+            },
+        );
+        trace
+    }
+
+    #[test]
+    fn a_trace_prints_one_readable_line_per_record() {
+        let text = trace().to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "        0 ms  node 1 woken",
+                "        0 ms  node 1 -> node 2  sent hello",
+                "        5 ms  node 1 -> node 2  delivered hello",
+                "        5 ms  node 2 is now 7",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_trace_is_a_json_array_of_flat_records() {
+        assert_eq!(
+            trace().to_json(),
+            concat!(
+                r#"[{"at":0,"event":"woken","node":1},"#,
+                r#"{"at":0,"event":"sent","from":1,"to":2,"message":"hello"},"#,
+                r#"{"at":5,"event":"delivered","from":1,"to":2,"message":"hello"},"#,
+                r#"{"at":5,"event":"changed","node":2,"view":7}]"#,
+            )
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "after one at")]
+    fn records_never_go_back_in_time() {
+        let mut trace = trace();
+        trace.push(Ms(4), TraceEvent::Woken { node: NodeId(1) });
+    }
+}
