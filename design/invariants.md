@@ -184,7 +184,7 @@ S2 is retired: `Seeds::child` was removed with the nested hosts. Every generator
 
 ### `sim.rs`, `host.rs` and the nodes (spec tickets A3, C2, C3, D1 to D4)
 
-H1, H3, H4 and H5 are asserted or held by construction today. The rest are for when the code lands.
+H1, H3, H4, H5, H16 and H17 are asserted or held by construction today. The rest are for when the code lands.
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
@@ -203,6 +203,8 @@ H1, H3, H4 and H5 are asserted or held by construction today. The rest are for w
 | H13 | Group client (D3) | PRE | A reply comes from one of the replicas it was created with. |
 | H14 | Workspace | CONST | `det`, `airport`, `raft` and `node` do not depend on `host`. Checked by `just check` (A3). |
 | H15 | `SimHost` | INV | A host holds no clock, no queue and no reference to another host. Anything involving order or more than one node is the `Sim`'s. |
+| H16 | `Sim` trace (C6) | INV | Recording the trace does not change the run. The `Sim` reads a node for the trace only through `Observe::view` and `Observe::describe`, which take shared references, and draws no random numbers for it. A run with the trace on ends in the same state as one with it off (test `the_trace_does_not_change_the_run`). |
+| H17 | `Trace::push` (C6) | PRE | Records are added in time order: `at` is not earlier than the last record's. |
 
 ## 7. `airport` crate
 

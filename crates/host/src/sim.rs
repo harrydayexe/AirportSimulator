@@ -3,9 +3,17 @@
 use std::collections::BTreeMap;
 
 use det::{Ms, NodeId};
-use node::{Effect, Input, Node};
+use node::{Effect, Input};
 
-use crate::{clock::Clock, event::Event, host::SimHost, queue::EventQueue, seeds::Seeds};
+use crate::{
+    clock::Clock,
+    event::Event,
+    host::SimHost,
+    observe::Observe,
+    queue::EventQueue,
+    seeds::Seeds,
+    trace::{Trace, TraceEvent},
+};
 
 /// What sits between the hosts of a simulated run: one clock, one queue of
 /// everything that is going to happen, and the fake network.
@@ -18,7 +26,11 @@ use crate::{clock::Clock, event::Event, host::SimHost, queue::EventQueue, seeds:
 /// The hosts sit side by side, the way a real network sees separate machines.
 /// Any node can address any other; which ones it does address is the nodes'
 /// business.
-pub struct Sim<N: Node> {
+///
+/// The `Sim` can keep a [`Trace`] of everything it does. It reads its nodes
+/// for the trace only through [`Observe`], which cannot change them, so a run
+/// ends the same with the trace on or off (H16).
+pub struct Sim<N: Observe> {
     /// The one simulated time.
     clock: Clock,
     /// The host of every running node, by the node's address.
@@ -29,9 +41,14 @@ pub struct Sim<N: Node> {
     seeds: Seeds,
     /// The perfect network's fixed delay.
     delay: Ms,
+    /// Each node's view as last recorded, while tracing is on; `None` while
+    /// it is off.
+    views: Option<BTreeMap<NodeId, N::View>>,
+    /// What the run has done while tracing was on.
+    trace: Trace<N::View>,
 }
 
-impl<N: Node> Sim<N> {
+impl<N: Observe> Sim<N> {
     /// A run at time 0 with one host per node, each of which gets a first
     /// `Wake` at its node's `next_wake`. The caller builds the nodes, giving
     /// each its own generator from `seeds.rng(Stream::Node { id, life: 0 })`.
@@ -46,6 +63,8 @@ impl<N: Node> Sim<N> {
             queue: EventQueue::new(),
             seeds,
             delay,
+            views: None,
+            trace: Trace::default(),
         };
         for node in nodes {
             let host = SimHost::new(node);
@@ -74,6 +93,30 @@ impl<N: Node> Sim<N> {
         self.clock.now()
     }
 
+    /// Start or stop recording the trace. Records made so far are kept. On
+    /// starting, each node's present view is taken as the one later views
+    /// are compared with.
+    pub fn set_tracing(&mut self, on: bool) {
+        self.views = on.then(|| {
+            self.hosts
+                .iter()
+                .map(|(&id, host)| (id, host.node().view()))
+                .collect()
+        });
+    }
+
+    /// Whether the trace is being recorded.
+    #[must_use]
+    pub fn is_tracing(&self) -> bool {
+        self.views.is_some()
+    }
+
+    /// Everything recorded while tracing was on.
+    #[must_use]
+    pub fn trace(&self) -> &Trace<N::View> {
+        &self.trace
+    }
+
     /// The time of the earliest pending event, if there is one.
     #[must_use]
     pub fn next_event_at(&self) -> Option<Ms> {
@@ -88,8 +131,15 @@ impl<N: Node> Sim<N> {
         };
         self.clock.advance_to(at);
         match event {
-            Event::Wake { node } => self.step_host(node, Input::Wake),
+            Event::Wake { node } => {
+                self.record(TraceEvent::Woken { node });
+                self.step_host(node, Input::Wake);
+            }
             Event::Deliver { from, to, message } => {
+                if self.is_tracing() {
+                    let message = N::describe(&message);
+                    self.record(TraceEvent::Delivered { from, to, message });
+                }
                 self.step_host(to, Input::Message { from, message });
             }
         }
@@ -130,7 +180,9 @@ impl<N: Node> Sim<N> {
         let Some(host) = self.hosts.get_mut(&id) else {
             return;
         };
-        for effect in host.step(now, input) {
+        let effects = host.step(now, input);
+        self.record_view(id);
+        for effect in effects {
             match effect {
                 Effect::Send { to, message } => {
                     // H4. Once nodes can crash (C3) this must become "a node
@@ -139,6 +191,14 @@ impl<N: Node> Sim<N> {
                         to != id && self.hosts.contains_key(&to),
                         "Sim: node {id} sent to {to}, which is itself or unknown"
                     );
+                    if self.is_tracing() {
+                        let description = N::describe(&message);
+                        self.record(TraceEvent::Sent {
+                            from: id,
+                            to,
+                            message: description,
+                        });
+                    }
                     self.queue.push(
                         now + self.delay,
                         Event::Deliver {
@@ -151,6 +211,28 @@ impl<N: Node> Sim<N> {
             }
         }
         self.reschedule_wake(id);
+    }
+
+    /// Add an event to the trace at the current time, if tracing is on.
+    fn record(&mut self, event: TraceEvent<N::View>) {
+        if self.is_tracing() {
+            self.trace.push(self.clock.now(), event);
+        }
+    }
+
+    /// If tracing is on and the node's view differs from the one last
+    /// recorded, record the new one.
+    fn record_view(&mut self, id: NodeId) {
+        let (Some(views), Some(host)) = (&mut self.views, self.hosts.get(&id)) else {
+            return;
+        };
+        let view = host.node().view();
+        if views.get(&id) == Some(&view) {
+            return;
+        }
+        views.insert(id, view.clone());
+        self.trace
+            .push(self.clock.now(), TraceEvent::Changed { node: id, view });
     }
 
     /// Schedule a `Wake` for the node if its host asks for a new one.
@@ -166,6 +248,8 @@ impl<N: Node> Sim<N> {
 
 #[cfg(test)]
 mod tests {
+    use node::Node;
+
     use super::*;
 
     /// Wakes once at `wake_at` to send a 0 to `peer`, and answers every
@@ -212,6 +296,19 @@ mod tests {
         }
     }
 
+    /// The trace shows how many numbers a counter has seen.
+    impl Observe for Counter {
+        type View = u32;
+
+        fn view(&self) -> u32 {
+            u32::try_from(self.seen.len()).unwrap()
+        }
+
+        fn describe(message: &u32) -> String {
+            format!("number {message}")
+        }
+    }
+
     fn counter(id: u32, peer: u32, wake_at: Option<u64>) -> Counter {
         Counter {
             id: NodeId(id),
@@ -233,6 +330,74 @@ mod tests {
         let seen = |id| sim.node(NodeId(id)).unwrap().seen.clone();
         assert_eq!(seen(2), [(Ms(15), 0), (Ms(25), 2)]);
         assert_eq!(seen(1), [(Ms(20), 1), (Ms(30), 3)]);
+    }
+
+    #[test]
+    fn the_trace_records_wakes_sends_deliveries_and_changes_in_order() {
+        let nodes = vec![counter(1, 2, Some(10)), counter(2, 1, None)];
+        let mut sim = Sim::new(Seeds::new(1), Ms(5), nodes);
+        assert!(!sim.is_tracing());
+        sim.set_tracing(true);
+        while sim.step() {}
+        let lines: Vec<String> = sim
+            .trace()
+            .records()
+            .iter()
+            .take(7)
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "       10 ms  node 1 woken",
+                "       10 ms  node 1 -> node 2  sent number 0",
+                "       15 ms  node 1 -> node 2  delivered number 0",
+                "       15 ms  node 2 is now 1",
+                "       15 ms  node 2 -> node 1  sent number 1",
+                "       20 ms  node 2 -> node 1  delivered number 1",
+                "       20 ms  node 1 is now 1",
+            ]
+        );
+        // Four deliveries, each with a change; three sends answer them, and
+        // the wake sent the first.
+        assert_eq!(sim.trace().records().len(), 1 + 4 + 4 + 4);
+    }
+
+    #[test]
+    fn with_tracing_off_nothing_is_recorded_and_the_run_is_the_same() {
+        let run = |trace: bool| {
+            let nodes = vec![counter(1, 2, Some(10)), counter(2, 1, None)];
+            let mut sim = Sim::new(Seeds::new(1), Ms(5), nodes);
+            sim.set_tracing(trace);
+            while sim.step() {}
+            let seen: Vec<_> = sim.nodes().map(|n| n.seen.clone()).collect();
+            (sim.now(), seen, sim.trace().is_empty())
+        };
+        let (on, off) = (run(true), run(false));
+        assert_eq!((on.0, &on.1), (off.0, &off.1));
+        assert!(!on.2 && off.2);
+    }
+
+    #[test]
+    fn tracing_can_start_part_way_and_compares_with_the_state_then() {
+        let nodes = vec![counter(1, 2, Some(10)), counter(2, 1, None)];
+        let mut sim = Sim::new(Seeds::new(1), Ms(5), nodes);
+        // The wake at 10 and the delivery at 15, untraced.
+        assert!(sim.step() && sim.step());
+        sim.set_tracing(true);
+        while sim.step() {}
+        let first = &sim.trace().records()[0..2];
+        assert_eq!(first[0].at, Ms(20));
+        assert_eq!(
+            first[1].event,
+            TraceEvent::Changed {
+                node: NodeId(1),
+                view: 1
+            }
+        );
+        sim.set_tracing(false);
+        assert!(!sim.is_tracing());
+        assert!(!sim.trace().is_empty());
     }
 
     #[test]
