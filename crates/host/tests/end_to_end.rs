@@ -15,6 +15,12 @@ use host::{
 /// Long enough for any of these runs to finish many times over.
 const LIMIT: Ms = Ms(10_000_000);
 
+/// How many 1.5 s rounds a run whose leader crashes every round may take:
+/// several times what it needs (about 90 rounds, 135 s simulated), and few
+/// enough that one that never finishes fails in seconds rather than hanging.
+/// Counted, not read off the clock, which stands still while nothing is due.
+const CRASHING_ROUNDS: u32 = 400;
+
 /// Two of the longest election timeouts: time enough after the driver
 /// finishes for every running replica to learn what is committed.
 fn settle_time() -> Ms {
@@ -104,7 +110,13 @@ fn leaders_crashing_again_and_again_still_end_like_one_airport() {
     for seed in 0..3 {
         let scenario = scenario::demo(seed, 1, 20, 20);
         let mut sim = build(seed, &scenario, RunConfig::default()).unwrap();
+        let mut rounds = 0;
         while sim.play(sim.now() + Ms(1_500)) == Ok(false) {
+            rounds += 1;
+            assert!(
+                rounds <= CRASHING_ROUNDS,
+                "seed {seed}: no end to the scenario"
+            );
             if let Some(node) = leader(&sim) {
                 sim.inject(sim.now(), Event::Crash { node });
                 sim.inject(sim.now() + Ms(600), Event::Restart { node });
