@@ -10,6 +10,9 @@ use det::{
     objects::{Message, MessageCommand},
 };
 
+#[cfg(feature = "mistakes")]
+use crate::mistakes::{Mistake, made};
+
 /// The number of entries up to and including `index`, as a position in a
 /// `Vec`: entry `index` lives at `log[to_len(index) - 1]`.
 fn to_len(index: Index) -> usize {
@@ -166,7 +169,16 @@ impl<C: Clone + Eq> Member<C> {
         let prev_term = self
             .term_at(prev_index)
             .expect("N10: next is at most one past the end of the log");
-        let entries = self.log[to_len(prev_index)..].to_vec();
+        let entries = &self.log[to_len(prev_index)..];
+        // The companion of switches 4 and 6 (spec ticket E4): the first
+        // entry only.
+        #[cfg(feature = "mistakes")]
+        let entries = if made(Mistake::SendOneEntryAtATime) {
+            &entries[..entries.len().min(1)]
+        } else {
+            entries
+        };
+        let entries = entries.to_vec();
         self.send(
             peer,
             MessageCommand::AppendEntries {
@@ -354,16 +366,20 @@ impl<C: Clone + Eq> Member<C> {
         assert_eq!(self.role, Role::Leader, "member {}: N30", self.id);
         let majority = self.majority();
         let held_by = |n: Index| 1 + self.matched.values().filter(|&&m| m >= n).count();
+        let own_term = |n: Index| self.term_at(n) == Some(self.term);
+        // Switch 4 (spec ticket E4): any term will do.
+        #[cfg(feature = "mistakes")]
+        let own_term = |n: Index| own_term(n) || made(Mistake::CommitEarlierTermByCounting);
         let Some(n) = (self.commit.0 + 1..=to_index(self.log.len()).0)
             .rev()
             .map(Index)
-            .find(|&n| self.term_at(n) == Some(self.term) && held_by(n) >= majority)
+            .find(|&n| own_term(n) && held_by(n) >= majority)
         else {
             return vec![];
         };
         // N30 POST
         assert!(
-            self.term_at(n) == Some(self.term) && held_by(n) >= majority,
+            own_term(n) && held_by(n) >= majority,
             "member {}: N30",
             self.id
         );
@@ -426,6 +442,12 @@ impl<C: Clone + Eq> Member<C> {
                 None => self.log.push(entry),
             }
         }
+        // Switch 5 (spec ticket E4): cut off whatever follows, conflicting
+        // or not.
+        #[cfg(feature = "mistakes")]
+        if made(Mistake::CutLogAfterEveryAppend) {
+            self.log.truncate(to_len(last_match_index));
+        }
         // N38 POST: the log now agrees with the leader's up to the last
         // entry the message carried, and what came before is untouched.
         assert!(
@@ -435,11 +457,20 @@ impl<C: Clone + Eq> Member<C> {
             self.id
         );
         let old_commit = self.commit;
-        let mut effects = self.commit_up_to(leader_commit.min(last_match_index));
+        let vouched = leader_commit.min(last_match_index);
+        // Switch 6 (spec ticket E4): as far as the log goes, whatever the
+        // message covered.
+        #[cfg(feature = "mistakes")]
+        let vouched = if made(Mistake::CommitWhateverLeaderSays) {
+            leader_commit.min(to_index(self.log.len()))
+        } else {
+            vouched
+        };
+        let mut effects = self.commit_up_to(vouched);
         // N26 POST
         assert_eq!(
             self.commit,
-            old_commit.max(leader_commit.min(last_match_index)),
+            old_commit.max(vouched),
             "member {}: N26",
             self.id
         );
@@ -514,6 +545,18 @@ impl<C: Clone + Eq> Member<C> {
         } else if message.term < self.term {
             // The message is stale. A request gets a refusal carrying our
             // term; a reply is dropped.
+            // Switch 8 (spec ticket E4): take a leader's old reply at its
+            // word, as far as the log goes.
+            #[cfg(feature = "mistakes")]
+            if let MessageCommand::AppendReply {
+                success,
+                last_match_index,
+            } = message.command
+                && made(Mistake::StaleReplyUpdatesFollower)
+            {
+                let held = last_match_index.min(to_index(self.log.len()));
+                return self.handle_append_reply(from, success, held);
+            }
             return if message.command.is_request() {
                 vec![self.send_refusal(from, self.term, &message.command)]
             } else {
@@ -531,6 +574,9 @@ impl<C: Clone + Eq> Member<C> {
             } => {
                 let free = self.voted_for.is_none_or(|v| v == from);
                 let up_to_date = (last_log_term, last_log_index) >= self.last_log_position();
+                // Switch 1 (spec ticket E4): any log will do.
+                #[cfg(feature = "mistakes")]
+                let up_to_date = up_to_date || made(Mistake::VoteWithoutComparingLogs);
                 let deadline = self.election_deadline;
                 if free && up_to_date {
                     self.voted_for = Some(from);
@@ -548,6 +594,16 @@ impl<C: Clone + Eq> Member<C> {
                 // N23: only a candidate counts votes, and only granted ones
                 // (a refusal from an earlier request may arrive in this term).
                 if self.role == Role::Candidate && granted {
+                    // Switch 7 (spec ticket E4): a copy of a vote already
+                    // counted is counted again, as a vote from a peer that
+                    // has not voted.
+                    #[cfg(feature = "mistakes")]
+                    if made(Mistake::CountRepeatedVote) && self.votes.contains(&from) {
+                        let other = self.peers.iter().find(|p| !self.votes.contains(p));
+                        if let Some(&other) = other {
+                            self.votes.insert(other);
+                        }
+                    }
                     self.votes.insert(from);
                     if self.votes.len() >= self.majority() {
                         effects.extend(self.become_leader(now));
@@ -587,20 +643,33 @@ impl<C: Clone + Eq> Member<C> {
                 success,
                 last_match_index,
             } => {
-                // Only a leader tracks its followers. By N20 the reply is to
-                // a message this leader sent in this term.
-                if self.role == Role::Leader {
-                    if success {
-                        self.record_match(from, last_match_index);
-                        effects.extend(self.advance_commit());
-                    } else {
-                        effects.extend(self.step_back(from));
-                    }
-                }
+                // By N20 the reply is to a message this leader sent in this
+                // term.
+                effects.extend(self.handle_append_reply(from, success, last_match_index));
             }
         }
 
         effects
+    }
+
+    /// A reply from `from` to an `AppendEntries`: it holds this leader's log
+    /// up to `last_match_index`, or refused. Only a leader tracks its
+    /// followers; any other role ignores it.
+    fn handle_append_reply(
+        &mut self,
+        from: NodeId,
+        success: bool,
+        last_match_index: Index,
+    ) -> Vec<Effect<C>> {
+        if self.role != Role::Leader {
+            return vec![];
+        }
+        if success {
+            self.record_match(from, last_match_index);
+            self.advance_commit()
+        } else {
+            self.step_back(from).into_iter().collect()
+        }
     }
 
     /// Checks everything that holds whenever the member is at rest (spec
@@ -827,6 +896,9 @@ impl<C: Clone + Eq> Member<C> {
         // C1, C2, O1, O2
         config.assert_valid();
         durable.assert_valid();
+        // Switches 2 and 3 (spec ticket E4): forget some of it.
+        #[cfg(feature = "mistakes")]
+        let durable = forget(durable);
         // O3
         if let Some(v) = durable.voted_for {
             assert!(
@@ -970,6 +1042,24 @@ impl<C: Clone + Eq> Member<C> {
     pub fn voted_for(&self) -> Option<NodeId> {
         self.voted_for
     }
+}
+
+/// What a member rebuilt with switch 2 or 3 on (spec ticket E4) keeps of
+/// `durable`: without its vote, or with the term of its last log entry in
+/// place of its own, and no vote if that leaves it in term 0, where it
+/// cannot have voted. A brand new member has neither to forget.
+#[cfg(feature = "mistakes")]
+fn forget<C>(mut durable: Durable<C>) -> Durable<C> {
+    if made(Mistake::ForgetTermOnRestart) {
+        durable.term = durable.log.last().map_or(Term(0), |e| e.term);
+        if durable.term == Term(0) {
+            durable.voted_for = None;
+        }
+    }
+    if made(Mistake::ForgetVoteOnRestart) {
+        durable.voted_for = None;
+    }
+    durable
 }
 
 #[cfg(test)]

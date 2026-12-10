@@ -25,6 +25,8 @@ pub mod client;
 pub mod effect;
 pub mod input;
 pub mod message;
+#[cfg(feature = "mistakes")]
+pub mod mistakes;
 pub mod node;
 pub mod replica;
 

@@ -365,6 +365,11 @@ impl Replica {
     /// its client (H10): a correct client never sends a request before its
     /// previous one is answered.
     fn filter(&mut self, index: Index, request: &Request<Command>) -> Outcome {
+        // Switch 9 (spec ticket E4): no table, every request applied.
+        #[cfg(feature = "mistakes")]
+        if crate::mistakes::made(crate::mistakes::Mistake::ApplyEveryRequest) {
+            return Outcome::Applied(self.airport.apply(&request.command));
+        }
         let last = self
             .clients
             .get(&request.client)

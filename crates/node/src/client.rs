@@ -324,6 +324,14 @@ impl<C: Clone, O> GroupClient<C, O> {
             return Vec::new();
         }
         self.leader = self.after(outstanding.sent_to);
+        // Switch 10 (spec ticket E4): send it again as if it were new.
+        #[cfg(feature = "mistakes")]
+        if crate::mistakes::made(crate::mistakes::Mistake::NewSeqOnResend)
+            && let Some(outstanding) = &mut self.outstanding
+        {
+            self.seq = self.seq.next();
+            outstanding.request.seq = self.seq;
+        }
         self.resend()
     }
 

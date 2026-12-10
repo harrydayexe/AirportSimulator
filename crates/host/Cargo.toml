@@ -15,6 +15,12 @@ det.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+# The deliberate mistakes of spec ticket E4, for tests/mistakes.rs to catch.
+# Only tests turn them on; a normal build of any crate has none.
+raft = { workspace = true, features = ["mistakes"] }
+node = { workspace = true, features = ["mistakes"] }
+
 [lints]
 workspace = true
 
