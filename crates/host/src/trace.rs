@@ -91,8 +91,12 @@ pub enum TraceEvent<V> {
         /// Which life it is now in: 1 after its first restart.
         life: u32,
     },
-    /// The network dropped a message: lost on the way as it was sent, or
-    /// found its link blocked when it fell due.
+    /// A message was dropped: lost on the way as it was sent, or, when it
+    /// fell due, found its link blocked or the node it was addressed to
+    /// crashed. With `Delivered` and `Received`, this closes every copy of
+    /// a message the network sends: each `Sent` or `Requested` is followed
+    /// by one of the three, and by one more if it is `Duplicated`, unless
+    /// the run ends first.
     Dropped {
         /// The sender.
         from: NodeId,
@@ -201,6 +205,9 @@ pub enum DropReason {
     Lost,
     /// Its link was blocked when it fell due.
     Blocked,
+    /// The node it was addressed to was crashed when it fell due, so its
+    /// host dropped it.
+    Crashed,
 }
 
 impl fmt::Display for DropReason {
@@ -208,6 +215,7 @@ impl fmt::Display for DropReason {
         f.write_str(match self {
             DropReason::Lost => "lost",
             DropReason::Blocked => "link blocked",
+            DropReason::Crashed => "receiver crashed",
         })
     }
 }
@@ -407,6 +415,15 @@ mod tests {
                 why: DropReason::Blocked,
             },
         );
+        trace.push(
+            Ms(4),
+            TraceEvent::Dropped {
+                from: one,
+                to: two,
+                message: "hi".into(),
+                why: DropReason::Crashed,
+            },
+        );
         trace.push(Ms(5), TraceEvent::Healed);
         trace.push(Ms(5), TraceEvent::Unblocked { from: two, to: one });
         trace
@@ -422,6 +439,7 @@ mod tests {
                 "        2 ms  node 1 -> node 2  duplicated hello",
                 "        3 ms  link node 2 -> node 1 blocked",
                 "        4 ms  node 2 -> node 1  dropped (link blocked) bye",
+                "        4 ms  node 1 -> node 2  dropped (receiver crashed) hi",
                 "        5 ms  healed: every node up, every link open, network calm",
                 "        5 ms  link node 2 -> node 1 unblocked",
             ]
@@ -433,6 +451,7 @@ mod tests {
                 r#"{"at":2,"event":"duplicated","from":1,"to":2,"message":"hello"},"#,
                 r#"{"at":3,"event":"blocked","from":2,"to":1},"#,
                 r#"{"at":4,"event":"dropped","from":2,"to":1,"message":"bye","why":"blocked"},"#,
+                r#"{"at":4,"event":"dropped","from":1,"to":2,"message":"hi","why":"crashed"},"#,
                 r#"{"at":5,"event":"healed"},"#,
                 r#"{"at":5,"event":"unblocked","from":2,"to":1}]"#,
             )

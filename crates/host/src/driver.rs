@@ -16,7 +16,7 @@
 use std::fmt;
 
 use airport::{Command, Output};
-use det::{ClientId, Ms, NodeId};
+use det::{ClientId, Ms, NodeId, seq::Seq};
 use node::{
     AirportMessage, ClientConfig, ClientEffect, ClientInput, Effect, GroupClient, Input, Node,
     message::Message,
@@ -196,22 +196,34 @@ impl Node for Driver {
     fn into_durable(self) {}
 }
 
-/// What the trace shows of a driver: how far through its scenario it is.
+/// What the trace shows of a driver: how far through its scenario it is,
+/// the request it is waiting on, and which replica it believes is leader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct DriverView {
     /// Commands answered.
     pub answered: usize,
     /// Commands in the scenario.
     pub commands: usize,
+    /// The sequence number of the request sent and not yet answered, if
+    /// any.
+    pub outstanding: Option<Seq>,
+    /// The replica its group client believes is leader, where its next
+    /// request goes.
+    pub leader: NodeId,
 }
 
 impl fmt::Display for DriverView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "answered {} of {} commands",
+            "answered {} of {} commands, ",
             self.answered, self.commands
-        )
+        )?;
+        match self.outstanding {
+            Some(seq) => write!(f, "waiting on {seq:?}, ")?,
+            None => f.write_str("waiting on nothing, ")?,
+        }
+        write!(f, "believes {} leads", self.leader)
     }
 }
 
@@ -222,6 +234,8 @@ impl Observe for Driver {
         DriverView {
             answered: self.answered,
             commands: self.commands,
+            outstanding: self.client.outstanding(),
+            leader: self.client.leader(),
         }
     }
 
@@ -236,7 +250,6 @@ impl Observe for Driver {
 
 #[cfg(test)]
 mod tests {
-    use det::seq::Seq;
     use node::message::{ClientReply, Request};
 
     use super::*;
@@ -290,8 +303,14 @@ mod tests {
             d.view(),
             DriverView {
                 answered: 0,
-                commands: 2
+                commands: 2,
+                outstanding: Some(Seq::default().next()),
+                leader: NodeId(1),
             }
+        );
+        assert_eq!(
+            d.view().to_string(),
+            "answered 0 of 2 commands, waiting on Seq(1), believes 1 leads"
         );
         assert!(d.is_client());
     }
@@ -306,7 +325,10 @@ mod tests {
         assert_eq!(d.step(Ms(19), done(1, 2)), []);
         assert!(d.is_finished());
         assert_eq!(d.next_wake(), None);
-        assert_eq!(d.view().to_string(), "answered 2 of 2 commands");
+        assert_eq!(
+            d.view().to_string(),
+            "answered 2 of 2 commands, waiting on nothing, believes 1 leads"
+        );
     }
 
     #[test]

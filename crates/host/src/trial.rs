@@ -8,15 +8,26 @@
 //! The command line sweeps trials seed after seed and replays the one that
 //! failed, and the browser shows the trace of one; both go through here, as
 //! do the host's own fault tests, so they all play exactly the same runs.
+//!
+//! A trial played with its trace on is a [`Replay`] (spec ticket G1): the
+//! nodes as they started, the trace, and how the run ended, as JSON that the
+//! command line (`replay --json`) and the browser (`runTrial`) both print,
+//! so that the two can be compared entry by entry (ticket F2).
+
+use std::fmt;
 
 use airport::scenario::{self, Scenario};
-use det::Ms;
+use det::{Ms, NodeId};
+use node::Node;
+use serde::{Serialize, Serializer};
 
 use crate::{
     checker::SameAnswer,
     faults::{Level, Schedule},
-    run::{Report, RunConfig, RunNode, build_with_faults},
+    observe::Observe,
+    run::{Report, RunConfig, RunNode, RunView, build_with_faults},
     sim::Sim,
+    trace::Trace,
 };
 
 /// When a trial's fault schedule heals. The run ends
@@ -92,6 +103,169 @@ impl Trial {
         let (mut sim, schedule, answer) = self.build();
         sim.finish(&schedule, &answer)
     }
+
+    /// Play the trial to its end with the trace on, and keep everything
+    /// needed to watch it again.
+    ///
+    /// # Panics
+    /// As [`Trial::run`] does. A caller that can catch the panic of an
+    /// assertion, and still wants the trace up to it, builds the replay in
+    /// steps instead: [`Trial::build`], [`Replay::watch`], [`Sim::finish`],
+    /// then [`Replay::new`].
+    #[must_use]
+    pub fn replay(&self) -> Replay {
+        let (mut sim, schedule, answer) = self.build();
+        let start = Replay::watch(&mut sim);
+        let report = sim.finish(&schedule, &answer);
+        Replay::new(self, start, &sim, Ok(&report))
+    }
+}
+
+/// A trial played with its trace on: what the web view walks through to
+/// show one run, record by record.
+///
+/// Its JSON is an object with the trial's `seed` (as decimal digits, since a
+/// browser cannot hold every 64-bit number exactly), `level` and
+/// `replicas`; `start`, each node's view before anything happened; `trace`,
+/// every record in order ([`Trace::to_json`]); and `end`, how it ended.
+/// Each node's view at any point is the last `changed` record for it, or
+/// its `start` view if there is none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Replay {
+    /// The seed the run was started from.
+    #[serde(serialize_with = "as_digits")]
+    pub seed: u64,
+    /// How hard the faults were.
+    pub level: Level,
+    /// How many replicas the airport had.
+    pub replicas: u32,
+    /// Every node's view when tracing started, before the run's first
+    /// event, in `NodeId` order: the driver, then the replicas.
+    pub start: Vec<Start>,
+    /// Everything that happened, in order.
+    pub trace: Trace<RunView>,
+    /// How the run ended.
+    pub end: End,
+}
+
+/// One node's view when a [`Replay`] started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Start {
+    /// The node.
+    pub node: NodeId,
+    /// Its view.
+    pub view: RunView,
+}
+
+/// How the run of a [`Replay`] ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum End {
+    /// It played to the end of its schedule and every rule held.
+    Passed {
+        /// The simulated time it ended at.
+        at: Ms,
+        /// How many of the scenario's commands the driver had answered.
+        answered: usize,
+        /// How many commands the scenario has.
+        commands: usize,
+        /// One airport's final fingerprint for the scenario, which every
+        /// replica reached.
+        fingerprint: String,
+    },
+    /// A rule broke: one checked after every event, which stopped the run
+    /// there, or one judged at the end of the run.
+    Failed {
+        /// The simulated time it ended at.
+        at: Ms,
+        /// How many of the scenario's commands the driver had answered.
+        answered: usize,
+        /// How many commands the scenario has.
+        commands: usize,
+        /// The rule that broke first.
+        rule: &'static str,
+        /// What its checker saw.
+        detail: String,
+        /// One airport's final fingerprint for the scenario.
+        fingerprint: String,
+    },
+    /// An assertion in the code stopped the run.
+    Stopped {
+        /// The simulated time it stopped at.
+        at: Ms,
+        /// What the assertion said.
+        message: String,
+    },
+}
+
+impl Replay {
+    /// Turn the trace of `sim`, a run not yet played, on, and return each
+    /// node's view as it is now: the [`Replay::start`] of its replay.
+    pub fn watch(sim: &mut Sim<RunNode>) -> Vec<Start> {
+        sim.set_tracing(true);
+        sim.nodes()
+            .map(|node| Start {
+                node: node.id(),
+                view: node.view(),
+            })
+            .collect()
+    }
+
+    /// The replay of `trial`, whose run `sim` was watched from `start`
+    /// ([`Replay::watch`]) and has ended: with its `report`, or stopped by
+    /// an assertion that said the message in the `Err`.
+    #[must_use]
+    pub fn new(
+        trial: &Trial,
+        start: Vec<Start>,
+        sim: &Sim<RunNode>,
+        ended: Result<&Report, &str>,
+    ) -> Self {
+        let end = match ended {
+            Err(message) => End::Stopped {
+                at: sim.now(),
+                message: message.to_owned(),
+            },
+            Ok(report) => match report.first_failure() {
+                None => End::Passed {
+                    at: report.at,
+                    answered: report.answered,
+                    commands: report.commands,
+                    fingerprint: report.fingerprint.clone(),
+                },
+                Some(failure) => End::Failed {
+                    at: report.at,
+                    answered: report.answered,
+                    commands: report.commands,
+                    rule: failure.rule,
+                    detail: failure.detail.clone(),
+                    fingerprint: report.fingerprint.clone(),
+                },
+            },
+        };
+        Self {
+            seed: trial.seed,
+            level: trial.level,
+            replicas: trial.replicas,
+            start,
+            trace: sim.trace().clone(),
+            end,
+        }
+    }
+
+    /// The replay as one JSON object.
+    ///
+    /// # Panics
+    /// Never: every part of a replay serialises.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("a replay serialises to JSON")
+    }
+}
+
+/// Write a number as a string of its decimal digits.
+fn as_digits<T: fmt::Display, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
 }
 
 #[cfg(test)]
@@ -115,6 +289,108 @@ mod tests {
         assert_eq!(report.seed, 1);
         assert_eq!(report.answered, COMMANDS);
         assert_eq!(trial.run(), report);
+    }
+
+    #[test]
+    fn a_replay_is_the_run_with_its_trace() {
+        let trial = Trial::new(2, Level::Rough);
+        let replay = trial.replay();
+        assert_eq!(trial.replay(), replay);
+        let report = trial.run();
+        assert_eq!(
+            replay.end,
+            End::Passed {
+                at: report.at,
+                answered: COMMANDS,
+                commands: COMMANDS,
+                fingerprint: report.fingerprint.clone(),
+            }
+        );
+        // The trace is the one a run built by hand records.
+        let (mut sim, schedule, answer) = trial.build();
+        sim.set_tracing(true);
+        assert_eq!(sim.finish(&schedule, &answer), report);
+        assert_eq!(sim.trace(), &replay.trace);
+        // The driver, then the replicas, each as it was before anything
+        // happened.
+        let nodes: Vec<u32> = replay.start.iter().map(|start| start.node.0).collect();
+        assert_eq!(nodes, [0, 1, 2, 3]);
+        assert!(matches!(replay.start[0].view, RunView::Driver(_)));
+        assert!(matches!(replay.start[1].view, RunView::Replica(view) if view.term.0 == 0));
+    }
+
+    #[test]
+    fn a_replay_writes_its_seed_as_digits() {
+        let trial = Trial::new(u64::MAX, Level::Calm);
+        let json: serde_json::Value = serde_json::from_str(&trial.replay().to_json()).unwrap();
+        assert_eq!(json["seed"], "18446744073709551615");
+        assert_eq!(json["level"], "calm");
+        assert_eq!(json["replicas"], 3);
+        assert_eq!(json["end"]["outcome"], "passed");
+        assert_eq!(json["start"][0]["view"]["kind"], "driver");
+        assert_eq!(json["start"][1]["view"]["role"], "follower");
+        assert!(json["trace"].as_array().is_some_and(|t| !t.is_empty()));
+    }
+
+    #[test]
+    fn a_replay_says_which_rule_broke_or_what_stopped_it() {
+        let trial = Trial::new(0, Level::Calm);
+        let (mut sim, schedule, answer) = trial.build();
+        let start = Replay::watch(&mut sim);
+        let mut report = sim.finish(&schedule, &answer);
+        let stopped = Replay::new(&trial, start.clone(), &sim, Err("H1: no"));
+        assert_eq!(
+            stopped.end,
+            End::Stopped {
+                at: sim.now(),
+                message: "H1: no".into()
+            }
+        );
+        report.same_answer = Some(crate::checker::Failure {
+            seed: 0,
+            at: report.at,
+            rule: SameAnswer::RULE,
+            detail: "differs".into(),
+        });
+        let failed = Replay::new(&trial, start, &sim, Ok(&report));
+        let json: serde_json::Value = serde_json::from_str(&failed.to_json()).unwrap();
+        assert_eq!(json["end"]["outcome"], "failed");
+        assert_eq!(json["end"]["rule"], SameAnswer::RULE);
+        assert_eq!(json["end"]["detail"], "differs");
+    }
+
+    #[test]
+    fn every_copy_of_a_message_is_closed_once_at_most() {
+        use std::collections::BTreeMap;
+
+        use crate::trace::{DropReason, TraceEvent};
+        // A hostile run, with crashes, blocked links, losses and repeats.
+        let replay = Trial::new(2, Level::Hostile).replay();
+        let mut open: BTreeMap<(NodeId, NodeId, &str), i64> = BTreeMap::new();
+        let mut crashed = 0;
+        for record in replay.trace.records() {
+            let (from, to, message, change) = match &record.event {
+                TraceEvent::Sent { from, to, message }
+                | TraceEvent::Requested { from, to, message }
+                | TraceEvent::Duplicated { from, to, message } => (from, to, message, 1),
+                TraceEvent::Delivered { from, to, message }
+                | TraceEvent::Received { from, to, message } => (from, to, message, -1),
+                TraceEvent::Dropped {
+                    from,
+                    to,
+                    message,
+                    why,
+                } => {
+                    crashed += i32::from(*why == DropReason::Crashed);
+                    (from, to, message, -1)
+                }
+                _ => continue,
+            };
+            let count = open.entry((*from, *to, message.as_str())).or_default();
+            *count += change;
+            assert!(*count >= 0, "closed more than sent: {record}");
+        }
+        assert!(crashed > 0, "no message reached a crashed replica");
     }
 
     #[test]

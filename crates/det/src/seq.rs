@@ -1,8 +1,10 @@
 //! Seq is an ordered, sequence identifier, which only ever increases monotonically.
 
+use serde::Serialize;
+
 /// The sequence identifier for an object. [`Seq`] can be compared to find the order of
-/// construction.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// construction. Serialises as its number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct Seq(u64);
 
 impl Seq {

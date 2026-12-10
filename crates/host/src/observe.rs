@@ -18,6 +18,8 @@ use node::{
 };
 use serde::Serialize;
 
+use crate::trace::Fingerprint;
+
 /// A node the [`Sim`] can describe in its trace.
 ///
 /// Both functions only read (H16): they take shared references, so recording
@@ -64,7 +66,10 @@ pub trait Observe: Node<Message: Clone> {
     }
 }
 
-/// What the trace shows of a replica: its member's role and election term.
+/// What the trace shows of a replica: its member's role, election term,
+/// log and commit position, and how far it has applied the log to its
+/// airport, with the fingerprint that left it with. Everything the web view
+/// draws in a replica's box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ReplicaView {
     /// The part its member plays in `term`.
@@ -72,6 +77,15 @@ pub struct ReplicaView {
     pub role: Role,
     /// Its member's election term.
     pub term: Term,
+    /// The position of the last entry in its member's log; 0 for none.
+    pub last_log: Index,
+    /// The highest position its member knows to be committed; 0 for none.
+    pub commit: Index,
+    /// The last position it has applied to its airport; 0 for none.
+    pub applied: Index,
+    /// Its fingerprint straight after applying `applied`: that of a brand
+    /// new airport if it has applied nothing.
+    pub fingerprint: Fingerprint,
 }
 
 /// How a [`Role`] is written in a JSON trace (`det` has no serde for it).
@@ -93,7 +107,11 @@ impl fmt::Display for ReplicaView {
             Role::Candidate => "candidate",
             Role::Leader => "leader",
         };
-        write!(f, "{role} in term {}", self.term)
+        write!(
+            f,
+            "{role} in term {}, log {}, commit {}, applied {} (fingerprint {})",
+            self.term, self.last_log, self.commit, self.applied, self.fingerprint
+        )
     }
 }
 
@@ -102,9 +120,14 @@ impl Observe for Replica {
 
     fn view(&self) -> ReplicaView {
         let status = self.status();
+        let applied = self.last_applied();
         ReplicaView {
             role: status.role,
             term: status.term,
+            last_log: Index(u64::try_from(self.log().len()).expect("a log length fits in u64")),
+            commit: status.commit,
+            applied: applied.index,
+            fingerprint: Fingerprint(applied.fingerprint),
         }
     }
 
@@ -203,10 +226,21 @@ mod tests {
         assert_eq!(replica.applied(), Index(0));
         assert_eq!(Observe::fingerprint_at(&replica, Index(1)), None);
         assert_eq!(view.role, Role::Follower);
-        assert_eq!(view.to_string(), "follower in term 0");
+        assert_eq!(
+            (view.last_log, view.commit, view.applied),
+            (Index(0), Index(0), Index(0))
+        );
+        assert_eq!(view.fingerprint, Fingerprint(replica.fingerprint()));
+        let fingerprint = view.fingerprint.to_string();
+        assert_eq!(
+            view.to_string(),
+            format!("follower in term 0, log 0, commit 0, applied 0 (fingerprint {fingerprint})")
+        );
         assert_eq!(
             serde_json::to_string(&view).unwrap(),
-            r#"{"role":"follower","term":0}"#
+            format!(
+                r#"{{"role":"follower","term":0,"last_log":0,"commit":0,"applied":0,"fingerprint":"{fingerprint}"}}"#
+            )
         );
     }
 

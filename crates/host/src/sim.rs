@@ -269,13 +269,20 @@ impl<N: Observe> Sim<N> {
                     }
                     return true;
                 }
-                if self.is_tracing() && self.is_running(to) {
+                if self.is_tracing() {
                     let message = N::describe(&message);
-                    let to_client = self.node(to).is_some_and(Observe::is_client);
-                    self.record(if to_client {
-                        TraceEvent::Received { from, to, message }
-                    } else {
-                        TraceEvent::Delivered { from, to, message }
+                    self.record(match self.node(to) {
+                        // Its host drops it (H2).
+                        None => TraceEvent::Dropped {
+                            from,
+                            to,
+                            message,
+                            why: DropReason::Crashed,
+                        },
+                        Some(node) if node.is_client() => {
+                            TraceEvent::Received { from, to, message }
+                        }
+                        Some(_) => TraceEvent::Delivered { from, to, message },
                     });
                 }
                 self.step_host(to, Input::Message { from, message });
@@ -810,7 +817,8 @@ mod tests {
                 "       20 ms  node 2 -> node 1  delivered number 1",
                 "       20 ms  node 1 is now 1",
                 "       20 ms  node 1 -> node 2  sent number 2",
-                // The 2 falls due at 25 ms and is dropped.
+                // The 2 falls due at 25 ms, and 2's host drops it.
+                "       25 ms  node 1 -> node 2  dropped (receiver crashed) number 2",
                 "       30 ms  node 2 restarted, life 1",
             ]
         );

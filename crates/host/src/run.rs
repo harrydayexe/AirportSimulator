@@ -473,11 +473,18 @@ mod tests {
             .nodes()
             .map(|n| serde_json::to_string(&n.view()).unwrap())
             .collect();
-        assert_eq!(views[0], r#"{"kind":"driver","answered":0,"commands":1}"#);
-        assert_eq!(views[1], r#"{"kind":"replica","role":"follower","term":0}"#);
+        assert_eq!(
+            views[0],
+            r#"{"kind":"driver","answered":0,"commands":1,"outstanding":null,"leader":1}"#
+        );
+        assert!(
+            views[1].starts_with(r#"{"kind":"replica","role":"follower","term":0,"last_log":0,"#),
+            "{}",
+            views[1]
+        );
         assert_eq!(
             sim.node(DRIVER).unwrap().view().to_string(),
-            "answered 0 of 1 commands"
+            "answered 0 of 1 commands, waiting on nothing, believes 1 leads"
         );
     }
 

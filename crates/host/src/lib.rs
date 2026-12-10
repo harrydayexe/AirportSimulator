@@ -22,10 +22,11 @@
 //! is one such run of a short scenario, fixed by a seed, a level and a
 //! number of replicas: what the command line sweeps seed after seed.
 //!
-//! The wrappers still run a single airport: they turn a scenario written as
-//! JSON into the outputs of that airport, also as JSON. Both go through the
-//! functions here, so the command line and the browser run exactly the same
-//! code.
+//! The wrappers run a single airport, turning a scenario written as JSON
+//! into the outputs of that airport, also as JSON; and they replay a trial
+//! with its trace on ([`trial::Replay`], [`replay_json`]). Both go through
+//! the functions here, so the command line and the browser run exactly the
+//! same code.
 
 mod hash;
 pub use airport;
@@ -104,6 +105,20 @@ pub fn run_scenario(scenario_json: &str) -> Result<RunResult, String> {
 pub fn run_scenario_json(scenario_json: &str) -> Result<String, String> {
     let result = run_scenario(scenario_json)?;
     serde_json::to_string(&result).map_err(|e| e.to_string())
+}
+
+/// The trial of `seed` at the fault level named `level` (`calm`, `rough` or
+/// `hostile`), with [`trial::Trial::REPLICAS`] replicas, played with its
+/// trace on: its [`trial::Replay`] as JSON.
+///
+/// # Errors
+/// Returns a message if `level` names no level.
+///
+/// # Panics
+/// If an assertion in the code stops the run.
+pub fn replay_json(seed: u64, level: &str) -> Result<String, String> {
+    let level: faults::Level = level.parse()?;
+    Ok(trial::Trial::new(seed, level).replay().to_json())
 }
 
 #[cfg(test)]
@@ -230,6 +245,17 @@ mod tests {
             assert!(message.starts_with("invalid airport: "), "{message}");
             assert!(message.contains(&error.to_string()), "{message}");
         }
+    }
+
+    #[test]
+    fn a_replay_names_its_level() {
+        let json = replay_json(5, "calm").unwrap();
+        let trial = trial::Trial::new(5, faults::Level::Calm);
+        assert_eq!(json, trial.replay().to_json());
+        assert_eq!(
+            replay_json(5, "stormy").unwrap_err(),
+            "stormy is not a level: calm, rough or hostile"
+        );
     }
 
     #[test]
