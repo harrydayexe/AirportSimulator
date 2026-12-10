@@ -40,11 +40,15 @@ pub fn run_scenario(scenario_json: &str) -> Result<String, JsError> {
 /// its replay as JSON: each node's view at the start, the whole trace, and
 /// how the run ended. See `host::replay_json`. The same seed, level and
 /// switches give the same JSON as `airport-sim replay --seed S --level L
-/// --json` (with `--mistake N` for each switch).
+/// --json` (with `--mistake N` for each switch), unless an assertion stops
+/// the run: natively that is a `stopped` ending, here it throws a
+/// `RuntimeError`.
 ///
 /// # Errors
 /// Throws if `level` names no level, or `mistakes` a switch this build does
-/// not have: a normal build has none (see [`mistakes`]).
+/// not have: a normal build has none (see [`mistakes`]). Throws a
+/// `RuntimeError` if an assertion stops the run: a panic in WebAssembly
+/// traps, and cannot be caught to report a `stopped` ending.
 #[wasm_bindgen(js_name = runTrial)]
 pub fn run_trial(seed: u64, level: &str, mistakes: Option<Vec<u32>>) -> Result<String, JsError> {
     host::replay_json(seed, level, &mistakes.unwrap_or_default())
