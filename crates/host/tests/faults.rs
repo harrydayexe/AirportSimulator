@@ -35,9 +35,8 @@ fn seeds(default: std::ops::Range<u64>) -> std::ops::Range<u64> {
 /// its schedule. Fails, naming the seed, if any rule breaks.
 fn passes(seed: u64, level: Level, replicas: u32) -> Sim<RunNode> {
     let (mut sim, schedule, answer) = Trial {
-        seed,
-        level,
         replicas,
+        ..Trial::new(seed, level)
     }
     .build();
     let report = sim.finish(&schedule, &answer);

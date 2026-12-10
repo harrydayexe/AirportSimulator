@@ -4,8 +4,10 @@
 //! tests switch them on one at a time and run seeds until a checker catches
 //! the run going wrong: the only way to know that seeds passing means
 //! something. This module, and every line that reads it, exists only with
-//! the `mistakes` feature, which only the host's tests turn on, so a normal
-//! build of the member has no switches at all.
+//! the `mistakes` feature, which the host's tests turn on, and a build made
+//! on purpose to show a mistake (the `mistakes` feature of the host, the
+//! command line and the browser's wasm), so a normal build of the member
+//! has no switches at all.
 //!
 //! A switch is on for the thread that turned it on, until the guard [`make`]
 //! returned is dropped. A run is stepped on one thread, so every member of
@@ -80,23 +82,25 @@ pub fn made(mistake: Mistake) -> bool {
     MADE.with(|made| made.get() & mistake.bit() != 0)
 }
 
-/// Switch `mistakes` on for this thread, until the guard returned is
-/// dropped.
+/// Switch `mistakes` on for this thread, and every other off, until the
+/// guard returned is dropped. Exactly these, whatever was on before: a run
+/// that an assertion stopped without dropping its guard (in the browser,
+/// where a panic cannot be caught) leaves nothing on for the next run.
 #[must_use = "the mistakes are switched off again when the guard is dropped"]
 pub fn make(mistakes: &[Mistake]) -> Making {
     let previous = MADE.with(|made| {
         let previous = made.get();
-        made.set(mistakes.iter().fold(previous, |bits, m| bits | m.bit()));
+        made.set(mistakes.iter().fold(0, |bits, m| bits | m.bit()));
         previous
     });
     Making { previous }
 }
 
-/// Keeps mistakes switched on; dropping it switches off those it switched
-/// on.
+/// Keeps mistakes switched on; dropping it switches back on those that
+/// were on before, and only those.
 #[derive(Debug)]
 pub struct Making {
-    /// The mistakes switched on before.
+    /// The mistakes that were on before.
     previous: u16,
 }
 
@@ -121,5 +125,25 @@ mod tests {
         }
         assert!(!made(Mistake::CountRepeatedVote));
         assert!(!made(Mistake::ForgetVoteOnRestart));
+    }
+
+    #[test]
+    fn a_guard_switches_on_exactly_its_own_mistakes() {
+        let outer = make(&[Mistake::CountRepeatedVote]);
+        {
+            let _inner = make(&[Mistake::ForgetTermOnRestart]);
+            assert!(made(Mistake::ForgetTermOnRestart));
+            assert!(!made(Mistake::CountRepeatedVote));
+        }
+        assert!(made(Mistake::CountRepeatedVote));
+        assert!(!made(Mistake::ForgetTermOnRestart));
+        // A guard never dropped (a run stopped where a panic cannot be
+        // caught) does not leak into the next guard's run.
+        std::mem::forget(make(&[Mistake::ForgetVoteOnRestart]));
+        {
+            let _next = make(&[]);
+            assert!(!made(Mistake::ForgetVoteOnRestart));
+        }
+        drop(outer);
     }
 }

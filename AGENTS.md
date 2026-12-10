@@ -58,6 +58,12 @@ output, so anything added to `Airport` must derive `Hash` to stay in the fingerp
 overflow checks on. Whole-state scans (`Airport::check_invariants`, `Member::check_invariants`)
 run after every `apply`/`step` in debug builds and tests, or in release with the `paranoid` feature.
 
+The deliberate mistakes of spec ticket E4 (`raft::mistakes`, `node::mistakes`, numbered as
+switches in `host::mistakes`) exist only with the `mistakes` feature: the host's tests, and
+builds made on purpose to show one (`just seeds-mistake N`, `just dev-mistakes`). A normal
+build, native or wasm, must never turn it on; `just check-no-mistakes` and `web/src/sim.test.ts`
+check that.
+
 ## Determinism rules
 
 Simulation code must be deterministic. `clippy.toml` and `[workspace.lints]` in `Cargo.toml`
@@ -75,15 +81,19 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just setup` | Install the wasm target, the pinned `wasm-bindgen` CLI and web deps |
 | `just build` | Build the Rust workspace, the wasm bundle and the web app |
 | `just test` | All tests (`just test-rust`, `just test-web`) |
-| `just check` | `rustfmt --check`, clippy (native + wasm32), TypeScript typecheck, `check-ban`, `check-layers` |
+| `just check` | `rustfmt --check`, clippy (native + wasm32), TypeScript typecheck, `check-ban`, `check-layers`, `check-no-mistakes` |
 | `just check-ban` | Clippy on `tests/ban-canary/`, which must report every banned item |
 | `just check-layers` | Fails if `det`, `airport`, `raft` or `node` depends on `host` |
+| `just check-no-mistakes` | Fails if a normal build of the CLI or the wasm turns on E4's `mistakes` feature |
 | `just ci` | Everything CI runs: `check`, `test`, `web-build`, `seeds` |
 | `just dev` | Rebuild wasm, then serve the web app at http://localhost:3000 |
 | `just wasm` | Rebuild only the wasm bindings (rerun after Rust changes) |
+| `just dev-mistakes` | Like `just dev`, with E4's switches compiled in and offered on the replica view (never for a release) |
+| `just wasm-mistakes` | Rebuild only the wasm bindings, with E4's switches; `just wasm` puts the normal ones back |
 | `just run ARGS` | Run the CLI, e.g. `just run demo --seed 7` (`just run` alone prints usage) |
 | `just seeds` | Play 300 seeds under faults at each level in a release build (`just seeds 1000 hostile` for others); stops at the first failure and prints the command that replays it |
 | `just seeds-overnight` | Play hostile seeds until one fails or you press Ctrl-C |
+| `just seeds-mistake N` | Play seeds with E4's switch N on (`just seeds-mistake 3 rough 1000` for others); prints the failing seed, how to replay it, and what to type into `just dev-mistakes` |
 | `just fmt` / `just clean` | Format Rust / remove build outputs |
 
 Run `just --list` for everything, grouped by setup, build, run, test and check.

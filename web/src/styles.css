@@ -113,6 +113,18 @@ button {
 .controls input {
   width: 9.5em;
 }
+.controls select {
+  max-width: 34em;
+}
+.mistakes-note {
+  margin: 12px 0 0;
+  max-width: 72ch;
+  padding: 8px 12px;
+  border: 1px solid var(--grid);
+  border-left: 4px solid var(--status-critical);
+  border-radius: 8px;
+  background: var(--surface-1);
+}
 button {
   padding: 6px 18px;
   font-weight: 600;

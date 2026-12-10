@@ -36,6 +36,8 @@ jobs:
           tool: just
       # The ban list still catches one of each banned item.
       - run: just check-ban
+      # A normal build has none of E4's deliberate mistakes in it.
+      - run: just check-no-mistakes
 
   seeds:
     name: Seeds (a few hundred at each fault level, and E4)
@@ -74,6 +76,8 @@ jobs:
         working-directory: web
       - run: just wasm
       - run: cargo clippy -p airport-sim-wasm --target wasm32-unknown-unknown -- -D warnings
+      # The build that shows E4's mistakes in the browser (`just dev-mistakes`).
+      - run: cargo clippy -p airport-sim-wasm --target wasm32-unknown-unknown --features mistakes -- -D warnings
       - run: bun run typecheck
         working-directory: web
       - run: bun test

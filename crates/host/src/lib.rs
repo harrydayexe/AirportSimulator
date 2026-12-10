@@ -26,7 +26,8 @@
 //! into the outputs of that airport, also as JSON; and they replay a trial
 //! with its trace on ([`trial::Replay`], [`replay_json`]). Both go through
 //! the functions here, so the command line and the browser run exactly the
-//! same code.
+//! same code. Built with the `mistakes` feature, both can also play a trial
+//! broken on purpose by a switch of spec ticket E4 ([`mistakes`]).
 
 mod hash;
 pub use airport;
@@ -38,6 +39,7 @@ pub mod driver;
 pub mod event;
 pub mod faults;
 pub mod host;
+pub mod mistakes;
 pub mod network;
 pub mod observe;
 pub mod queue;
@@ -108,17 +110,23 @@ pub fn run_scenario_json(scenario_json: &str) -> Result<String, String> {
 }
 
 /// The trial of `seed` at the fault level named `level` (`calm`, `rough` or
-/// `hostile`), with [`trial::Trial::REPLICAS`] replicas, played with its
-/// trace on: its [`trial::Replay`] as JSON.
+/// `hostile`), with [`trial::Trial::REPLICAS`] replicas and the switches of
+/// spec ticket E4 numbered in `mistakes` on, played with its trace on: its
+/// [`trial::Replay`] as JSON. `mistakes` is empty but for a build made to
+/// show a mistake ([`mistakes`]).
 ///
 /// # Errors
-/// Returns a message if `level` names no level.
+/// Returns a message if `level` names no level, or `mistakes` a switch this
+/// build does not have (in a normal build, any at all).
 ///
 /// # Panics
 /// If an assertion in the code stops the run.
-pub fn replay_json(seed: u64, level: &str) -> Result<String, String> {
-    let level: faults::Level = level.parse()?;
-    Ok(trial::Trial::new(seed, level).replay().to_json())
+pub fn replay_json(seed: u64, level: &str, mistakes: &[u32]) -> Result<String, String> {
+    let trial = trial::Trial {
+        mistakes: mistakes::Switches::of(mistakes)?,
+        ..trial::Trial::new(seed, level.parse()?)
+    };
+    Ok(trial.replay().to_json())
 }
 
 #[cfg(test)]
@@ -249,13 +257,37 @@ mod tests {
 
     #[test]
     fn a_replay_names_its_level() {
-        let json = replay_json(5, "calm").unwrap();
+        let json = replay_json(5, "calm", &[]).unwrap();
         let trial = trial::Trial::new(5, faults::Level::Calm);
         assert_eq!(json, trial.replay().to_json());
         assert_eq!(
-            replay_json(5, "stormy").unwrap_err(),
+            replay_json(5, "stormy", &[]).unwrap_err(),
             "stormy is not a level: calm, rough or hostile"
         );
+    }
+
+    #[test]
+    fn a_replay_plays_with_the_switches_asked_for() {
+        // Switch 1 of spec ticket E4, caught at once at the hostile level.
+        let json = replay_json(0, "hostile", &[1]).unwrap();
+        let trial = trial::Trial {
+            mistakes: mistakes::Switches::of(&[1]).unwrap(),
+            ..trial::Trial::new(0, faults::Level::Hostile)
+        };
+        assert_eq!(json, trial.replay().to_json());
+        let replay: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(replay["mistakes"], serde_json::json!([1]));
+        assert_eq!(replay["end"]["outcome"], "failed");
+        assert_eq!(
+            replay_json(0, "hostile", &[11]).unwrap_err(),
+            "there is no switch 11: the switches are 1 to 10"
+        );
+        // With no switch, the same seed passes, and its JSON says nothing
+        // of switches.
+        let plain: serde_json::Value =
+            serde_json::from_str(&replay_json(0, "hostile", &[]).unwrap()).unwrap();
+        assert_eq!(plain["end"]["outcome"], "passed");
+        assert!(plain.get("mistakes").is_none());
     }
 
     #[test]

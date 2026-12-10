@@ -17,9 +17,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 # The deliberate mistakes of spec ticket E4, for tests/mistakes.rs to catch.
-# Only tests turn them on; a normal build of any crate has none.
-raft = { workspace = true, features = ["mistakes"] }
-node = { workspace = true, features = ["mistakes"] }
+host = { path = ".", features = ["mistakes"] }
 
 [lints]
 workspace = true
@@ -27,3 +25,8 @@ workspace = true
 [features]
 # Turn on the whole-state invariant scans of `airport` and `raft` in release.
 paranoid = ["airport/paranoid", "raft/paranoid"]
+# The deliberate mistakes of spec ticket E4, as switches by number
+# (`host::mistakes`). Only tests, and builds made on purpose to show a
+# mistake (the `mistakes` feature of `cli` and `wasm`), turn it on: never
+# part of a normal build.
+mistakes = ["raft/mistakes", "node/mistakes"]
