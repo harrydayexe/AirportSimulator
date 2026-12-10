@@ -41,6 +41,27 @@ pub enum TraceEvent<V> {
         /// What the message was, in one line.
         message: String,
     },
+    /// A client (the scenario driver) sent a request to a replica, and the
+    /// `Sim` put it on the network. Recorded in place of `Sent` for every
+    /// message a client sends.
+    Requested {
+        /// The client.
+        from: NodeId,
+        /// The replica it was sent to.
+        to: NodeId,
+        /// What the request was, in one line.
+        message: String,
+    },
+    /// The `Sim` handed a client a replica's reply. Recorded in place of
+    /// `Delivered` for every message handed to a client.
+    Received {
+        /// The replica that replied.
+        from: NodeId,
+        /// The client.
+        to: NodeId,
+        /// What the reply was, in one line.
+        message: String,
+    },
     /// The `Sim` woke a node at a time it had asked for. The node may find it
     /// has nothing to do, if it has since asked for another time.
     Woken {
@@ -75,6 +96,12 @@ impl<V: fmt::Display> fmt::Display for TraceEvent<V> {
             }
             TraceEvent::Delivered { from, to, message } => {
                 write!(f, "node {from} -> node {to}  delivered {message}")
+            }
+            TraceEvent::Requested { from, to, message } => {
+                write!(f, "node {from} -> node {to}  requested {message}")
+            }
+            TraceEvent::Received { from, to, message } => {
+                write!(f, "node {from} -> node {to}  received {message}")
             }
             TraceEvent::Woken { node } => write!(f, "node {node} woken"),
             TraceEvent::Applied {
@@ -221,6 +248,22 @@ mod tests {
         );
         trace.push(
             Ms(5),
+            TraceEvent::Requested {
+                from: NodeId(0),
+                to: NodeId(1),
+                message: "please".into(),
+            },
+        );
+        trace.push(
+            Ms(5),
+            TraceEvent::Received {
+                from: NodeId(2),
+                to: NodeId(0),
+                message: "done".into(),
+            },
+        );
+        trace.push(
+            Ms(5),
             TraceEvent::Applied {
                 node: NodeId(2),
                 index: Index(1),
@@ -241,6 +284,8 @@ mod tests {
                 "        0 ms  node 1 -> node 2  sent hello",
                 "        5 ms  node 1 -> node 2  delivered hello",
                 "        5 ms  node 2 is now 7",
+                "        5 ms  node 0 -> node 1  requested please",
+                "        5 ms  node 2 -> node 0  received done",
                 "        5 ms  node 2 applied entry 1, fingerprint 00000000000000ab",
             ]
         );
@@ -255,6 +300,8 @@ mod tests {
                 r#"{"at":0,"event":"sent","from":1,"to":2,"message":"hello"},"#,
                 r#"{"at":5,"event":"delivered","from":1,"to":2,"message":"hello"},"#,
                 r#"{"at":5,"event":"changed","node":2,"view":7},"#,
+                r#"{"at":5,"event":"requested","from":0,"to":1,"message":"please"},"#,
+                r#"{"at":5,"event":"received","from":2,"to":0,"message":"done"},"#,
                 r#"{"at":5,"event":"applied","node":2,"index":1,"fingerprint":"00000000000000ab"}]"#,
             )
         );

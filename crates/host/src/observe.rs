@@ -11,10 +11,9 @@
 
 use std::fmt;
 
-use airport::{Command, Output};
 use det::{Index, Role, Term};
 use node::{
-    Node, Replica,
+    AirportMessage, Node, Replica,
     message::{ClientReply, Message, Request},
 };
 use serde::Serialize;
@@ -51,6 +50,14 @@ pub trait Observe: Node {
     fn fingerprint_at(&self, index: Index) -> Option<u64> {
         let _ = index;
         None
+    }
+
+    /// Whether the node is a client of the system, such as the scenario
+    /// driver, rather than part of it. The trace records the messages a
+    /// client sends as requests and those it is handed as replies received.
+    #[must_use]
+    fn is_client(&self) -> bool {
+        false
     }
 }
 
@@ -106,59 +113,66 @@ impl Observe for Replica {
         Replica::fingerprint_at(self, index)
     }
 
-    fn describe(message: &Message<Command, Output>) -> String {
-        use det::objects::MessageCommand as Raft;
-        match message {
-            Message::Raft(raft) => {
-                let term = raft.term;
-                match &raft.command {
-                    Raft::RequestVote {
-                        last_log_index,
-                        last_log_term,
-                        ..
-                    } => format!(
-                        "RequestVote term {term}, last entry {last_log_index} (term {last_log_term})"
-                    ),
-                    Raft::VoteReply { granted, .. } => {
-                        let answer = if *granted { "granted" } else { "refused" };
-                        format!("VoteReply term {term}, {answer}")
-                    }
-                    Raft::AppendEntries {
-                        prev_index,
-                        prev_term,
-                        entries,
-                        leader_commit,
-                    } => format!(
-                        "AppendEntries term {term}, {} entries after {prev_index} (term {prev_term}), commit {leader_commit}",
-                        entries.len()
-                    ),
-                    Raft::AppendReply {
-                        success,
-                        last_match_index,
-                        ..
-                    } => {
-                        if *success {
-                            format!("AppendReply term {term}, matches up to {last_match_index}")
-                        } else {
-                            format!("AppendReply term {term}, refused")
-                        }
+    fn describe(message: &AirportMessage) -> String {
+        describe(message)
+    }
+}
+
+/// One line saying what a message between an airport's replicas and their
+/// clients is, for the trace. Shared by every node that sends them.
+#[must_use]
+pub fn describe(message: &AirportMessage) -> String {
+    use det::objects::MessageCommand as Raft;
+    match message {
+        Message::Raft(raft) => {
+            let term = raft.term;
+            match &raft.command {
+                Raft::RequestVote {
+                    last_log_index,
+                    last_log_term,
+                    ..
+                } => format!(
+                    "RequestVote term {term}, last entry {last_log_index} (term {last_log_term})"
+                ),
+                Raft::VoteReply { granted, .. } => {
+                    let answer = if *granted { "granted" } else { "refused" };
+                    format!("VoteReply term {term}, {answer}")
+                }
+                Raft::AppendEntries {
+                    prev_index,
+                    prev_term,
+                    entries,
+                    leader_commit,
+                } => format!(
+                    "AppendEntries term {term}, {} entries after {prev_index} (term {prev_term}), commit {leader_commit}",
+                    entries.len()
+                ),
+                Raft::AppendReply {
+                    success,
+                    last_match_index,
+                    ..
+                } => {
+                    if *success {
+                        format!("AppendReply term {term}, matches up to {last_match_index}")
+                    } else {
+                        format!("AppendReply term {term}, refused")
                     }
                 }
             }
-            Message::Request(Request {
-                client,
-                seq,
-                command,
-            }) => format!("Request from client {client}, {seq:?}: {command:?}"),
-            Message::Reply(ClientReply::Done { seq, outputs }) => {
-                format!("Reply done, {seq:?}, {} outputs", outputs.len())
-            }
-            Message::Reply(ClientReply::NotLeader { hint: Some(hint) }) => {
-                format!("Reply not leader, try {hint}")
-            }
-            Message::Reply(ClientReply::NotLeader { hint: None }) => {
-                "Reply not leader, no hint".to_owned()
-            }
+        }
+        Message::Request(Request {
+            client,
+            seq,
+            command,
+        }) => format!("Request from client {client}, {seq:?}: {command:?}"),
+        Message::Reply(ClientReply::Done { seq, outputs }) => {
+            format!("Reply done, {seq:?}, {} outputs", outputs.len())
+        }
+        Message::Reply(ClientReply::NotLeader { hint: Some(hint) }) => {
+            format!("Reply not leader, try {hint}")
+        }
+        Message::Reply(ClientReply::NotLeader { hint: None }) => {
+            "Reply not leader, no hint".to_owned()
         }
     }
 }
