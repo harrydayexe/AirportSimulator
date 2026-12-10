@@ -94,6 +94,7 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | O7 | `Effect::Send` (checked where effects are built) | POST | `to != self.id`, `to` is a peer, and `message.term == self.term` at the moment of sending. |
 | O8 | `Effect::NotLeader` | POST | `hint != Some(self.id)`, and it is only emitted in answer to `Propose`. |
 | O9 | `Effect::Committed` | POST | Within one `step`, indices are consecutive and start at the old commit position plus one. |
+| O10 | `RequestVote` (checked on receipt) | PRE | `last_log_index == 0` exactly when `last_log_term == 0`, and `last_log_term < message.term`: a candidate raised its term before asking, and no entry in its log is from a term later than the one it left. |
 
 ## 5. `raft` crate: `Member`
 
