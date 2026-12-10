@@ -41,16 +41,18 @@ These are not faults in Phase 1. They are the places where the existing code mee
 4. **The existing scenario format is a gift.** `Scenario.commands` is a flat, ordered list that already includes every `AdvanceTime`. It can be used unchanged as the script a client sends to the replicas, and `scenario::run` gives the exact outputs and final fingerprint a correct replicated run must also produce. Ticket E2 builds on this.
 5. **`run_scenario` runs one airport with no replicas.** Keep it exactly as it is: it is the reference answer that a replicated run must reproduce.
 
-### Where the code stands (at commit `c7c1516`)
+### Where the code stands
 
 | Ticket | State |
 |---|---|
-| A1, A2 | Done. `det` holds `Rng`, the fingerprint and the identifier types (plus `Ms`). It also holds the values a Raft member exchanges with its replica (`Durable`, `Input`, `Effect`, `Message`). |
-| A3 | Done. `node` holds `Node`, `Input`, `Effect`, `Message`, `Request` and `ClientReply`, a toy node implements the trait in a test, and `just check-layers` fails if `det`, `airport`, `raft` or `node` depends on `host`. |
-| B1 | Done but for one thing: `Status` is a placeholder with one variant, and should report the role and the term. |
-| B2 | Started. The term rule, vote granting and vote counting are written. `start_election`, `become_leader`, `send_refusal` and `send_append_to_all` are unimplemented. `RequestVote` does not yet carry the candidate's last log position and term, and a grant does not compare logs. |
-| C1, C2 | Done: `Clock`, `EventQueue`, `Seeds`, and a `SimHost<N>` per node plugged into one `Sim<N>` on the perfect network, tested with two toy nodes. |
-| Everything else | Not started. |
+| A1 to A3 | Done. `det` holds `Rng`, the fingerprint, the identifier types and the values a Raft member exchanges with its replica; `node` holds `Node`, `Input`, `Effect` and the messages; `just check-layers` keeps `det`, `airport`, `raft` and `node` free of `host`. |
+| B1 to B6 | Done. `raft::Member` elects, copies, repairs and commits its log, adds a `Noop` on taking office, and is rebuilt from `Durable` after a crash. `Status` reports role, term and commit position. |
+| C1 to C6 | Done. `Sim` and a `SimHost` per node, crashes and restarts from durable state, an unreliable network with one-way blocked links, a seeded fault schedule at three levels ending in a heal, and a readable trace (text and JSON). |
+| D1 to D4 | Done. `node::Replica` joins a member to an `Airport` and filters duplicates; `node::GroupClient` numbers, routes and resends; the driver in `host` plays a scenario through it. |
+| E1 to E4 | Done. Checkers CH1 to CH12 run after every event or at the end of a run; every E4 switch is caught (`crates/host/tests/mistakes.rs`). The switches exist only with the `mistakes` feature, which no normal build turns on (`just check-no-mistakes`). |
+| F1 to F3 | Done. `airport-sim seeds` and `replay`, `just seeds` and `just seeds-overnight`; the web tests compare traces natively twice and as WebAssembly; CI sweeps 300 seeds per level and runs the E4 hunts. |
+| G1, G2 | Done. `runTrial` in the `wasm` crate, and the replica view page. `just dev-mistakes` serves a build with the E4 switches so a failing seed can be typed in and watched. |
+| H | Not started (optional). |
 
 ## 3. Phase 2 on one page
 
