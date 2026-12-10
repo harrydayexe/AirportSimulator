@@ -251,8 +251,13 @@ fn requests_are_answered_and_applied_everywhere(seed: u64, size: u32) {
         }
         assert_eq!(replica.airport(), &expected, "seed {seed}, {id}");
         assert_eq!(
-            replica.last_applied().fingerprint,
+            replica.airport().fingerprint(),
             expected.fingerprint(),
+            "seed {seed}, {id}"
+        );
+        assert_eq!(
+            replica.last_applied().fingerprint,
+            replica.fingerprint(),
             "seed {seed}, {id}"
         );
     }

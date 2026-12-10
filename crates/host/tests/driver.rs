@@ -14,7 +14,7 @@ use host::{
 const LIMIT: Ms = Ms(10_000_000);
 
 /// Plays `scenario` from `seed` to the end and checks the driver's outputs
-/// and every replica's fingerprint against `scenario::run`. Returns the run.
+/// and every replica's airport against `scenario::run`. Returns the run.
 fn plays_like_one_airport(seed: u64, scenario: &Scenario, config: RunConfig) -> Sim<RunNode> {
     let mut sim = build(seed, scenario, config).unwrap();
     assert_eq!(sim.play(LIMIT), Ok(true), "seed {seed}: unfinished");
@@ -29,15 +29,17 @@ fn plays_like_one_airport(seed: u64, scenario: &Scenario, config: RunConfig) -> 
         driver.outputs() == alone.outputs.as_slice(),
         "seed {seed}: the driver's outputs differ from one airport's"
     );
+    let first = sim.replicas().next().unwrap().last_applied();
     for replica in sim.replicas() {
-        let applied = replica.last_applied();
         assert_eq!(
-            format!("{:016x}", applied.fingerprint),
+            format!("{:016x}", replica.airport().fingerprint()),
             alone.end.fingerprint,
             "seed {seed}, replica {}",
             replica.id()
         );
         assert_eq!(replica.airport().snapshot(), alone.end, "seed {seed}");
+        // The same entries applied, so the same table of clients too.
+        assert_eq!(replica.last_applied(), first, "seed {seed}");
     }
     sim
 }
