@@ -1,18 +1,11 @@
 import { StrictMode, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { type DemoOptions, type DemoRun, loadSim, runDemo } from "./sim";
+import { type DemoOptions, type DemoRun, loadSim, parseSeed, runDemo } from "./sim";
+import { ReplayPage } from "./ReplayView";
 import { TimelineView } from "./RunwayView";
 import { buildTimeline, clock } from "./timeline";
 
 const DEFAULTS: DemoOptions = { seed: 1n, hours: 6, arrivalsPerHour: 40, departuresPerHour: 40 };
-const MAX_SEED = 2n ** 64n - 1n;
-
-/** The seed typed in, or `undefined` if it is not a whole number from 0 to 2^64 - 1. */
-function parseSeed(text: string): bigint | undefined {
-  if (!/^\d{1,20}$/.test(text)) return undefined;
-  const seed = BigInt(text);
-  return seed <= MAX_SEED ? seed : undefined;
-}
 
 type NumberField = Exclude<keyof DemoOptions, "seed">;
 const FIELDS: { key: NumberField; label: string; min: number; max: number }[] = [
@@ -21,8 +14,8 @@ const FIELDS: { key: NumberField; label: string; min: number; max: number }[] = 
   { key: "departuresPerHour", label: "Departures an hour", min: 0, max: 120 },
 ];
 
-function App() {
-  const [ready, setReady] = useState(false);
+/** The runway timeline: one airport, no replicas. */
+function RunwayPage({ ready }: { ready: boolean }) {
   const [error, setError] = useState<string | undefined>();
   const [form, setForm] = useState(DEFAULTS);
   const [seedText, setSeedText] = useState(String(DEFAULTS.seed));
@@ -39,27 +32,19 @@ function App() {
   };
 
   useEffect(() => {
-    loadSim()
-      .then(() => {
-        setReady(true);
-        start(DEFAULTS);
-      })
-      .catch((e: unknown) => setError(`Failed to load simulator: ${String(e)}`));
-  }, []);
+    if (ready) start(DEFAULTS);
+  }, [ready]);
 
   const timeline = useMemo(() => run && buildTimeline(run.airport, run.result), [run]);
   const stats = run?.result.end.stats;
   const mean = (total: number, count: number) => (count ? `${Math.round(total / count / 1000)} s` : "n/a");
 
   return (
-    <main>
-      <header>
-        <h1>Airport Simulator</h1>
-        <p>
-          One airport, simulated in Rust inside this page. Seeded traffic meets a maintenance closure, a gale that
-          leaves only the short crossing runway, and a mayday. The same seed always gives the same run.
-        </p>
-      </header>
+    <>
+      <p className="lede">
+        One airport, simulated in Rust inside this page. Seeded traffic meets a maintenance closure, a gale that leaves
+        only the short crossing runway, and a mayday. The same seed always gives the same run.
+      </p>
 
       <form
         className="controls"
@@ -172,6 +157,55 @@ function App() {
           </details>
         </>
       )}
+    </>
+  );
+}
+
+const PAGES = [
+  { hash: "#runways", label: "Runway timeline" },
+  { hash: "#replicas", label: "Replica view" },
+] as const;
+type Page = (typeof PAGES)[number]["hash"];
+
+/** The page named by the address's `#`, the runway timeline unless it names another. */
+function pageOf(hash: string): Page {
+  return PAGES.find((p) => p.hash === hash)?.hash ?? "#runways";
+}
+
+function App() {
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const [page, setPage] = useState<Page>(() => pageOf(window.location.hash));
+
+  useEffect(() => {
+    loadSim()
+      .then(() => setReady(true))
+      .catch((e: unknown) => setError(`Failed to load simulator: ${String(e)}`));
+    const onHash = () => setPage(pageOf(window.location.hash));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // Both pages stay mounted, so each keeps its run when the other is shown.
+  return (
+    <main>
+      <header>
+        <h1>Airport Simulator</h1>
+        <nav className="tabs" aria-label="Pages">
+          {PAGES.map((p) => (
+            <a key={p.hash} href={p.hash} aria-current={page === p.hash ? "page" : undefined}>
+              {p.label}
+            </a>
+          ))}
+        </nav>
+      </header>
+      {error && <p role="alert">{error}</p>}
+      <div hidden={page !== "#runways"}>
+        <RunwayPage ready={ready} />
+      </div>
+      <div hidden={page !== "#replicas"}>
+        <ReplayPage ready={ready} active={page === "#replicas"} />
+      </div>
     </main>
   );
 }

@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import * as wasmModule from "./wasm/airport_sim_wasm.js";
 import init, { demoScenario, runScenario, runTrial } from "./wasm/airport_sim_wasm.js";
 import type { AirportConfig, Replay, RunResult } from "./sim";
+import { describe as describeRecord, frameAt, prepare } from "./replay";
 import { buildTimeline } from "./timeline";
 
 beforeAll(async () => {
@@ -112,6 +113,34 @@ test("runTrial replays a replicated run with everything the replica view needs",
   expect(ends[1]).toEqual(ends[0]!);
   expect(ends[2]).toEqual(ends[0]!);
 });
+
+// The replica view walks a real replay: it pairs every message with the
+// record that closed it, ends with each replica's last view, and writes each
+// record as the native program's trace does.
+test("the replica view walks a real replay as the native trace tells it", () => {
+  const replay = JSON.parse(runTrial(3n, "hostile")) as Replay;
+  const walk = prepare(replay);
+  const closings = replay.trace.filter((r) => ["delivered", "received", "dropped"].includes(r.event)).length;
+  expect(walk.flights.filter((f) => f.fate !== "open").length).toBe(closings);
+  // Only messages sent near the end can still be in the air when it stops.
+  for (const f of walk.flights.filter((f) => f.fate === "open")) expect(f.sentAt).toBeGreaterThan(walk.endAt - 1000);
+  for (const f of walk.flights) expect(f.endAt).toBeGreaterThanOrEqual(f.sentAt);
+
+  const end = frameAt(walk, replay.trace.length, walk.endAt);
+  expect(end.finished).toBe(true);
+  expect(end.blocked).toEqual([]);
+  expect(end.nodes.some((n) => n.crashed)).toBe(false);
+  for (const n of end.nodes) {
+    const last = replay.trace.findLast((r) => r.event === "changed" && r.node === n.node);
+    expect(last?.event === "changed" && last.view).toEqual(n.view);
+  }
+
+  const lines = native(["replay", "--seed", "3", "--level", "hostile", "--trace"])
+    .split("\n")
+    .map((line) => line.trimStart())
+    .filter((line) => /^\d+ ms {2}/.test(line));
+  expect(lines).toEqual(replay.trace.map((r) => `${r.at} ms  ${describeRecord(r)}`));
+}, 300_000);
 
 test("runTrial reports an unknown level", () => {
   expect(() => runTrial(1n, "stormy")).toThrow("stormy is not a level");
