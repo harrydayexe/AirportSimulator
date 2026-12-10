@@ -150,6 +150,7 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | N36 | `next_wake` | POST | Calling it twice gives the same answer and leaves `rng` untouched (it takes `&self`, so the compiler already guarantees this as long as `rng` is not put behind a `Cell`). |
 | N37 | `into_durable` | POST | Returns exactly `term`, `voted_for`, `log`. Nothing volatile leaks in. |
 | N38 | `AppendEntries`, on acceptance (`accept_entries`) | POST | The entry at `prev_index` still has `prev_term`, and the entry at `prev_index + entries.len()` has the term of the last entry sent. By Raft's log matching property the follower's log now equals the leader's up to that position, which is what the reply reports. Entries already held with the same term are left alone, so a repeated or late message never shortens the log (RF-17, RF-18). |
+| N39 | `AppendReply`, on refusal (`step_back`) | PRE / POST | PRE: `role == Leader`. POST: if `next[from] > matched[from] + 1` before, it is one lower and the `AppendEntries` is sent again from there; otherwise the refusal is stale or repeated (`from` is known to hold the entry before `next[from]`) and nothing changes. Either way `next[from] > matched[from]`, and the leader's own log is untouched (N15). |
 
 ## 6. `host` crate
 

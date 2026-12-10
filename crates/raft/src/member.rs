@@ -269,7 +269,7 @@ impl<C: Clone + Eq> Member<C> {
     /// Takes office for the current term after winning a majority, and tells
     /// every peer at once with a heartbeat. It assumes nothing about what
     /// any peer holds: it offers each one the position after its own last
-    /// entry.
+    /// entry, and steps back from there if refused (B4).
     ///
     /// N29 also asks for a `Noop` entry from the new term (ticket B5), which
     /// does not exist yet, so `next` is checked against the end of the log.
@@ -315,6 +315,9 @@ impl<C: Clone + Eq> Member<C> {
     /// with `prev_term` (position 0 always matches). Entries this log already
     /// holds with the same term are left alone, so a message delivered twice,
     /// or late, behind a longer one, never shortens the log (RF-17, RF-18).
+    /// The first held entry whose term differs from the leader's, and
+    /// everything after it, was never agreed: it is deleted, and the
+    /// leader's entries take its place.
     fn accept_entries(
         &mut self,
         leader: NodeId,
@@ -339,7 +342,12 @@ impl<C: Clone + Eq> Member<C> {
                 // The same position and term: by Raft's log matching
                 // property, the same entry, and the same log before it.
                 Some(held) if held.term == entry.term => {}
-                Some(_) => todo!("B4: replace a conflicting suffix"),
+                Some(_) => {
+                    // TODO(N25) once `commit` exists (B5): assert that
+                    // position `at + 1` is past it.
+                    self.log.truncate(at);
+                    self.log.push(entry);
+                }
                 None => self.log.push(entry),
             }
         }
@@ -382,6 +390,27 @@ impl<C: Clone + Eq> Member<C> {
             "member {}: N27",
             self.id
         );
+    }
+
+    /// The leader's side of a refused `AppendReply`: `from` does not hold
+    /// the entry just before `next[from]`, so step back one position and
+    /// send again from there. A refusal when `next[from]` is already just
+    /// after `matched[from]` is stale (`from` is known to hold that entry)
+    /// and changes nothing (N39).
+    fn step_back(&mut self, from: NodeId) -> Option<Effect<C>> {
+        assert_eq!(self.role, Role::Leader, "member {}: N39", self.id);
+        let (next, matched) = (self.next[&from], self.matched[&from]);
+        if next.0 <= matched.0 + 1 {
+            return None;
+        }
+        self.next.insert(from, Index(next.0 - 1));
+        // N39 POST
+        assert!(
+            self.next[&from] > self.matched[&from],
+            "member {}: N39",
+            self.id
+        );
+        Some(self.send_append(from))
     }
 
     fn handle_message(&mut self, now: Ms, from: NodeId, message: Message<C>) -> Vec<Effect<C>> {
@@ -468,10 +497,13 @@ impl<C: Clone + Eq> Member<C> {
             } => {
                 // Only a leader tracks its followers. By N20 the reply is to
                 // a message this leader sent in this term.
-                if self.role == Role::Leader && success {
-                    self.record_match(from, last_match_index);
+                if self.role == Role::Leader {
+                    if success {
+                        self.record_match(from, last_match_index);
+                    } else {
+                        effects.extend(self.step_back(from));
+                    }
                 }
-                // B3: a refusal changes nothing yet.
             }
         }
 
@@ -1000,6 +1032,43 @@ mod tests {
                 .partition(|(f, t, _)| (*f, *t) == (from, to));
             self.in_flight = kept;
             taken.into_iter().map(|(_, _, m)| m).collect()
+        }
+
+        /// Members with these durable terms and logs, in which member 1 times
+        /// out first and wins the election, with nothing yet delivered
+        /// beyond its first vote request to each member.
+        fn standing(durables: &[(u64, Vec<u64>)]) -> Self {
+            let mut g = Self::with_logs(durables, 1);
+            for id in 2..=u32::try_from(durables.len()).unwrap() {
+                g.hold_off(id, Ms(10_000));
+            }
+            g.time_out(1);
+            g
+        }
+
+        /// Like [`Self::standing`], with everything delivered: member 1 has
+        /// won and repaired every log it can.
+        fn led_by_1(durables: &[(u64, Vec<u64>)]) -> Self {
+            let mut g = Self::standing(durables);
+            g.deliver_all();
+            assert_eq!(g.leaders().first().map(|l| l.0), Some(NodeId(1)));
+            g
+        }
+
+        /// Delivers everything in flight in an order drawn from `rng`, and
+        /// delivers up to `repeats` messages a second time.
+        fn deliver_all_with_repeats(&mut self, rng: &mut Rng, mut repeats: u32) {
+            while !self.in_flight.is_empty() {
+                let len = u64::try_from(self.in_flight.len()).unwrap();
+                let at = usize::try_from(rng.below(len)).unwrap();
+                let (from, to, message) = if repeats > 0 && rng.below(3) == 0 {
+                    repeats -= 1;
+                    self.in_flight[at].clone()
+                } else {
+                    self.in_flight.remove(at).unwrap()
+                };
+                assert!(self.step(to, Input::Message { from, message }).is_empty());
+            }
         }
 
         /// Every member's log, in id order.
@@ -1694,6 +1763,185 @@ mod tests {
         assert_eq!(
             g.take(1, 3),
             [Message::new(Term(3), vote_request(2, 2)), beat]
+        );
+    }
+
+    // B4: repairing a log that has diverged.
+
+    /// Figure 7 of the Raft paper: the leader's log, for term 8.
+    const FIGURE_7_LEADER: [u64; 10] = [1, 1, 1, 4, 4, 5, 5, 6, 6, 6];
+
+    /// Figure 7's followers (a) to (f).
+    fn figure_7_followers() -> [Vec<u64>; 6] {
+        [
+            vec![1, 1, 1, 4, 4, 5, 5, 6, 6],
+            vec![1, 1, 1, 4],
+            vec![1, 1, 1, 4, 4, 5, 5, 6, 6, 6, 6],
+            vec![1, 1, 1, 4, 4, 5, 5, 6, 6, 6, 7, 7],
+            vec![1, 1, 1, 4, 4, 4, 4],
+            vec![1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3],
+        ]
+    }
+
+    fn figure_7() -> Vec<(u64, Vec<u64>)> {
+        let mut durables = vec![(7, FIGURE_7_LEADER.to_vec())];
+        durables.extend(figure_7_followers().into_iter().map(|terms| (7, terms)));
+        durables
+    }
+
+    #[test]
+    fn a_follower_missing_the_last_few_entries_catches_up() {
+        let full = vec![1, 1, 2, 2, 2];
+        let g = Group::led_by_1(&[
+            (2, full.clone()),
+            (2, vec![1, 1]),
+            (2, full.clone()),
+            (2, vec![1, 1, 2]),
+            (2, vec![]),
+        ]);
+        let expected = log(&full);
+        assert!(g.logs().iter().all(|l| *l == expected), "{:?}", g.logs());
+        let l = g.get(1);
+        assert!(l.matched.values().all(|&m| m == Index(5)));
+        assert!(l.next.values().all(|&n| n == Index(6)));
+    }
+
+    #[test]
+    fn extra_entries_from_an_old_leader_are_replaced() {
+        let mut g = Group::led_by_1(&[(3, vec![1, 1, 3]), (2, vec![1, 1, 2, 2, 2]), (3, vec![])]);
+        assert_eq!(g.get(2).log(), log(&[1, 1, 3]));
+        let _ = g.step(NodeId(1), Input::Propose(9));
+        g.deliver_all();
+        let expected = [log(&[1, 1, 3]), vec![entry(4, 9)]].concat();
+        assert!(g.logs().iter().all(|l| *l == expected), "{:?}", g.logs());
+    }
+
+    #[test]
+    fn a_log_that_differs_after_position_3_is_repaired_from_position_4() {
+        let mut g = Group::standing(&[
+            (3, vec![1, 1, 1, 3, 3]),
+            (2, vec![1, 1, 1, 2, 2, 2, 2]),
+            (2, vec![1, 1, 1]),
+        ]);
+        // What the leader sends to member 2, and what member 2 answers.
+        let mut sent = vec![];
+        let mut answers = vec![];
+        while let Some((from, to, message)) = g.in_flight.pop_front() {
+            match (from.0, to.0, &message.command) {
+                (1, 2, MessageCommand::AppendEntries { prev_index, .. }) => sent.push(*prev_index),
+                (2, 1, MessageCommand::AppendReply { .. }) => answers.push(message.command.clone()),
+                _ => {}
+            }
+            assert!(g.step(to, Input::Message { from, message }).is_empty());
+        }
+        assert_eq!(sent, [Index(5), Index(4), Index(3)]);
+        assert_eq!(answers, [refused(), refused(), accepted(5)]);
+        assert_eq!(g.get(2).log(), log(&[1, 1, 1, 3, 3]));
+        assert_eq!(
+            g.get(1).log(),
+            log(&[1, 1, 1, 3, 3]),
+            "the leader kept its own"
+        );
+    }
+
+    #[test]
+    fn the_six_followers_of_figure_7_end_up_with_the_leaders_log() {
+        let mut g = Group::led_by_1(&figure_7());
+        assert_eq!(g.leaders(), [(NodeId(1), Term(8))]);
+        assert_eq!(g.get(1).log(), log(&FIGURE_7_LEADER), "N15");
+        // (c) and (d) hold extra entries after a point where they agree,
+        // which nothing has contradicted yet. The leader's next entry does.
+        let _ = g.step(NodeId(1), Input::Propose(99));
+        g.deliver_all();
+        let expected = [log(&FIGURE_7_LEADER), vec![entry(8, 99)]].concat();
+        for (id, m) in &g.members {
+            assert_eq!(m.log(), expected, "member {id}");
+        }
+        assert!(g.get(1).matched.values().all(|&m| m == Index(11)));
+    }
+
+    #[test]
+    fn figure_7_is_repaired_whatever_the_order_and_repeats() {
+        for seed in 0..50 {
+            let mut rng = Rng::new(seed);
+            let mut g = Group::standing(&figure_7());
+            g.deliver_all_with_repeats(&mut rng, 40);
+            assert_eq!(g.leaders(), [(NodeId(1), Term(8))], "seed {seed}");
+            let _ = g.step(NodeId(1), Input::Propose(99));
+            g.deliver_all_with_repeats(&mut rng, 40);
+            let expected = [log(&FIGURE_7_LEADER), vec![entry(8, 99)]].concat();
+            for (id, m) in &g.members {
+                assert_eq!(m.log(), expected, "seed {seed}: member {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_older_shorter_append_after_a_newer_longer_one_does_not_shorten_the_log() {
+        let mut n = member(1, None);
+        let longer = n.step(Ms(1_001), message(2, 1, append(0, 0, log(&[1, 1, 1]))));
+        assert_eq!(longer, [send(2, 1, accepted(3))]);
+        let shorter = n.step(Ms(1_002), message(2, 1, append(0, 0, log(&[1]))));
+        assert_eq!(shorter, [send(2, 1, accepted(1))]);
+        assert_eq!(n.log(), log(&[1, 1, 1]));
+    }
+
+    #[test]
+    fn only_a_conflicting_entry_and_those_after_it_are_deleted() {
+        let mut n = member_with_log(2, None, &[1, 1, 2, 2]);
+        let effects = n.step(
+            Ms(1_001),
+            message(3, 3, append(1, 1, vec![entry(1, 2), entry(3, 7)])),
+        );
+        assert_eq!(effects, [send(3, 3, accepted(3))]);
+        assert_eq!(n.log(), [entry(1, 1), entry(1, 2), entry(3, 7)]);
+    }
+
+    #[test]
+    fn a_stale_refusal_does_not_move_the_leader_back() {
+        let (mut g, leader) = Group::elected(3, 0);
+        let f = if leader == 1 { 2 } else { 1 };
+        let _ = g.step(NodeId(leader), Input::Propose(7));
+        g.deliver_all();
+        let l = g.get(leader);
+        assert_eq!(
+            (l.matched[&NodeId(f)], l.next[&NodeId(f)]),
+            (Index(1), Index(2))
+        );
+        // f holds entry 1, so a refusal of anything sent after it is old.
+        assert!(g.step(NodeId(leader), message(f, 1, refused())).is_empty());
+        let l = g.get(leader);
+        assert_eq!(
+            (l.matched[&NodeId(f)], l.next[&NodeId(f)]),
+            (Index(1), Index(2))
+        );
+    }
+
+    #[test]
+    fn a_refusal_steps_back_one_position_and_sends_again() {
+        let mut g = Group::standing(&[(2, vec![1, 2, 2]), (2, vec![1, 2]), (2, vec![1, 2, 2])]);
+        g.deliver(1, 2);
+        g.deliver(2, 1);
+        assert_eq!(g.get(1).status().role, Role::Leader);
+        g.deliver(1, 2);
+        let refusal = g.take(2, 1);
+        assert_eq!(refusal, [Message::new(Term(3), refused())]);
+        assert_eq!(g.get(1).next[&NodeId(2)], Index(4));
+
+        let leader = g.members.get_mut(&NodeId(1)).unwrap();
+        let effects = leader.step(
+            g.now,
+            Input::Message {
+                from: NodeId(2),
+                message: refusal.into_iter().next().unwrap(),
+            },
+        );
+        assert_eq!(effects, [send(2, 3, append(2, 2, vec![entry(2, 3)]))]);
+        assert_eq!(leader.next[&NodeId(2)], Index(3));
+        assert_eq!(
+            leader.log(),
+            log(&[1, 2, 2]),
+            "a leader never changes its own log"
         );
     }
 }
