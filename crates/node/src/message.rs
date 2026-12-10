@@ -12,8 +12,8 @@ pub enum Message<C, O> {
     Reply(ClientReply<O>),
 }
 
-/// What a client asks of an airport.
-#[derive(Debug, PartialEq, Eq, Hash)]
+/// What a client asks of an airport. Cloned by the Raft member that stores it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Request<C> {
     /// The ID of the client sending the request.
     pub client: ClientId,
