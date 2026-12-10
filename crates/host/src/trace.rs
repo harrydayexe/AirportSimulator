@@ -137,7 +137,8 @@ pub enum TraceEvent<V> {
     /// opened follows as a record of its own.
     Healed,
     /// After a step, a node's view differed from the one before: for a
-    /// replica, its role or election term changed.
+    /// replica, any of its role, election term, last log position, commit
+    /// position, applied position or fingerprint changed.
     Changed {
         /// The node that changed.
         node: NodeId,
