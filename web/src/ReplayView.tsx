@@ -196,6 +196,9 @@ export function ReplayPage({ ready, active }: { ready: boolean; active: boolean 
       setHead(START);
       setError(undefined);
     } catch (e: unknown) {
+      // Clear the previous run, so that it is not taken for this one's.
+      setWalk(undefined);
+      setHead(START);
       setError(String(e));
     }
   };
@@ -240,7 +243,10 @@ export function ReplayPage({ ready, active }: { ready: boolean; active: boolean 
         <p className="mistakes-note" data-testid="mistakes-note">
           This build has the deliberate mistakes of spec ticket E4 compiled in (<code>just dev-mistakes</code>); a
           normal build has none. Pick a switch to break the code on purpose, then type a seed printed by{" "}
-          <code>just seeds-mistake N</code> with the same switch and fault level to watch a checker catch it.
+          <code>just seeds-mistake N</code> with the same switch and fault level to watch a checker catch it. With three
+          replicas, as here, the first few seeds catch switches 1, 2, 3, 5 and 9. Switch 10 is stopped by an assertion
+          in the code instead, which cannot be shown here; switch 7 needs five replicas; and random faults catch 4, 6
+          and 8 rarely or never: <code>cargo test -p host --test mistakes switch_N</code> catches them in steered runs.
         </p>
       )}
 
