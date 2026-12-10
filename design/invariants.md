@@ -218,6 +218,15 @@ These are not assertions in the code they check. They run in the `Sim` after eve
 | ID | Checker | Rule |
 |---|---|---|
 | CH1 | `OneLeaderPerTerm` (E1a) | No two members of one Raft group are ever leader in the same election term, across the whole run. A group is told apart by its members (a replica and its peers), so separate groups in one run keep separate terms. |
+| CH2 | `LeadersOnlyAppend` (E1b) | While a member leads one term in one life, every entry its log held when last seen is still there, unchanged. |
+| CH3 | `LogsMatch` (E1b) | If two members of a group have entries of the same term at the same position, their logs are identical from position 1 up to it. |
+| CH4 | `LeadersAreComplete` (E1b) | An entry first seen committed while the member reporting it was in term `t` is in the log of every member seen leading a term after `t`. |
+| CH5 | `SameEntryAtEachPosition` (E1b) | No two replicas of a group, and no two lives of one replica, apply different entries at the same position. The entry applied is read from the log straight after the step that committed it. |
+| CH6 | `TermsOnlyRise` (E1b) | A member's election term never falls, across crashes too. |
+| CH7 | `OneVotePerTerm` (E1b) | Once a member is seen holding a vote in a term, it holds that vote whenever it is seen in that term again, across crashes too. |
+| CH8 | `CommitOnlyRises` (E1b) | Within one life a member's commit position never falls, its log reaches its commit position, and the number of committed entries its log holds from position 1 never falls, across crashes too. |
+
+CH2, CH3 and CH8 compare logs with the checker's copy of each as last seen (`Shadow`): a log whose last shared entry is unchanged, and that was not cut, is taken to have only grown, and the whole log is compared when that is not so and at every 128th look. A change further back than the end of a log is still found, but up to 127 looks after it is made.
 
 ## 7. `airport` crate
 

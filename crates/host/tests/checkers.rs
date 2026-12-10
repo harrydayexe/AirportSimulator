@@ -1,12 +1,15 @@
 //! Long runs on the perfect network with every Raft checker on (Phase 2
-//! spec, ticket E1a).
+//! spec, tickets E1a and E1b), some of them crashing each replica in turn.
 mod common;
 
 use common::group;
 use det::{Config, Durable, Ms, NodeId, Role, Term};
 use host::{
+    airport::scenario,
     checker::raft_checkers,
+    event::Event,
     node::{Node, Replica},
+    run::{RunConfig, build},
     seeds::{Seeds, Stream},
     sim::Sim,
 };
@@ -85,4 +88,68 @@ fn two_groups_in_one_run_each_have_their_own_terms() {
     assert_eq!(leaders.pop(), Some((NodeId(7), Term(1))));
     assert_eq!(leaders.len(), 1);
     assert_eq!(leaders[0].1, Term(1), "seed 3 has no split vote");
+}
+
+/// Plays a one-hour demo with `replicas` replicas from `seed`, crashing
+/// each replica in turn and restarting it a while later, with every checker
+/// of Raft's rules on (Phase 2 spec, ticket E1b).
+fn crashes_each_replica_in_turn(seed: u64, replicas: u32) {
+    let scenario = scenario::demo(seed, 1, 20, 20);
+    let config = RunConfig {
+        replicas,
+        ..RunConfig::default()
+    };
+    let mut sim = build(seed, &scenario, config).unwrap();
+    // Every 2 s of simulated time the next replica crashes, and comes back
+    // 700 ms later: the leader as often as a follower.
+    let mut next = 1;
+    let mut crashes = 0;
+    loop {
+        match sim.play(sim.now() + Ms(2_000)) {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(failure) => panic!("{replicas} replicas: {failure}"),
+        }
+        let node = NodeId(next);
+        sim.inject(sim.now(), Event::Crash { node });
+        sim.inject(sim.now() + Ms(700), Event::Restart { node });
+        if let Err(failure) = sim.run_until(sim.now() + Ms(700)) {
+            panic!("{replicas} replicas: {failure}");
+        }
+        next = next % replicas + 1;
+        crashes += 1;
+        assert!(crashes < 1_000, "seed {seed}: no end to the scenario");
+    }
+    let settle = sim.now() + Ms(2_000);
+    if let Err(failure) = sim.run_until(settle) {
+        panic!("{replicas} replicas: {failure}");
+    }
+    assert!(sim.failure().is_none());
+    assert!(
+        crashes >= u64::from(replicas),
+        "seed {seed}: only {crashes} crashes"
+    );
+    // Every replica has had a second life, and was elected or voted in a
+    // term after the first.
+    for id in 1..=replicas {
+        assert!(sim.host(NodeId(id)).unwrap().life() >= 1, "seed {seed}");
+    }
+    let replica = sim.replicas().next().unwrap();
+    assert!(replica.status().term > Term(1), "seed {seed}");
+    let commit = usize::try_from(replica.status().commit.0).unwrap();
+    assert!(commit > scenario.commands.len(), "seed {seed}");
+}
+
+#[test]
+fn three_replicas_crashed_in_turn_pass_every_raft_checker() {
+    for seed in 0..4 {
+        crashes_each_replica_in_turn(seed, 3);
+    }
+}
+
+#[test]
+fn five_replicas_crashed_in_turn_pass_every_raft_checker() {
+    for seed in 0..2 {
+        crashes_each_replica_in_turn(seed, 5);
+    }
 }

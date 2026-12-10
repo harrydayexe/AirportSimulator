@@ -4,24 +4,44 @@
 //! if its rule is broken. Checkers belong to the simulation, not to the
 //! system: no node and no host knows they exist, and they are the one place
 //! allowed to look at several nodes at once. They see a replica only through
-//! its read-only accessors ([`AsReplica`] hands them a shared reference).
+//! its read-only accessors ([`AsReplica`] hands them a shared reference, and
+//! [`Inspect`] names the accessors they use).
 //!
 //! Like `tests/invariants.rs` in the airport crate, a checker may share types
 //! with the code it checks but none of its logic: it works out what must be
 //! true from what it can see, and remembers what it needs across the run.
+//! Crashed replicas are out of sight, so whatever a rule needs to remember
+//! across a crash, such as what was committed at each position, the checker
+//! keeps itself.
+//!
+//! | ID | Checker | Rule |
+//! |---|---|---|
+//! | CH1 | [`OneLeaderPerTerm`] | one leader per term |
+//! | CH2 | [`LeadersOnlyAppend`] | leaders only append |
+//! | CH3 | [`LogsMatch`] | logs match |
+//! | CH4 | [`LeadersAreComplete`] | leaders are complete |
+//! | CH5 | [`SameEntryAtEachPosition`] | same entry at each position |
+//! | CH6 | [`TermsOnlyRise`] | terms only rise |
+//! | CH7 | [`OneVotePerTerm`] | one vote per term |
+//! | CH8 | [`CommitOnlyRises`] | commit only rises |
 //!
 //! [`Sim`]: crate::sim::Sim
 
-use std::{
-    collections::{BTreeMap, btree_map::Entry},
-    fmt,
-};
+mod raft_rules;
 
-use det::{Ms, NodeId, Role, Status, Term};
-use node::{Node, Replica};
+use std::fmt;
+
+use airport::Command;
+use det::{Entry, Index, Ms, NodeId, Status};
+use node::{Node, Replica, message::Request};
 use serde::Serialize;
 
-use crate::{observe::Observe, sim::Sim};
+pub use raft_rules::{
+    CommitOnlyRises, LeadersAreComplete, LeadersOnlyAppend, LogsMatch, OneLeaderPerTerm,
+    OneVotePerTerm, SameEntryAtEachPosition, TermsOnlyRise,
+};
+
+use crate::{host::SimHost, observe::Observe, sim::Sim};
 
 /// A broken rule, as a checker reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,158 +101,176 @@ impl AsReplica for Replica {
     }
 }
 
-/// Every checker of Raft's rules, fresh for a new run.
-#[must_use]
-pub fn raft_checkers<N: Observe + AsReplica>() -> Vec<Box<dyn Checker<N>>> {
-    vec![Box::new(OneLeaderPerTerm::default())]
+/// One entry of a replica's log.
+pub type LogEntry = Entry<Request<Command>>;
+
+/// Everything a checker reads of a replica: a few of its read-only
+/// accessors, and nothing else.
+///
+/// [`Replica`] is the one real implementation. Each checker's unit tests
+/// implement it for made-up replicas in states a correct one never reaches,
+/// to see the checker fail.
+pub trait Inspect {
+    /// The replica's address, which is also its Raft member's name.
+    fn id(&self) -> NodeId;
+
+    /// The other members of its Raft group.
+    fn peers(&self) -> &[NodeId];
+
+    /// Its member's role, election term and commit position.
+    fn status(&self) -> Status;
+
+    /// Whom its member voted for in its current election term, if anyone.
+    fn voted_for(&self) -> Option<NodeId>;
+
+    /// Its member's whole log.
+    fn log(&self) -> &[LogEntry];
+
+    /// The last log position it has applied; 0 for none.
+    fn applied(&self) -> Index;
+
+    /// Its fingerprint (of its airport and table of clients together)
+    /// straight after it applied position `index`, or `None` if it has not.
+    fn fingerprint_at(&self, index: Index) -> Option<u64>;
+}
+
+impl Inspect for Replica {
+    fn id(&self) -> NodeId {
+        Node::id(self)
+    }
+
+    fn peers(&self) -> &[NodeId] {
+        Replica::peers(self)
+    }
+
+    fn status(&self) -> Status {
+        Replica::status(self)
+    }
+
+    fn voted_for(&self) -> Option<NodeId> {
+        Replica::voted_for(self)
+    }
+
+    fn log(&self) -> &[LogEntry] {
+        Replica::log(self)
+    }
+
+    fn applied(&self) -> Index {
+        self.last_applied().index
+    }
+
+    fn fingerprint_at(&self, index: Index) -> Option<u64> {
+        Replica::fingerprint_at(self, index)
+    }
 }
 
 /// The members of one Raft group, in order: a replica and its peers.
 type Group = Vec<NodeId>;
 
-/// No two members of a group are ever leader in the same election term,
-/// across the whole run (spec ticket E1a, invariant CH1).
+/// The name of the Raft group `member` belongs to: the smallest id among
+/// its members. A run may hold several groups (one per airport, later area
+/// controllers too), each with its own terms and its own log, so records
+/// about a group are kept under its name. Every node belongs to one group
+/// at most, so no two groups share a name.
+fn group(member: &impl Inspect) -> NodeId {
+    member
+        .peers()
+        .iter()
+        .copied()
+        .fold(member.id(), NodeId::min)
+}
+
+/// A log position, or a count of positions, as a `usize`.
 ///
-/// Remembers, for each group and term, the first member it saw lead, and
-/// fails when it sees another. A run may hold several groups (one per
-/// airport, later area controllers too), each with its own terms, so each
-/// group is told apart by its members.
+/// # Panics
+/// If it does not fit, which no log in memory can reach.
+fn to_usize(index: Index) -> usize {
+    usize::try_from(index.0).expect("a log position fits in usize")
+}
+
+/// Every how many looks at a log a [`Shadow`] compares the whole of it.
+const WHOLE_LOOK_EVERY: u32 = 128;
+
+/// A checker's copy of one member's log as it last saw it, to tell how much
+/// of the log has stayed the same since.
+///
+/// Comparing a whole log after every event would make a run's checking cost
+/// grow with the square of its length. Every step that changes a correct
+/// log changes its end (appending, or cutting off and appending), so the
+/// shadow first looks at the last entry the copy and the log share: if it
+/// is unchanged, and the log was not cut, the log has only grown. Anything
+/// else (an entry changed or removed at the end) and every
+/// [`WHOLE_LOOK_EVERY`]th look compare the two from position 1, so that a
+/// change further back is still found, at worst a little later than it was
+/// made.
 #[derive(Debug, Default)]
-pub struct OneLeaderPerTerm {
-    /// Who has led each group in each term.
-    leaders: BTreeMap<(Group, Term), NodeId>,
+struct Shadow {
+    /// The log as last seen.
+    log: Vec<LogEntry>,
+    /// How many times the shadow has been compared with the log.
+    looks: u32,
 }
 
-impl OneLeaderPerTerm {
-    /// The rule's name in failures.
-    pub const RULE: &'static str = "one leader per term";
+impl Shadow {
+    /// A copy of `log`.
+    fn of(log: &[LogEntry]) -> Self {
+        Self {
+            log: log.to_vec(),
+            looks: 0,
+        }
+    }
 
-    /// Take note of one member's status, as seen after an event. `peers` are
-    /// the other members of its group.
-    ///
-    /// # Errors
-    /// If the member is leader in a term in which another member of its
-    /// group has already been seen leading.
-    pub fn observe(
-        &mut self,
-        id: NodeId,
-        peers: &[NodeId],
-        status: Status,
-    ) -> Result<(), Violation> {
-        if status.role != Role::Leader {
-            return Ok(());
-        }
-        let mut group: Group = peers.to_vec();
-        group.push(id);
-        group.sort_unstable();
-        match self.leaders.entry((group, status.term)) {
-            Entry::Vacant(first) => {
-                first.insert(id);
-                Ok(())
-            }
-            Entry::Occupied(seen) if *seen.get() == id => Ok(()),
-            Entry::Occupied(seen) => Err(Violation {
-                rule: Self::RULE,
-                detail: format!(
-                    "nodes {} and {id} have both been leader in term {}",
-                    seen.get(),
-                    status.term
-                ),
-            }),
-        }
+    /// Compare `log` with the copy, and return how many of its entries,
+    /// from position 1, are unchanged since the last look. The copy then
+    /// becomes `log`.
+    fn update(&mut self, log: &[LogEntry]) -> usize {
+        self.looks = (self.looks + 1) % WHOLE_LOOK_EVERY;
+        let common = self.log.len().min(log.len());
+        let grown = common == 0 || self.log[common - 1] == log[common - 1];
+        let unchanged = if grown && self.looks != 0 {
+            common
+        } else {
+            self.log
+                .iter()
+                .zip(log)
+                .position(|(was, is)| was != is)
+                .unwrap_or(common)
+        };
+        self.log.truncate(unchanged);
+        self.log.extend_from_slice(&log[unchanged..]);
+        unchanged
     }
 }
 
-impl<N: Observe + AsReplica> Checker<N> for OneLeaderPerTerm {
-    fn check(&mut self, sim: &Sim<N>) -> Result<(), Violation> {
-        for replica in sim.nodes().filter_map(AsReplica::as_replica) {
-            self.observe(replica.id(), replica.peers(), replica.status())?;
-        }
-        Ok(())
-    }
+/// Every running replica of the run, in `NodeId` order, with the life its
+/// host is on (0 until its first restart).
+fn running<N: Observe + AsReplica>(sim: &Sim<N>) -> impl Iterator<Item = (&Replica, u32)> {
+    sim.nodes()
+        .filter_map(AsReplica::as_replica)
+        .map(|replica| {
+            let life = sim.host(Node::id(replica)).map_or(0, SimHost::life);
+            (replica, life)
+        })
+}
+
+/// Every checker of Raft's rules (CH1 to CH8), fresh for a new run.
+#[must_use]
+pub fn raft_checkers<N: Observe + AsReplica>() -> Vec<Box<dyn Checker<N>>> {
+    vec![
+        Box::new(OneLeaderPerTerm::default()),
+        Box::new(LeadersOnlyAppend::default()),
+        Box::new(LogsMatch::default()),
+        Box::new(LeadersAreComplete::default()),
+        Box::new(SameEntryAtEachPosition::default()),
+        Box::new(TermsOnlyRise::default()),
+        Box::new(OneVotePerTerm::default()),
+        Box::new(CommitOnlyRises::default()),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
-    use det::Index;
-
     use super::*;
-
-    fn status(role: Role, term: u64) -> Status {
-        Status {
-            role,
-            term: Term(term),
-            commit: Index(0),
-        }
-    }
-
-    const GROUP: [NodeId; 3] = [NodeId(1), NodeId(2), NodeId(3)];
-
-    /// Node `id` of `GROUP` is seen with `role` in `term`.
-    fn see(
-        checker: &mut OneLeaderPerTerm,
-        id: u32,
-        role: Role,
-        term: u64,
-    ) -> Result<(), Violation> {
-        let id = NodeId(id);
-        let peers: Vec<NodeId> = GROUP.into_iter().filter(|&p| p != id).collect();
-        checker.observe(id, &peers, status(role, term))
-    }
-
-    #[test]
-    fn one_leader_per_term_in_turn_is_fine() {
-        let mut checker = OneLeaderPerTerm::default();
-        see(&mut checker, 1, Role::Candidate, 1).unwrap();
-        see(&mut checker, 1, Role::Leader, 1).unwrap();
-        see(&mut checker, 2, Role::Follower, 1).unwrap();
-        see(&mut checker, 1, Role::Leader, 1).unwrap();
-        see(&mut checker, 2, Role::Candidate, 2).unwrap();
-        see(&mut checker, 3, Role::Leader, 3).unwrap();
-        see(&mut checker, 1, Role::Follower, 3).unwrap();
-    }
-
-    #[test]
-    fn two_leaders_at_once_in_one_term_fail() {
-        let mut checker = OneLeaderPerTerm::default();
-        see(&mut checker, 1, Role::Leader, 2).unwrap();
-        let violation = see(&mut checker, 3, Role::Leader, 2).unwrap_err();
-        assert_eq!(violation.rule, "one leader per term");
-        assert_eq!(
-            violation.detail,
-            "nodes 1 and 3 have both been leader in term 2"
-        );
-    }
-
-    #[test]
-    fn a_second_leader_long_after_the_first_still_fails() {
-        // The rule holds over the whole run, not at one instant: node 1 led
-        // term 2 and has moved on, yet node 2 leading term 2 is still wrong.
-        let mut checker = OneLeaderPerTerm::default();
-        see(&mut checker, 1, Role::Leader, 2).unwrap();
-        see(&mut checker, 1, Role::Follower, 3).unwrap();
-        see(&mut checker, 3, Role::Leader, 3).unwrap();
-        assert!(see(&mut checker, 2, Role::Leader, 2).is_err());
-    }
-
-    #[test]
-    fn separate_groups_have_separate_terms() {
-        let mut checker = OneLeaderPerTerm::default();
-        see(&mut checker, 1, Role::Leader, 1).unwrap();
-        // Node 7, alone in its own group, also leads a term 1.
-        checker
-            .observe(NodeId(7), &[], status(Role::Leader, 1))
-            .unwrap();
-        // Nodes 4 and 5 form a third.
-        checker
-            .observe(NodeId(4), &[NodeId(5)], status(Role::Leader, 1))
-            .unwrap();
-        assert!(
-            checker
-                .observe(NodeId(5), &[NodeId(4)], status(Role::Leader, 1))
-                .is_err()
-        );
-    }
 
     #[test]
     fn a_failure_reads_as_one_line_with_its_seed_and_time() {
@@ -247,5 +285,155 @@ mod tests {
             "seed 42, at 1250 ms: one leader per term broken: \
              nodes 1 and 3 have both been leader in term 2"
         );
+    }
+
+    #[test]
+    fn a_shadow_sees_a_log_grow_or_be_cut() {
+        use fake::entry;
+        let log: Vec<LogEntry> = (1..=4).map(|n| entry(1, 0, n)).collect();
+        let mut shadow = Shadow::of(&log[..2]);
+        assert_eq!(shadow.update(&log), 2);
+        assert_eq!(shadow.update(&log), 4);
+        assert_eq!(shadow.update(&log[..3]), 3);
+        // The last entry replaced.
+        let mut changed = log[..3].to_vec();
+        changed[2] = entry(2, 0, 3);
+        assert_eq!(shadow.update(&changed), 2);
+        assert_eq!(shadow.log, changed);
+    }
+
+    #[test]
+    fn a_shadow_finds_a_change_further_back_at_its_next_whole_look() {
+        use fake::entry;
+        let log: Vec<LogEntry> = (1..=4).map(|n| entry(1, 0, n)).collect();
+        let mut changed = log.clone();
+        changed[1] = entry(1, 7, 2);
+        let mut shadow = Shadow::of(&log);
+        // Seen as unchanged until the whole log is compared.
+        for _ in 1..WHOLE_LOOK_EVERY {
+            assert_eq!(shadow.update(&changed), 4);
+            shadow.log.clone_from(&log);
+        }
+        assert_eq!(shadow.update(&changed), 1);
+    }
+}
+
+/// A made-up replica for the checkers' unit tests, which can be put in any
+/// state, including ones a correct replica never reaches.
+#[cfg(test)]
+pub(crate) mod fake {
+    use airport::Command;
+    use det::{ClientId, Entry, Index, NodeId, Payload, Role, Status, Term, seq::Seq};
+    use node::message::Request;
+
+    use super::{Inspect, LogEntry};
+
+    /// What a checker would read of one replica.
+    #[derive(Clone, Debug)]
+    pub struct Fake {
+        /// Its address.
+        pub id: NodeId,
+        /// The rest of its group.
+        pub peers: Vec<NodeId>,
+        /// Its member's status.
+        pub status: Status,
+        /// Its member's vote.
+        pub vote: Option<NodeId>,
+        /// Its member's log.
+        pub log: Vec<LogEntry>,
+        /// Its fingerprint after each position applied: the last position
+        /// applied is the length.
+        pub fingerprints: Vec<u64>,
+    }
+
+    impl Fake {
+        /// Replica `id` of the group of 1, 2 and 3, a brand new follower.
+        pub fn new(id: u32) -> Self {
+            Self {
+                id: NodeId(id),
+                peers: [1, 2, 3]
+                    .into_iter()
+                    .filter(|&p| p != id)
+                    .map(NodeId)
+                    .collect(),
+                status: Status {
+                    role: Role::Follower,
+                    term: Term(0),
+                    commit: Index(0),
+                },
+                vote: None,
+                log: Vec::new(),
+                fingerprints: Vec::new(),
+            }
+        }
+
+        /// This replica as `role` in `term`.
+        pub fn as_(mut self, role: Role, term: u64) -> Self {
+            self.status.role = role;
+            self.status.term = Term(term);
+            self
+        }
+
+        /// This replica with an entry of each of these terms, the `n`th
+        /// carrying request `n` (counting from 1) of client 0.
+        pub fn with_log(mut self, terms: &[u64]) -> Self {
+            self.log = terms
+                .iter()
+                .zip(1..)
+                .map(|(&term, n)| entry(term, 0, n))
+                .collect();
+            self
+        }
+
+        /// This replica with commit position `commit`.
+        pub fn committed(mut self, commit: u64) -> Self {
+            self.status.commit = Index(commit);
+            self
+        }
+    }
+
+    /// An entry of `term` carrying request `n` (counting from 1) of
+    /// `client`, which advances the airport's clock to `n` seconds.
+    pub fn entry(term: u64, client: u32, n: u64) -> LogEntry {
+        let seq = (0..n).fold(Seq::default(), |s, _| s.next());
+        Entry {
+            term: Term(term),
+            payload: Payload::Command(Request {
+                client: ClientId(client),
+                seq,
+                command: Command::AdvanceTime { now_ms: n * 1_000 },
+            }),
+        }
+    }
+
+    impl Inspect for Fake {
+        fn id(&self) -> NodeId {
+            self.id
+        }
+
+        fn peers(&self) -> &[NodeId] {
+            &self.peers
+        }
+
+        fn status(&self) -> Status {
+            self.status
+        }
+
+        fn voted_for(&self) -> Option<NodeId> {
+            self.vote
+        }
+
+        fn log(&self) -> &[LogEntry] {
+            &self.log
+        }
+
+        fn applied(&self) -> Index {
+            Index(u64::try_from(self.fingerprints.len()).unwrap())
+        }
+
+        fn fingerprint_at(&self, index: Index) -> Option<u64> {
+            let i = usize::try_from(index.0.checked_sub(1)?).ok()?;
+            self.fingerprints.get(i).copied()
+        }
     }
 }
