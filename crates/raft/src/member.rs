@@ -40,6 +40,10 @@ pub struct Member<C: Clone + Eq> {
     role: Role,
 
     // Variable
+    /// The highest position known to be committed: never lost or replaced.
+    /// Only rises within one life of the member (N16), and starts again from
+    /// 0 after a crash (B6).
+    commit: Index,
     leader_hint: Option<NodeId>,
     heartbeat_deadline: Option<Ms>,
     election_deadline: Option<Ms>,
@@ -62,6 +66,7 @@ struct Before {
     log_len: usize,
     last_term: Option<Term>,
     matched: BTreeMap<NodeId, Index>,
+    commit: Index,
 }
 
 impl<C: Clone + Eq> Member<C> {
@@ -168,6 +173,7 @@ impl<C: Clone + Eq> Member<C> {
                 prev_index,
                 prev_term,
                 entries,
+                leader_commit: self.commit,
             },
         )
     }
@@ -266,13 +272,13 @@ impl<C: Clone + Eq> Member<C> {
         }
     }
 
-    /// Takes office for the current term after winning a majority, and tells
-    /// every peer at once with a heartbeat. It assumes nothing about what
-    /// any peer holds: it offers each one the position after its own last
-    /// entry, and steps back from there if refused (B4).
-    ///
-    /// N29 also asks for a `Noop` entry from the new term (ticket B5), which
-    /// does not exist yet, so `next` is checked against the end of the log.
+    /// Takes office for the current term after winning a majority. Its first
+    /// act is to add an empty entry from its own term, so that entries left
+    /// from earlier terms become committed along with it even when no new
+    /// commands arrive (B5). It then sends that entry to every peer at once.
+    /// It assumes nothing about what any peer holds: it offers each one the
+    /// new entry, after its own earlier entries, and steps back from there
+    /// if refused (B4).
     fn become_leader(&mut self, now: Ms) -> Vec<Effect<C>> {
         assert_eq!(self.role, Role::Candidate, "member {}: N29", self.id);
         assert!(
@@ -283,9 +289,10 @@ impl<C: Clone + Eq> Member<C> {
         self.role = Role::Leader;
         self.election_deadline = None;
         self.votes.clear();
-        let after_last = Index(to_index(self.log.len()).0 + 1);
+        self.append_entry(Payload::Noop);
+        let noop = to_index(self.log.len());
         for &peer in &self.peers {
-            self.next.insert(peer, after_last);
+            self.next.insert(peer, noop);
             self.matched.insert(peer, Index(0));
         }
         // A leader answers proposals itself; it never names itself (O8).
@@ -295,16 +302,72 @@ impl<C: Clone + Eq> Member<C> {
         if !self.peers.is_empty() {
             self.reset_heartbeat_deadline(now);
         }
-        // N29 POST (the parts that exist before B5).
+        // N29 POST
         assert!(
-            self.election_deadline.is_none()
+            self.log
+                .last()
+                .is_some_and(|e| e.term == self.term && e.payload == Payload::Noop)
+                && self.election_deadline.is_none()
                 && self.voted_for == Some(self.id)
                 && self.matched.values().all(|&m| m == Index(0))
-                && self.next.values().all(|&n| n == after_last),
+                && self.next.values().all(|&n| n == noop),
             "member {}: N29",
             self.id
         );
-        self.send_append_to_all()
+        let mut effects = self.send_append_to_all();
+        // A leader with no peers is a majority on its own.
+        effects.extend(self.advance_commit());
+        effects
+    }
+
+    /// Moves the commit position up to `to`, if that is higher, and hands
+    /// over every newly committed entry, in order, once each (O9). Never
+    /// moves it back (N16).
+    fn commit_up_to(&mut self, to: Index) -> Vec<Effect<C>> {
+        // N9: only an entry this member holds can be committed here.
+        assert!(
+            to_len(to) <= self.log.len(),
+            "member {}: N9: committing {to} of {} entries",
+            self.id,
+            self.log.len()
+        );
+        let from = self.commit;
+        if to <= from {
+            return vec![];
+        }
+        self.commit = to;
+        (from.0 + 1..=to.0)
+            .map(|i| Effect::Committed {
+                index: Index(i),
+                entry: self.log[to_len(Index(i)) - 1].clone(),
+            })
+            .collect()
+    }
+
+    /// The leader's commit rule (B5): the highest position above `commit`
+    /// that a majority of members hold, counting the leader, and whose entry
+    /// is from this leader's own term. Everything before it is committed
+    /// with it. An entry from an earlier term is never committed by
+    /// counting copies, only by an entry of this term after it (Figure 8 of
+    /// the Raft paper).
+    fn advance_commit(&mut self) -> Vec<Effect<C>> {
+        assert_eq!(self.role, Role::Leader, "member {}: N30", self.id);
+        let majority = self.majority();
+        let held_by = |n: Index| 1 + self.matched.values().filter(|&&m| m >= n).count();
+        let Some(n) = (self.commit.0 + 1..=to_index(self.log.len()).0)
+            .rev()
+            .map(Index)
+            .find(|&n| self.term_at(n) == Some(self.term) && held_by(n) >= majority)
+        else {
+            return vec![];
+        };
+        // N30 POST
+        assert!(
+            self.term_at(n) == Some(self.term) && held_by(n) >= majority,
+            "member {}: N30",
+            self.id
+        );
+        self.commit_up_to(n)
     }
 
     /// The follower's side of an `AppendEntries` from the leader of its own
@@ -318,21 +381,26 @@ impl<C: Clone + Eq> Member<C> {
     /// The first held entry whose term differs from the leader's, and
     /// everything after it, was never agreed: it is deleted, and the
     /// leader's entries take its place.
+    ///
+    /// Having accepted, the follower commits up to the leader's commit
+    /// position, but never past the last entry this message vouches for: a
+    /// later entry in its log may not be the leader's (B5, N26).
     fn accept_entries(
         &mut self,
         leader: NodeId,
         prev_index: Index,
         prev_term: Term,
         entries: Vec<Entry<C>>,
-    ) -> Effect<C> {
+        leader_commit: Index,
+    ) -> Vec<Effect<C>> {
         if self.term_at(prev_index) != Some(prev_term) {
-            return self.send(
+            return vec![self.send(
                 leader,
                 MessageCommand::AppendReply {
                     success: false,
                     last_match_index: Index(0),
                 },
-            );
+            )];
         }
         let last_match_index = Index(prev_index.0 + to_index(entries.len()).0);
         let last_term = entries.last().map_or(prev_term, |e| e.term);
@@ -343,8 +411,15 @@ impl<C: Clone + Eq> Member<C> {
                 // property, the same entry, and the same log before it.
                 Some(held) if held.term == entry.term => {}
                 Some(_) => {
-                    // TODO(N25) once `commit` exists (B5): assert that
-                    // position `at + 1` is past it.
+                    // N25: a committed entry is never removed. Position
+                    // `at + 1` is the first one deleted.
+                    assert!(
+                        to_index(at + 1) > self.commit,
+                        "member {}: N25: deleting from {} with {} committed",
+                        self.id,
+                        at + 1,
+                        self.commit
+                    );
                     self.log.truncate(at);
                     self.log.push(entry);
                 }
@@ -359,13 +434,23 @@ impl<C: Clone + Eq> Member<C> {
             "member {}: N38",
             self.id
         );
-        self.send(
+        let old_commit = self.commit;
+        let mut effects = self.commit_up_to(leader_commit.min(last_match_index));
+        // N26 POST
+        assert_eq!(
+            self.commit,
+            old_commit.max(leader_commit.min(last_match_index)),
+            "member {}: N26",
+            self.id
+        );
+        effects.push(self.send(
             leader,
             MessageCommand::AppendReply {
                 success: true,
                 last_match_index,
             },
-        )
+        ));
+        effects
     }
 
     /// The leader's side of a successful `AppendReply`: `from` holds this
@@ -473,6 +558,7 @@ impl<C: Clone + Eq> Member<C> {
                 prev_index,
                 prev_term,
                 entries,
+                leader_commit,
             } => {
                 // N24: two leaders in one term is a safety violation.
                 assert_ne!(
@@ -489,7 +575,13 @@ impl<C: Clone + Eq> Member<C> {
                 }
                 self.leader_hint = Some(from);
                 self.reset_election_deadline(now);
-                effects.push(self.accept_entries(from, prev_index, prev_term, entries));
+                effects.extend(self.accept_entries(
+                    from,
+                    prev_index,
+                    prev_term,
+                    entries,
+                    leader_commit,
+                ));
             }
             MessageCommand::AppendReply {
                 success,
@@ -500,6 +592,7 @@ impl<C: Clone + Eq> Member<C> {
                 if self.role == Role::Leader {
                     if success {
                         self.record_match(from, last_match_index);
+                        effects.extend(self.advance_commit());
                     } else {
                         effects.extend(self.step_back(from));
                     }
@@ -608,7 +701,13 @@ impl<C: Clone + Eq> Member<C> {
                 self.role
             );
         }
-        // TODO(N9) once `commit` exists.
+        // N9
+        assert!(
+            to_len(self.commit) <= self.log.len(),
+            "member {id}: N9: commit {} beyond {} entries",
+            self.commit,
+            self.log.len()
+        );
     }
 
     /// The peers in order, to compare with the keys of a `BTreeMap`.
@@ -626,6 +725,7 @@ impl<C: Clone + Eq> Member<C> {
             log_len: self.log.len(),
             last_term: self.log.last().map(|e| e.term),
             matched: self.matched.clone(),
+            commit: self.commit,
         }
     }
 
@@ -666,7 +766,45 @@ impl<C: Clone + Eq> Member<C> {
                 );
             }
         }
-        // TODO(N16) once `commit` exists: it never decreases.
+        // N16
+        assert!(
+            self.commit >= before.commit,
+            "member {id}: N16: commit fell from {} to {}",
+            before.commit,
+            self.commit
+        );
+    }
+
+    /// Checks the `Committed` effects of one `step` (O9): consecutive, from
+    /// the commit position before the step to the one after it, each the
+    /// entry the log holds there.
+    #[cfg(any(test, debug_assertions, feature = "paranoid"))]
+    fn check_committed(&self, before: &Before, effects: &[Effect<C>]) {
+        let id = self.id;
+        let committed: Vec<(Index, &Entry<C>)> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Committed { index, entry } => Some((*index, entry)),
+                Effect::Send { .. } | Effect::NotLeader { .. } => None,
+            })
+            .collect();
+        let expected: Vec<Index> = (before.commit.0 + 1..=self.commit.0).map(Index).collect();
+        assert!(
+            committed
+                .iter()
+                .map(|(i, _)| *i)
+                .eq(expected.iter().copied()),
+            "member {id}: O9: committed {:?} moving from {} to {}",
+            committed.iter().map(|(i, _)| i).collect::<Vec<_>>(),
+            before.commit,
+            self.commit
+        );
+        for (index, entry) in committed {
+            assert!(
+                self.log[to_len(index) - 1] == *entry,
+                "member {id}: O9: committed entry {index} is not the log's"
+            );
+        }
     }
 }
 
@@ -705,6 +843,7 @@ impl<C: Clone + Eq> Member<C> {
             config,
             rng,
             now,
+            commit: Index(0),
             leader_hint: None,
             heartbeat_deadline: None,
             election_deadline: None,
@@ -763,6 +902,8 @@ impl<C: Clone + Eq> Member<C> {
                 if self.role == Role::Leader {
                     self.append_entry(Payload::Command(command));
                     effects.extend(self.send_append_to_all());
+                    // A leader with no peers is a majority on its own.
+                    effects.extend(self.advance_commit());
                 } else {
                     // O8
                     assert_ne!(self.leader_hint, Some(self.id));
@@ -777,6 +918,7 @@ impl<C: Clone + Eq> Member<C> {
         {
             self.check_invariants();
             self.check_step(&before);
+            self.check_committed(&before, &effects);
         }
         effects
     }
@@ -797,13 +939,13 @@ impl<C: Clone + Eq> Member<C> {
         Durable::new(self.term, self.voted_for, self.log)
     }
 
-    /// Role and term, for checkers and the web view. Log positions join it
-    /// in later tickets.
+    /// Role, term and commit position, for checkers and the web view.
     #[must_use]
     pub fn status(&self) -> Status {
         Status {
             role: self.role,
             term: self.term,
+            commit: self.commit,
         }
     }
 
@@ -867,11 +1009,23 @@ mod tests {
         append(0, 0, vec![])
     }
 
+    /// An `AppendEntries` from a leader that has committed nothing yet.
     fn append(prev_index: u64, prev_term: u64, entries: Vec<Entry<u32>>) -> MessageCommand<u32> {
+        append_committed(prev_index, prev_term, entries, 0)
+    }
+
+    /// An `AppendEntries` from a leader that has committed up to `commit`.
+    fn append_committed(
+        prev_index: u64,
+        prev_term: u64,
+        entries: Vec<Entry<u32>>,
+        commit: u64,
+    ) -> MessageCommand<u32> {
         MessageCommand::AppendEntries {
             prev_index: Index(prev_index),
             prev_term: Term(prev_term),
             entries,
+            leader_commit: Index(commit),
         }
     }
 
@@ -897,6 +1051,33 @@ mod tests {
         }
     }
 
+    /// The empty entry a leader of `term` adds when it takes office.
+    fn noop(term: u64) -> Entry<u32> {
+        Entry {
+            term: Term(term),
+            payload: Payload::Noop,
+        }
+    }
+
+    /// `Committed` effects for positions `from` onwards, one per entry.
+    fn committed(from: u64, entries: &[Entry<u32>]) -> Vec<Effect<u32>> {
+        (from..)
+            .zip(entries)
+            .map(|(i, e)| Effect::Committed {
+                index: Index(i),
+                entry: e.clone(),
+            })
+            .collect()
+    }
+
+    fn status(role: Role, term: u64, commit: u64) -> Status {
+        Status {
+            role,
+            term: Term(term),
+            commit: Index(commit),
+        }
+    }
+
     fn send(to: u32, term: u64, command: MessageCommand<u32>) -> Effect<u32> {
         Effect::Send {
             to: NodeId(to),
@@ -908,12 +1089,25 @@ mod tests {
 
     /// Members of one group and the messages in flight between them, handed
     /// over by hand: no simulation, no delays, nothing lost unless a test
-    /// throws it away.
+    /// throws it away. Every step is checked against Raft's safety rules
+    /// across the whole group: one leader per term, and committed entries
+    /// handed over in order, from position 1 in each life of a member, and
+    /// the same at each position on every member.
     struct Group {
         members: BTreeMap<NodeId, Member<u32>>,
         /// `(from, to, message)`, oldest first.
         in_flight: VecDeque<(NodeId, NodeId, Message<u32>)>,
         now: Ms,
+        seed: u64,
+        /// What each member has handed over in its current life, from
+        /// position 1.
+        committed: BTreeMap<NodeId, Vec<Entry<u32>>>,
+        /// Every entry ever handed over by any member, by position.
+        agreed: Vec<Entry<u32>>,
+        /// Who has been leader in each term.
+        leader_of: BTreeMap<Term, NodeId>,
+        /// How many times each member has been rebuilt after a crash.
+        restarts: BTreeMap<NodeId, u64>,
     }
 
     impl Group {
@@ -940,6 +1134,11 @@ mod tests {
                 members,
                 in_flight: VecDeque::new(),
                 now: Ms(0),
+                seed,
+                committed: BTreeMap::new(),
+                agreed: Vec::new(),
+                leader_of: BTreeMap::new(),
+                restarts: BTreeMap::new(),
             }
         }
 
@@ -955,18 +1154,58 @@ mod tests {
             member.election_deadline = Some(until);
         }
 
-        /// Steps one member at the group's time and puts what it sends in
-        /// flight. Returns any other effects.
+        /// Steps one member at the group's time, puts what it sends in
+        /// flight and records what it commits. Returns any other effects.
         fn step(&mut self, id: NodeId, input: Input<u32>) -> Vec<Effect<u32>> {
             let member = self.members.get_mut(&id).unwrap();
             let mut others = vec![];
             for effect in member.step(self.now, input) {
                 match effect {
                     Effect::Send { to, message } => self.in_flight.push_back((id, to, message)),
-                    other => others.push(other),
+                    Effect::Committed { index, entry } => self.hand_over(id, index, entry),
+                    other @ Effect::NotLeader { .. } => others.push(other),
                 }
             }
+            let Status { role, term, .. } = self.members[&id].status();
+            if role == Role::Leader {
+                let leader = *self.leader_of.entry(term).or_insert(id);
+                assert_eq!(leader, id, "two leaders in term {term}");
+            }
             others
+        }
+
+        /// Records that `id` committed `entry` at `index`: the next position
+        /// in this life of the member, and the same entry every other member
+        /// committed there.
+        fn hand_over(&mut self, id: NodeId, index: Index, entry: Entry<u32>) {
+            let life = self.committed.entry(id).or_default();
+            assert_eq!(to_len(index), life.len() + 1, "member {id}: out of order");
+            match self.agreed.get(to_len(index) - 1) {
+                Some(agreed) => assert_eq!(*agreed, entry, "member {id}: disagrees at {index}"),
+                None => self.agreed.push(entry.clone()),
+            }
+            life.push(entry);
+        }
+
+        /// What member `id` has committed in its current life.
+        fn committed_by(&self, id: u32) -> &[Entry<u32>] {
+            self.committed.get(&NodeId(id)).map_or(&[], Vec::as_slice)
+        }
+
+        /// A crash and restart: member `id` is rebuilt from what it would
+        /// keep on disk, at the group's time. Messages in flight stay in
+        /// flight, as on a real network.
+        fn crash(&mut self, id: u32) {
+            let id = NodeId(id);
+            let old = self.members.remove(&id).unwrap();
+            let peers = old.peers.clone();
+            let durable = old.into_durable();
+            let restarts = self.restarts.entry(id).or_default();
+            *restarts += 1;
+            let rng = Rng::new(self.seed * 100 + u64::from(id.0) + 10_000 * *restarts);
+            let member = Member::new(id, peers, Config::default(), durable, rng, self.now);
+            self.members.insert(id, member);
+            self.committed.remove(&id);
         }
 
         /// Moves time on to `id`'s own deadline (if it is later than now)
@@ -1112,13 +1351,7 @@ mod tests {
     #[test]
     fn a_member_starts_as_a_follower_whatever_it_was_before() {
         let n = member_with_log(7, Some(1), &[1, 3, 7]);
-        assert_eq!(
-            n.status(),
-            Status {
-                role: Role::Follower,
-                term: Term(7)
-            }
-        );
+        assert_eq!(n.status(), status(Role::Follower, 7, 0));
         assert_eq!(n.log(), log(&[1, 3, 7]));
         assert_eq!(
             n.into_durable(),
@@ -1178,8 +1411,8 @@ mod tests {
         assert_eq!(g.get(3).voted_for, Some(NodeId(1)));
         assert_eq!(g.in_flight.len(), 2, "two vote replies");
 
-        // The first vote is a majority of three: leader at once, and a
-        // heartbeat to every other member straight away.
+        // The first vote is a majority of three: leader at once, and its
+        // empty entry to every other member straight away.
         g.deliver(2, 1);
         assert_eq!(g.get(1).status().role, Role::Leader);
         let beats: Vec<_> = g
@@ -1188,25 +1421,17 @@ mod tests {
             .skip(1)
             .map(|(_, to, m)| (*to, m))
             .collect();
-        let beat = Message::new(Term(1), heartbeat());
+        let beat = Message::new(Term(1), append(0, 0, vec![noop(1)]));
         assert_eq!(beats, [(NodeId(2), &beat), (NodeId(3), &beat)]);
 
         // The late vote changes nothing; the heartbeats name the leader.
         g.deliver_all();
         for (id, m) in &g.members {
-            let role = if id.0 == 1 {
-                Role::Leader
+            if id.0 == 1 {
+                assert_eq!(m.status(), status(Role::Leader, 1, 1));
             } else {
-                Role::Follower
-            };
-            assert_eq!(
-                m.status(),
-                Status {
-                    role,
-                    term: Term(1)
-                }
-            );
-            if id.0 != 1 {
+                // The leader's commit reaches followers with its next message.
+                assert_eq!(m.status(), status(Role::Follower, 1, 0));
                 assert_eq!(m.leader_hint, Some(NodeId(1)));
             }
         }
@@ -1371,14 +1596,12 @@ mod tests {
             Ms(0),
         );
         let deadline = n.next_wake().unwrap();
-        assert!(n.step(deadline, Input::Wake).is_empty());
         assert_eq!(
-            n.status(),
-            Status {
-                role: Role::Leader,
-                term: Term(1)
-            }
+            n.step(deadline, Input::Wake),
+            committed(1, &[noop(1)]),
+            "a majority on its own: its empty entry is committed at once"
         );
+        assert_eq!(n.status(), status(Role::Leader, 1, 1));
         assert_eq!(n.next_wake(), None, "spec 10.6: nothing to send");
         assert!(n.step(Ms(1_000_000), Input::Wake).is_empty());
         assert_eq!(n.status().term, Term(1));
@@ -1522,16 +1745,10 @@ mod tests {
     fn a_leader_steps_down_on_seeing_a_higher_term() {
         let (mut g, leader) = Group::elected(3, 0);
         let other = if leader == 1 { 2 } else { 1 };
-        let effects = g.step(NodeId(leader), message(other, 2, vote_request(0, 0)));
+        let effects = g.step(NodeId(leader), message(other, 2, vote_request(1, 1)));
         assert!(effects.is_empty());
         let n = g.get(leader);
-        assert_eq!(
-            n.status(),
-            Status {
-                role: Role::Follower,
-                term: Term(2)
-            }
-        );
+        assert_eq!(n.status(), status(Role::Follower, 2, 1));
         assert_eq!(n.voted_for, Some(NodeId(other)));
         assert!(n.heartbeat_deadline.is_none() && n.election_deadline.is_some());
     }
@@ -1572,13 +1789,7 @@ mod tests {
         let (mut g, leader) = Group::elected(3, 0);
         let follower = if leader == 1 { 2 } else { 1 };
         g.time_out(follower);
-        assert_eq!(
-            g.get(follower).status(),
-            Status {
-                role: Role::Candidate,
-                term: Term(2)
-            }
-        );
+        assert_eq!(g.get(follower).status(), status(Role::Candidate, 2, 0));
     }
 
     #[test]
@@ -1599,7 +1810,7 @@ mod tests {
                         hint: Some(NodeId(leader))
                     }]
                 );
-                assert!(g.get(id).log().is_empty());
+                assert_eq!(g.get(id).log(), [noop(1)], "the leader's entry only");
             }
             assert!(g.in_flight.is_empty(), "a follower sends nothing on");
         }
@@ -1637,13 +1848,13 @@ mod tests {
                 "{size}: each proposal is sent on at once"
             );
             g.deliver_all();
-            let expected = [entry(1, 7), entry(1, 8)];
+            let expected = [noop(1), entry(1, 7), entry(1, 8)];
             for (id, m) in &g.members {
                 assert_eq!(m.log(), expected, "{size}: member {id}");
             }
             let l = g.get(leader);
             for peer in &l.peers {
-                assert_eq!((l.matched[peer], l.next[peer]), (Index(2), Index(3)));
+                assert_eq!((l.matched[peer], l.next[peer]), (Index(3), Index(4)));
             }
         }
     }
@@ -1699,7 +1910,7 @@ mod tests {
         let replies = g.take(f, leader);
         assert_eq!(
             replies.iter().map(|m| &m.command).collect::<Vec<_>>(),
-            [&accepted(1), &accepted(2)]
+            [&accepted(2), &accepted(3)]
         );
         let leader_id = NodeId(leader);
         let tracked = |g: &Group| {
@@ -1715,9 +1926,9 @@ mod tests {
             tracked(g)
         };
         // The later reply first, then the earlier one, then the later again.
-        assert_eq!(deliver(&mut g, &replies[1]), (Index(2), Index(3)));
-        assert_eq!(deliver(&mut g, &replies[0]), (Index(2), Index(3)));
-        assert_eq!(deliver(&mut g, &replies[1]), (Index(2), Index(3)));
+        assert_eq!(deliver(&mut g, &replies[1]), (Index(3), Index(4)));
+        assert_eq!(deliver(&mut g, &replies[0]), (Index(3), Index(4)));
+        assert_eq!(deliver(&mut g, &replies[1]), (Index(3), Index(4)));
         assert!(g.in_flight.iter().all(|(from, _, _)| *from == leader_id));
     }
 
@@ -1732,15 +1943,21 @@ mod tests {
         let beats = g.take(leader, f);
         assert_eq!(
             beats,
-            [Message::new(Term(1), append(0, 0, vec![entry(1, 7)]))],
+            [Message::new(
+                Term(1),
+                append_committed(1, 1, vec![entry(1, 7)], 2)
+            )],
             "the heartbeat carries what the follower lacks"
         );
         let others = g.take(leader, 6 - leader - f);
-        assert_eq!(others, [Message::new(Term(1), append(1, 1, vec![]))]);
+        assert_eq!(
+            others,
+            [Message::new(Term(1), append_committed(2, 1, vec![], 2))]
+        );
         g.in_flight
             .push_back((NodeId(leader), NodeId(f), beats.into_iter().next().unwrap()));
         g.deliver_all();
-        assert!(g.logs().iter().all(|l| *l == [entry(1, 7)]));
+        assert!(g.logs().iter().all(|l| *l == [noop(1), entry(1, 7)]));
     }
 
     #[test]
@@ -1753,12 +1970,13 @@ mod tests {
         g.deliver(2, 1);
         assert_eq!(g.get(1).status().role, Role::Leader);
         let l = g.get(1);
+        assert_eq!(l.log(), [log(&[1, 2]), vec![noop(3)]].concat());
         assert_eq!(l.next.values().collect::<Vec<_>>(), [&Index(3), &Index(3)]);
         assert_eq!(
             l.matched.values().collect::<Vec<_>>(),
             [&Index(0), &Index(0)]
         );
-        let beat = Message::new(Term(3), append(2, 2, vec![]));
+        let beat = Message::new(Term(3), append(2, 2, vec![noop(3)]));
         assert_eq!(g.take(1, 2), std::slice::from_ref(&beat));
         assert_eq!(
             g.take(1, 3),
@@ -1799,20 +2017,23 @@ mod tests {
             (2, vec![1, 1, 2]),
             (2, vec![]),
         ]);
-        let expected = log(&full);
+        let expected = [log(&full), vec![noop(3)]].concat();
         assert!(g.logs().iter().all(|l| *l == expected), "{:?}", g.logs());
         let l = g.get(1);
-        assert!(l.matched.values().all(|&m| m == Index(5)));
-        assert!(l.next.values().all(|&n| n == Index(6)));
+        assert!(l.matched.values().all(|&m| m == Index(6)));
+        assert!(l.next.values().all(|&n| n == Index(7)));
     }
 
     #[test]
     fn extra_entries_from_an_old_leader_are_replaced() {
         let mut g = Group::led_by_1(&[(3, vec![1, 1, 3]), (2, vec![1, 1, 2, 2, 2]), (3, vec![])]);
-        assert_eq!(g.get(2).log(), log(&[1, 1, 3]));
+        // The new leader's empty entry contradicts the old leader's at
+        // position 4, and everything after it goes.
+        let led = [log(&[1, 1, 3]), vec![noop(4)]].concat();
+        assert_eq!(g.get(2).log(), led);
         let _ = g.step(NodeId(1), Input::Propose(9));
         g.deliver_all();
-        let expected = [log(&[1, 1, 3]), vec![entry(4, 9)]].concat();
+        let expected = [led, vec![entry(4, 9)]].concat();
         assert!(g.logs().iter().all(|l| *l == expected), "{:?}", g.logs());
     }
 
@@ -1835,29 +2056,30 @@ mod tests {
             assert!(g.step(to, Input::Message { from, message }).is_empty());
         }
         assert_eq!(sent, [Index(5), Index(4), Index(3)]);
-        assert_eq!(answers, [refused(), refused(), accepted(5)]);
-        assert_eq!(g.get(2).log(), log(&[1, 1, 1, 3, 3]));
-        assert_eq!(
-            g.get(1).log(),
-            log(&[1, 1, 1, 3, 3]),
-            "the leader kept its own"
-        );
+        assert_eq!(answers, [refused(), refused(), accepted(6)]);
+        let expected = [log(&[1, 1, 1, 3, 3]), vec![noop(4)]].concat();
+        assert_eq!(g.get(2).log(), expected);
+        assert_eq!(g.get(1).log(), expected, "the leader kept its own");
     }
 
     #[test]
     fn the_six_followers_of_figure_7_end_up_with_the_leaders_log() {
         let mut g = Group::led_by_1(&figure_7());
         assert_eq!(g.leaders(), [(NodeId(1), Term(8))]);
-        assert_eq!(g.get(1).log(), log(&FIGURE_7_LEADER), "N15");
-        // (c) and (d) hold extra entries after a point where they agree,
-        // which nothing has contradicted yet. The leader's next entry does.
+        // (c) and (d) hold extra entries after a point where they agree. The
+        // leader's empty entry, at position 11, contradicts them.
+        let led = [log(&FIGURE_7_LEADER), vec![noop(8)]].concat();
+        assert_eq!(g.get(1).log(), led, "N15");
+        for (id, m) in &g.members {
+            assert_eq!(m.log(), led, "member {id}");
+        }
         let _ = g.step(NodeId(1), Input::Propose(99));
         g.deliver_all();
-        let expected = [log(&FIGURE_7_LEADER), vec![entry(8, 99)]].concat();
+        let expected = [led, vec![entry(8, 99)]].concat();
         for (id, m) in &g.members {
             assert_eq!(m.log(), expected, "member {id}");
         }
-        assert!(g.get(1).matched.values().all(|&m| m == Index(11)));
+        assert!(g.get(1).matched.values().all(|&m| m == Index(12)));
     }
 
     #[test]
@@ -1869,7 +2091,7 @@ mod tests {
             assert_eq!(g.leaders(), [(NodeId(1), Term(8))], "seed {seed}");
             let _ = g.step(NodeId(1), Input::Propose(99));
             g.deliver_all_with_repeats(&mut rng, 40);
-            let expected = [log(&FIGURE_7_LEADER), vec![entry(8, 99)]].concat();
+            let expected = [log(&FIGURE_7_LEADER), vec![noop(8), entry(8, 99)]].concat();
             for (id, m) in &g.members {
                 assert_eq!(m.log(), expected, "seed {seed}: member {id}");
             }
@@ -1906,14 +2128,14 @@ mod tests {
         let l = g.get(leader);
         assert_eq!(
             (l.matched[&NodeId(f)], l.next[&NodeId(f)]),
-            (Index(1), Index(2))
+            (Index(2), Index(3))
         );
-        // f holds entry 1, so a refusal of anything sent after it is old.
+        // f holds entry 2, so a refusal of anything sent after it is old.
         assert!(g.step(NodeId(leader), message(f, 1, refused())).is_empty());
         let l = g.get(leader);
         assert_eq!(
             (l.matched[&NodeId(f)], l.next[&NodeId(f)]),
-            (Index(1), Index(2))
+            (Index(2), Index(3))
         );
     }
 
@@ -1926,7 +2148,7 @@ mod tests {
         g.deliver(1, 2);
         let refusal = g.take(2, 1);
         assert_eq!(refusal, [Message::new(Term(3), refused())]);
-        assert_eq!(g.get(1).next[&NodeId(2)], Index(4));
+        assert_eq!(g.get(1).next[&NodeId(2)], Index(4), "its empty entry");
 
         let leader = g.members.get_mut(&NodeId(1)).unwrap();
         let effects = leader.step(
@@ -1936,12 +2158,309 @@ mod tests {
                 message: refusal.into_iter().next().unwrap(),
             },
         );
-        assert_eq!(effects, [send(2, 3, append(2, 2, vec![entry(2, 3)]))]);
+        assert_eq!(
+            effects,
+            [send(2, 3, append(2, 2, vec![entry(2, 3), noop(3)]))]
+        );
         assert_eq!(leader.next[&NodeId(2)], Index(3));
         assert_eq!(
             leader.log(),
-            log(&[1, 2, 2]),
+            [log(&[1, 2, 2]), vec![noop(3)]].concat(),
             "a leader never changes its own log"
         );
+    }
+
+    // B5: commitment, and handing entries over to be applied.
+
+    /// The followers of `leader` in a group of `size`, in id order.
+    fn followers(size: u32, leader: u32) -> Vec<u32> {
+        (1..=size).filter(|&id| id != leader).collect()
+    }
+
+    #[test]
+    fn an_entry_is_committed_once_a_majority_holds_it_and_not_before() {
+        for size in [3, 5] {
+            let (mut g, leader) = Group::elected(size, 0);
+            assert_eq!(g.get(leader).status().commit, Index(1), "its empty entry");
+            assert_eq!(g.committed_by(leader), [noop(1)]);
+            let _ = g.step(NodeId(leader), Input::Propose(7));
+            let followers = followers(size, leader);
+            let majority = g.get(leader).majority();
+            // The leader and one fewer followers than a majority needs.
+            for &f in &followers[..majority - 2] {
+                g.deliver(leader, f);
+                g.deliver(f, leader);
+            }
+            assert_eq!(g.get(leader).status().commit, Index(1), "{size}");
+            // One more is a majority.
+            let f = followers[majority - 2];
+            g.deliver(leader, f);
+            g.deliver(f, leader);
+            assert_eq!(g.get(leader).status().commit, Index(2), "{size}");
+            assert_eq!(g.committed_by(leader), [noop(1), entry(1, 7)]);
+            // The followers learn it from the leader's next message.
+            g.deliver_all();
+            g.time_out(leader);
+            g.deliver_all();
+            for id in 1..=size {
+                assert_eq!(g.get(id).status().commit, Index(2), "{size}: {id}");
+                assert_eq!(g.committed_by(id), [noop(1), entry(1, 7)]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_of_one_commits_each_proposal_at_once() {
+        let (mut g, _) = Group::elected(1, 0);
+        assert_eq!(g.committed_by(1), [noop(1)]);
+        assert!(g.step(NodeId(1), Input::Propose(7)).is_empty());
+        assert_eq!(g.committed_by(1), [noop(1), entry(1, 7)]);
+        assert_eq!(g.get(1).status(), status(Role::Leader, 1, 2));
+    }
+
+    #[test]
+    fn a_leader_cut_off_from_its_followers_accepts_proposals_but_commits_none() {
+        for size in [3, 5] {
+            let (mut g, leader) = Group::elected(size, 0);
+            for command in 1..=3 {
+                assert!(g.step(NodeId(leader), Input::Propose(command)).is_empty());
+                g.time_out(leader);
+                // Every message to and from the leader is lost.
+                g.in_flight.clear();
+            }
+            let l = g.get(leader);
+            assert_eq!(l.log(), [noop(1), entry(1, 1), entry(1, 2), entry(1, 3)]);
+            assert_eq!(l.status(), status(Role::Leader, 1, 1));
+            assert_eq!(g.committed_by(leader), [noop(1)]);
+        }
+    }
+
+    #[test]
+    fn a_follower_commits_only_what_the_message_vouches_for() {
+        // Entries 2 and 3 are left from term 1 and were never agreed.
+        let mut n = member_with_log(1, None, &[1, 1, 1]);
+        // The leader of term 2 has committed 3 entries, but so far only
+        // vouches for the first: the follower's 2 and 3 may not be its.
+        assert_eq!(
+            n.step(Ms(1_001), message(2, 2, append_committed(1, 1, vec![], 3))),
+            [committed(1, &[entry(1, 1)]), vec![send(2, 2, accepted(1))]]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        );
+        // They were not: the leader's entry 2 replaces them.
+        assert_eq!(
+            n.step(
+                Ms(1_002),
+                message(2, 2, append_committed(1, 1, vec![entry(2, 9)], 3))
+            ),
+            [committed(2, &[entry(2, 9)]), vec![send(2, 2, accepted(2))]]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(n.status(), status(Role::Follower, 2, 2));
+        // A late message with an older commit position moves nothing back,
+        // and a refused one moves nothing at all.
+        assert_eq!(
+            n.step(Ms(1_003), message(2, 2, append_committed(0, 0, vec![], 0))),
+            [send(2, 2, accepted(0))]
+        );
+        assert_eq!(
+            n.step(Ms(1_004), message(2, 2, append_committed(4, 2, vec![], 5))),
+            [send(2, 2, refused())]
+        );
+        assert_eq!(n.status().commit, Index(2));
+        assert_eq!(n.log(), [entry(1, 1), entry(2, 9)]);
+    }
+
+    #[test]
+    fn entries_left_by_an_earlier_leader_are_committed_with_the_empty_entry() {
+        for (size, durables) in [
+            (1, vec![(2, vec![1, 2, 2])]),
+            (
+                3,
+                vec![(2, vec![1, 2, 2]), (2, vec![1, 2, 2]), (2, vec![1])],
+            ),
+            (
+                5,
+                vec![
+                    (2, vec![1, 2, 2]),
+                    (2, vec![1, 2]),
+                    (2, vec![1, 2, 2]),
+                    (2, vec![]),
+                    (2, vec![1]),
+                ],
+            ),
+        ] {
+            // Nothing is proposed: only the empty entry is new.
+            let mut g = Group::led_by_1(&durables);
+            if size > 1 {
+                // Followers learn the commit position with the next message.
+                g.time_out(1);
+                g.deliver_all();
+            }
+            let expected = [log(&[1, 2, 2]), vec![noop(3)]].concat();
+            for id in 1..=size {
+                assert_eq!(g.get(id).log(), expected, "{size}: {id}");
+                assert_eq!(g.committed_by(id), expected, "{size}: {id}");
+            }
+        }
+    }
+
+    /// Figure 8 of the Raft paper, at its step (c). Five members; before it,
+    /// member 1 led term 2 and copied entry 2 to member 2, then crashed;
+    /// member 5 led term 3 and stored a different entry 2, then crashed.
+    /// Now member 1 is back and wins term 4, with votes from 2 and 3, and
+    /// copies its log to member 3 only. Entry 2, from term 2, is then on a
+    /// majority (1, 2 and 3), but entry 3, member 1's empty entry from term
+    /// 4, is only on 1 and 3.
+    fn figure_8_c() -> Group {
+        let mut g = Group::with_logs(
+            &[
+                (3, vec![1, 2]),
+                (3, vec![1, 2]),
+                (3, vec![1]),
+                (3, vec![1]),
+                (3, vec![1, 3]),
+            ],
+            8,
+        );
+        for id in 2..=5 {
+            g.hold_off(id, Ms(10_000));
+        }
+        g.time_out(1);
+        for id in 2..=5 {
+            // 5's log is more up to date, so it refuses, without a reply.
+            g.deliver(1, id);
+        }
+        g.deliver(2, 1);
+        g.deliver(3, 1);
+        assert_eq!(g.leaders(), [(NodeId(1), Term(4))]);
+        g.deliver(4, 1);
+        // 3 refuses the empty entry alone, and is sent entry 2 with it.
+        g.deliver(1, 3);
+        g.deliver(3, 1);
+        g.deliver(1, 3);
+        g.deliver(3, 1);
+        // The other copies of the empty entry are lost.
+        g.in_flight.clear();
+
+        let old = log(&[1, 2]);
+        let with_noop = [old.clone(), vec![noop(4)]].concat();
+        assert_eq!(
+            g.logs(),
+            [&with_noop, &old, &with_noop, &log(&[1]), &log(&[1, 3])]
+        );
+        g
+    }
+
+    #[test]
+    fn figure_8_an_entry_from_an_earlier_term_on_a_majority_is_not_committed() {
+        let mut g = figure_8_c();
+        for (id, m) in &g.members {
+            assert_eq!(m.status().commit, Index(0), "member {id}");
+        }
+        // Step (d): member 1 crashes before its empty entry reaches a
+        // majority. Member 5 can win term 5 with votes from 2 and 4, and
+        // replaces entry 2 everywhere. That is safe only because no member
+        // committed it, which the group checks on every step.
+        g.crash(1);
+        for id in 1..=4 {
+            g.hold_off(id, Ms(20_000));
+        }
+        g.time_out(5);
+        g.deliver_all();
+        assert_eq!(g.leaders(), [(NodeId(5), Term(5))]);
+        g.time_out(5);
+        g.deliver_all();
+        let expected = [log(&[1, 3]), vec![noop(5)]].concat();
+        for id in 1..=5 {
+            assert_eq!(g.get(id).log(), expected, "member {id}");
+            assert_eq!(g.committed_by(id), expected, "member {id}");
+        }
+    }
+
+    #[test]
+    fn figure_8_an_entry_from_the_current_term_commits_the_ones_before_it() {
+        let mut g = figure_8_c();
+        // Step (e): the empty entry reaches a third member, which makes a
+        // majority for an entry of the leader's own term.
+        g.time_out(1);
+        g.in_flight.retain(|(_, to, _)| *to == NodeId(2));
+        g.deliver(1, 2);
+        g.deliver(2, 1);
+        let committed = [log(&[1, 2]), vec![noop(4)]].concat();
+        assert_eq!(g.get(1).status().commit, Index(3));
+        assert_eq!(g.committed_by(1), committed);
+
+        // Member 1 crashes. Member 5 can no longer win: 2 and 3 hold a log
+        // more up to date than its own.
+        g.crash(1);
+        for id in 1..=4 {
+            g.hold_off(id, Ms(20_000));
+        }
+        g.time_out(5);
+        g.deliver_all();
+        assert!(g.leaders().iter().all(|&(id, _)| id != NodeId(5)));
+        assert_eq!(g.get(5).status().role, Role::Candidate);
+
+        // Whoever wins next keeps entries 1 to 3, and every member commits
+        // them.
+        for id in [1, 3, 4, 5] {
+            g.hold_off(id, Ms(40_000));
+        }
+        g.time_out(2);
+        g.deliver_all();
+        assert_eq!(g.leaders().last().map(|l| l.0), Some(NodeId(2)));
+        g.time_out(2);
+        g.deliver_all();
+        for id in 1..=5 {
+            assert_eq!(g.get(id).log()[..3], committed, "member {id}");
+            assert_eq!(g.committed_by(id)[..3], committed, "member {id}");
+        }
+    }
+
+    #[test]
+    fn a_leader_is_never_told_enough_to_commit_an_entry_from_an_earlier_term() {
+        // Replies a leader that took office without an empty entry could
+        // receive: a majority holds entry 2, from term 2, and nothing more.
+        // The commit rule alone must still refuse to count them.
+        let mut g = figure_8_c();
+        let mut reply = |from| {
+            let input = message(from, 4, accepted(2));
+            assert!(g.step(NodeId(1), input).is_empty());
+        };
+        reply(2);
+        reply(3);
+        reply(4);
+        assert_eq!(g.get(1).status().commit, Index(0));
+        assert!(g.committed_by(1).is_empty());
+    }
+
+    #[test]
+    fn committed_entries_are_handed_over_once_each_in_order_whatever_the_delivery() {
+        for size in [3, 5] {
+            for seed in 0..20 {
+                let (mut g, leader) = Group::elected(size, seed);
+                let mut rng = Rng::new(seed);
+                for command in 1..=6 {
+                    let _ = g.step(NodeId(leader), Input::Propose(command));
+                    if rng.below(2) == 0 {
+                        g.time_out(leader);
+                    }
+                    g.deliver_all_with_repeats(&mut rng, 5);
+                }
+                g.time_out(leader);
+                g.deliver_all();
+                // The group checks order and agreement on every step; here,
+                // that nothing is left out.
+                let full = g.get(leader).log().to_vec();
+                assert_eq!(full.len(), 7);
+                for id in 1..=size {
+                    assert_eq!(g.committed_by(id), full, "{size} {seed}: {id}");
+                }
+            }
+        }
     }
 }
