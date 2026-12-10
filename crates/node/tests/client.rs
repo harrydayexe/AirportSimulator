@@ -198,15 +198,21 @@ impl Hand {
         }
     }
 
-    /// Every replica's fingerprint after the last position, once all have
-    /// applied the same positions.
+    /// The fingerprint of every replica's airport, once all have applied
+    /// the same positions and agree on their own fingerprint after them.
     fn agreed_fingerprint(&self) -> u64 {
         let applied: Vec<_> = self.replicas.values().map(Replica::last_applied).collect();
         assert!(
             applied.windows(2).all(|w| w[0] == w[1]),
             "the replicas differ: {applied:?}"
         );
-        applied[0].fingerprint
+        let airports: Vec<u64> = self
+            .replicas
+            .values()
+            .map(|r| r.airport().fingerprint())
+            .collect();
+        assert!(airports.windows(2).all(|w| w[0] == w[1]));
+        airports[0]
     }
 }
 
@@ -346,9 +352,9 @@ fn a_lost_refusal_is_made_up_for_by_the_resend_timeout() {
 #[test]
 fn a_lost_answer_is_resent_and_answered_once() {
     // The first command is the one whose answer is lost. It sets the clock
-    // of an empty airport to where it already is, so applying it a second
-    // time changes nothing and says nothing either: the copy is harmless
-    // here, and filtering copies is the replicas' job (ticket D2).
+    // of an empty airport to where it already is, so it says nothing. The
+    // resent copy is agreed too, and the replicas apply it only once (ticket
+    // D2).
     let commands = [
         Command::AdvanceTime { now_ms: 0 },
         landing("BA1"),

@@ -11,8 +11,16 @@
 //! is not leader refuses it, and the replica tells the client which replica
 //! to try instead. Every entry the member commits is applied to the airport,
 //! in order, and the leader that took the request answers the client with
-//! the airport's outputs. Duplicate requests are not filtered yet (ticket
-//! D2): every committed request is applied.
+//! the airport's outputs.
+//!
+//! A client that hears nothing sends its request again, so the same request
+//! can be committed at more than one position. The replica filters these
+//! when it applies them (ticket D2): a table of the last request applied
+//! for each client says whether an entry is new, a repeat of the last one,
+//! or older still. Only a new one reaches the airport; a repeat of the last
+//! is answered with the outputs stored when it was first applied. The table
+//! is built only from committed entries, so every replica holds the same
+//! one at the same position, and it is part of the replica's fingerprint.
 //!
 //! There is one implementation of the replica. The simulated host runs it in
 //! the same program as the other replicas; a production host would run it
@@ -20,7 +28,9 @@
 use std::collections::BTreeMap;
 
 use airport::{Airport, AirportConfig, Command, ConfigError, Output};
-use det::{Config, Durable, Entry, Index, Ms, NodeId, Payload, Rng, Role, Status, Term};
+use det::{
+    ClientId, Config, Durable, Entry, Index, Ms, NodeId, Payload, Rng, Role, Status, Term, seq::Seq,
+};
 use raft::Member;
 
 use crate::{
@@ -33,15 +43,42 @@ use crate::{
 /// What replicas of an airport and their clients send one another.
 pub type AirportMessage = Message<Command, Output>;
 
-/// The last log position a replica has applied, and its airport's
-/// fingerprint straight after it.
+/// The last log position a replica has applied, and its fingerprint
+/// straight after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Applied {
     /// The position; 0 when nothing has been applied.
     pub index: Index,
-    /// The fingerprint of the airport after applying `index`; that of a
-    /// brand new airport when `index` is 0.
+    /// The replica's fingerprint after applying `index`: of its airport and
+    /// its table of clients together ([`Replica::fingerprint`]). That of a
+    /// brand new replica when `index` is 0.
     pub fingerprint: u64,
+}
+
+/// One row of a replica's table of clients: the last request it applied for
+/// one client, and what the airport said.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ClientRow {
+    /// The highest sequence number applied for the client.
+    pub seq: Seq,
+    /// The outputs applying that request produced, sent again to a client
+    /// that repeats it.
+    pub outputs: Vec<Output>,
+}
+
+/// Every client a replica has applied a request for, with its row. Built
+/// only from committed entries, so it is part of the replicated state.
+pub type ClientTable = BTreeMap<ClientId, ClientRow>;
+
+/// What became of one committed request.
+enum Outcome {
+    /// It was new, and applied to the airport.
+    Applied(Vec<Output>),
+    /// It repeated the client's last request, which had produced these
+    /// outputs. The airport was left alone.
+    Repeated(Vec<Output>),
+    /// It was older than the client's last request, and ignored.
+    Stale,
 }
 
 /// A client waiting for the answer to a request this replica took as leader.
@@ -58,9 +95,9 @@ struct Waiting {
 /// requests with the other replicas of the same airport, and the airport
 /// built from what they agree.
 ///
-/// Only the member's [`Durable`] survives a crash. The airport and
-/// everything else here start again from nothing and are rebuilt from the
-/// log as the member commits it again.
+/// Only the member's [`Durable`] survives a crash. The airport, the table of
+/// clients and everything else here start again from nothing and are rebuilt
+/// from the log as the member commits it again.
 pub struct Replica {
     /// This replica's address, which is also its member's name.
     id: NodeId,
@@ -72,7 +109,10 @@ pub struct Replica {
     /// The airport, changed only by applying committed entries in order,
     /// starting from a brand new one (H9).
     airport: Airport,
-    /// The airport's fingerprint after each position applied: element `i`
+    /// The last request applied for each client, to recognise one committed
+    /// again. Changed only alongside the airport, and like it not durable.
+    clients: ClientTable,
+    /// The replica's fingerprint after each position applied: element `i`
     /// is the one after position `i + 1`. Its length is the last position
     /// applied.
     fingerprints: Vec<u64>,
@@ -121,6 +161,7 @@ impl Replica {
             peers,
             member,
             airport,
+            clients: ClientTable::new(),
             fingerprints: Vec::new(),
             waiting: BTreeMap::new(),
         })
@@ -151,7 +192,21 @@ impl Replica {
         &self.airport
     }
 
-    /// The last position applied and the airport's fingerprint after it.
+    /// The last request applied for each client, read-only.
+    #[must_use]
+    pub fn clients(&self) -> &ClientTable {
+        &self.clients
+    }
+
+    /// The fingerprint of everything the replica builds from the log: its
+    /// airport and its table of clients. Two replicas that have applied the
+    /// same entries have the same one.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        det::fingerprint(&(&self.airport, &self.clients))
+    }
+
+    /// The last position applied and the replica's fingerprint after it.
     #[must_use]
     pub fn last_applied(&self) -> Applied {
         Applied {
@@ -160,11 +215,11 @@ impl Replica {
                 .fingerprints
                 .last()
                 .copied()
-                .unwrap_or_else(|| self.airport.fingerprint()),
+                .unwrap_or_else(|| self.fingerprint()),
         }
     }
 
-    /// The airport's fingerprint straight after position `index` was
+    /// The replica's fingerprint straight after position `index` was
     /// applied, or `None` if it has not been (or `index` is 0).
     #[must_use]
     pub fn fingerprint_at(&self, index: Index) -> Option<u64> {
@@ -252,12 +307,13 @@ impl Replica {
         carried
     }
 
-    /// Apply one committed entry to the airport and record the fingerprint
-    /// after it. Returns the answer to the client waiting for it, if this
-    /// replica took the request and is leader now.
+    /// Apply one committed entry and record the fingerprint after it.
+    /// Returns the answer to the client waiting for it, if this replica took
+    /// the request and is leader now.
     ///
     /// # Panics
-    /// If `index` is not the position after the last one applied (H9).
+    /// If `index` is not the position after the last one applied (H9), or
+    /// the entry skips a client's sequence number (H10).
     fn apply(
         &mut self,
         index: Index,
@@ -273,13 +329,17 @@ impl Replica {
             expected - 1
         );
         let waiting = self.waiting.remove(&index);
-        let applied = match entry.payload {
+        let outcome = match entry.payload {
             // A new leader's empty entry changes nothing.
             Payload::Noop => None,
-            Payload::Command(request) => Some((request.seq, self.airport.apply(&request.command))),
+            Payload::Command(request) => Some((request.seq, self.filter(index, &request))),
         };
-        self.fingerprints.push(self.airport.fingerprint());
-        let (seq, outputs) = applied?;
+        self.fingerprints.push(self.fingerprint());
+        let (seq, outputs) = match outcome? {
+            (seq, Outcome::Applied(outputs) | Outcome::Repeated(outputs)) => (seq, outputs),
+            // The client has had its answer and moved on.
+            (_, Outcome::Stale) => return None,
+        };
         // Only the leader answers, and only a client whose request it saw
         // arrive. The entry at this position may since have been replaced
         // by another leader's, in which case it is not that client's.
@@ -288,6 +348,42 @@ impl Replica {
             to: waiting.client,
             message: Message::Reply(ClientReply::Done { seq, outputs }),
         })
+    }
+
+    /// Apply a committed request to the airport if it is the next one from
+    /// its client, and say what became of it.
+    ///
+    /// # Panics
+    /// If its sequence number is more than one past the last applied for
+    /// its client (H10): a correct client never sends a request before its
+    /// previous one is answered.
+    fn filter(&mut self, index: Index, request: &Request<Command>) -> Outcome {
+        let last = self
+            .clients
+            .get(&request.client)
+            .map_or(Seq::default(), |row| row.seq);
+        if request.seq == last.next() {
+            let outputs = self.airport.apply(&request.command);
+            let row = ClientRow {
+                seq: request.seq,
+                outputs: outputs.clone(),
+            };
+            self.clients.insert(request.client, row);
+            return Outcome::Applied(outputs);
+        }
+        // H10
+        assert!(
+            request.seq <= last,
+            "replica {}: H10: entry {index} has client {}'s {:?}, but the last applied is {last:?}",
+            self.id,
+            request.client,
+            request.seq
+        );
+        match self.clients.get(&request.client) {
+            Some(row) if row.seq == request.seq => Outcome::Repeated(row.outputs.clone()),
+            // Older than the last, or a sequence number no client uses (0).
+            _ => Outcome::Stale,
+        }
     }
 }
 
@@ -359,6 +455,24 @@ mod tests {
 
     fn new_airport() -> Airport {
         Airport::new(AirportConfig::single_runway()).unwrap()
+    }
+
+    /// The fingerprint of a replica holding `airport` and `clients`.
+    fn state(airport: &Airport, clients: &ClientTable) -> u64 {
+        det::fingerprint(&(airport, clients))
+    }
+
+    /// A table of clients with one row per `(client, seq, outputs)`.
+    fn table(rows: &[(u32, u32, &[Output])]) -> ClientTable {
+        rows.iter()
+            .map(|&(client, n, outputs)| {
+                let row = ClientRow {
+                    seq: seq(n),
+                    outputs: outputs.to_vec(),
+                };
+                (ClientId(client), row)
+            })
+            .collect()
     }
 
     /// Replica `id` of a group with `peers`, at the single-runway airport,
@@ -550,11 +664,15 @@ mod tests {
     fn a_new_replica_has_a_new_airport_and_has_applied_nothing() {
         let r = replica();
         assert_eq!(r.airport(), &new_airport());
+        assert!(r.clients().is_empty());
+        let fresh = state(&new_airport(), &ClientTable::new());
+        assert_eq!(r.fingerprint(), fresh);
+        assert_ne!(fresh, new_airport().fingerprint());
         assert_eq!(
             r.last_applied(),
             Applied {
                 index: Index(0),
-                fingerprint: new_airport().fingerprint(),
+                fingerprint: fresh,
             }
         );
         assert_eq!(r.fingerprint_at(Index(0)), None);
@@ -635,7 +753,7 @@ mod tests {
         let (at, effects) = time_out(&mut r);
         assert_eq!(effects, []);
         // Its empty entry is committed and applied, and changes nothing.
-        let fresh = new_airport().fingerprint();
+        let fresh = state(&new_airport(), &ClientTable::new());
         assert_eq!(
             r.last_applied(),
             Applied {
@@ -663,13 +781,14 @@ mod tests {
                 }]
             );
             assert_eq!(r.airport(), &expected);
+            assert_eq!(r.clients()[&ClientId(4)].seq, seq(n));
             assert_eq!(
                 r.fingerprint_at(Index(u64::from(n) + 1)),
-                Some(expected.fingerprint())
+                Some(state(&expected, r.clients()))
             );
         }
         assert_eq!(r.last_applied().index, Index(3));
-        assert_eq!(r.last_applied().fingerprint, expected.fingerprint());
+        assert_eq!(r.last_applied().fingerprint, state(&expected, r.clients()));
         assert_eq!(r.fingerprint_at(Index(1)), Some(fresh));
         assert_eq!(r.fingerprint_at(Index(4)), None);
     }
@@ -732,13 +851,17 @@ mod tests {
             }]
         );
         let mut expected = new_airport();
-        let _ = expected.apply(&landing("BA1"));
+        let outputs = expected.apply(&landing("BA1"));
         assert_eq!(r.airport(), &expected);
+        assert_eq!(r.clients(), &table(&[(1, 1, &outputs)]));
         assert_eq!(
             r.fingerprint_at(Index(1)),
-            Some(new_airport().fingerprint())
+            Some(state(&new_airport(), &ClientTable::new()))
         );
-        assert_eq!(r.fingerprint_at(Index(2)), Some(expected.fingerprint()));
+        assert_eq!(
+            r.fingerprint_at(Index(2)),
+            Some(state(&expected, r.clients()))
+        );
     }
 
     #[test]
@@ -810,26 +933,195 @@ mod tests {
         assert_eq!(r.airport(), &expected);
     }
 
-    #[test]
-    fn the_same_request_committed_twice_is_applied_twice_for_now() {
-        let twice = vec![
-            entry(1, Payload::Noop),
-            entry(1, Payload::Command(request(1, 1, landing("BA1")))),
-            entry(1, Payload::Command(request(1, 1, landing("BA1")))),
-        ];
-        let mut r = replica();
+    /// A follower (replica `id` of three, led by replica 2) to which the
+    /// leader has sent `log` after its empty entry, and committed it all.
+    fn follower_with(id: u32, log: &[Request<Command>]) -> Replica {
+        let peers: Vec<u32> = [1, 2, 3].into_iter().filter(|&p| p != id).collect();
+        let mut r = replica_with(id, &peers, empty());
+        let mut entries = vec![entry(1, Payload::Noop)];
+        entries.extend(log.iter().map(|q| entry(1, Payload::Command(q.clone()))));
+        let commit = Index(u64::try_from(entries.len()).unwrap());
         let append = MessageCommand::AppendEntries {
             prev_index: Index(0),
             prev_term: Term(0),
-            entries: twice,
-            leader_commit: Index(3),
+            entries,
+            leader_commit: commit,
         };
         let _ = r.step(Ms(5), raft(2, 1, append));
+        assert_eq!(r.last_applied().index, commit);
+        r
+    }
+
+    /// The fingerprint after every position `r` has applied, in order.
+    fn fingerprints(r: &Replica) -> Vec<u64> {
+        (1..=r.last_applied().index.0)
+            .map(|i| r.fingerprint_at(Index(i)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_retried_landing_changes_the_airport_once_and_is_not_rejected() {
+        let twice = [request(1, 1, landing("BA1")), request(1, 1, landing("BA1"))];
+        let r = follower_with(1, &twice);
+        let mut expected = new_airport();
+        let outputs = expected.apply(&landing("BA1"));
+        assert_eq!(r.airport(), &expected);
+        assert_eq!(r.airport().stats().rejected, 0);
+        assert_eq!(r.clients(), &table(&[(1, 1, &outputs)]));
+        // The repeat changed nothing at all.
+        assert_eq!(r.fingerprint_at(Index(2)), r.fingerprint_at(Index(3)));
+    }
+
+    #[test]
+    fn the_same_request_committed_twice_is_answered_twice_with_the_same_outputs() {
+        let (mut r, at) = leader();
+        // The client sends its request, hears nothing, and sends it again.
+        let ba1 = request(1, 1, landing("BA1"));
+        let _ = r.step(at, from_client(ba1.clone()));
+        let _ = r.step(at, from_client(ba1));
+        assert_eq!(r.log().len(), 3);
+        let ack = MessageCommand::AppendReply {
+            success: true,
+            last_match_index: Index(3),
+        };
+        let effects = r.step(at, raft(2, 1, ack));
+        let mut expected = new_airport();
+        let outputs = expected.apply(&landing("BA1"));
+        let done = ClientReply::Done {
+            seq: seq(1),
+            outputs,
+        };
+        assert_eq!(replies(&effects), [(CLIENT, &done), (CLIENT, &done)]);
+        assert_eq!(r.last_applied().index, Index(3));
+        assert_eq!(r.airport(), &expected);
+    }
+
+    #[test]
+    fn a_request_older_than_the_last_applied_is_ignored_and_not_answered() {
+        let (mut r, at) = leader();
+        let _ = r.step(at, from_client(request(1, 1, landing("BA1"))));
+        let _ = r.step(at, from_client(request(1, 2, landing("BA2"))));
+        // A copy of the first, delayed on the network, arrives last.
+        let _ = r.step(at, from_client(request(1, 1, landing("BA1"))));
+        let ack = MessageCommand::AppendReply {
+            success: true,
+            last_match_index: Index(4),
+        };
+        let effects = r.step(at, raft(2, 1, ack));
+        let seqs: Vec<Seq> = replies(&effects)
+            .into_iter()
+            .map(|(_, reply)| match reply {
+                ClientReply::Done { seq, .. } => *seq,
+                ClientReply::NotLeader { .. } => unreachable!("a leader"),
+            })
+            .collect();
+        assert_eq!(seqs, [seq(1), seq(2)]);
         let mut expected = new_airport();
         let _ = expected.apply(&landing("BA1"));
-        let _ = expected.apply(&landing("BA1"));
+        let outputs = expected.apply(&landing("BA2"));
         assert_eq!(r.airport(), &expected);
-        assert_eq!(r.airport().stats().rejected, 1);
+        assert_eq!(r.clients(), &table(&[(1, 2, &outputs)]));
+        assert_eq!(r.fingerprint_at(Index(3)), r.fingerprint_at(Index(4)));
+    }
+
+    #[test]
+    fn each_client_has_its_own_row() {
+        let log = [
+            request(1, 1, landing("BA1")),
+            request(2, 1, landing("AF7")),
+            request(2, 1, landing("AF7")),
+            request(1, 2, landing("BA2")),
+        ];
+        let r = follower_with(1, &log);
+        let mut expected = new_airport();
+        let _ = expected.apply(&landing("BA1"));
+        let af7 = expected.apply(&landing("AF7"));
+        let ba2 = expected.apply(&landing("BA2"));
+        assert_eq!(r.airport(), &expected);
+        assert_eq!(r.clients(), &table(&[(1, 2, &ba2), (2, 1, &af7)]));
+    }
+
+    #[test]
+    fn the_table_of_clients_is_part_of_the_fingerprint() {
+        // The same command from two different clients: the same airport,
+        // but a different table.
+        let one = follower_with(1, &[request(1, 1, landing("BA1"))]);
+        let two = follower_with(1, &[request(2, 1, landing("BA1"))]);
+        assert_eq!(one.airport(), two.airport());
+        assert_ne!(one.clients(), two.clients());
+        assert_ne!(
+            one.last_applied().fingerprint,
+            two.last_applied().fingerprint
+        );
+    }
+
+    /// A log with every kind of repeat: of the last request, of an older
+    /// one, and from two clients.
+    fn log_with_repeats() -> Vec<Request<Command>> {
+        vec![
+            request(1, 1, landing("BA1")),
+            request(1, 1, landing("BA1")),
+            request(2, 1, landing("AF7")),
+            request(1, 2, Command::AdvanceTime { now_ms: 60_000 }),
+            request(1, 1, landing("BA1")),
+            request(2, 1, landing("AF7")),
+            request(2, 2, landing("BA1")),
+            request(1, 2, Command::AdvanceTime { now_ms: 60_000 }),
+        ]
+    }
+
+    #[test]
+    fn replicas_given_the_same_log_with_repeats_have_the_same_table_and_fingerprints() {
+        let log = log_with_repeats();
+        let a = follower_with(1, &log);
+        let b = follower_with(3, &log);
+        assert_eq!(a.clients(), b.clients());
+        assert_eq!(a.airport(), b.airport());
+        assert_eq!(fingerprints(&a), fingerprints(&b));
+        assert_eq!(a.last_applied(), b.last_applied());
+        // The second BA1, from client 2, is a new flight with the same
+        // name: rejected once, and that rejection is remembered.
+        assert_eq!(a.airport().stats().rejected, 1);
+        let row = &a.clients()[&ClientId(2)];
+        assert_eq!(row.seq, seq(2));
+        assert!(matches!(row.outputs[..], [Output::Rejected { .. }]));
+    }
+
+    #[test]
+    fn a_replica_built_again_from_the_same_log_ends_with_the_same_table() {
+        let first = follower_with(1, &log_with_repeats());
+        // A new replica whose member starts from the first one's log, as
+        // after a crash, learns from the leader that all of it is committed.
+        let log = first.log().to_vec();
+        let last = Index(u64::try_from(log.len()).unwrap());
+        let mut again = replica_with(1, &[2, 3], Durable::new(Term(1), None, log));
+        assert!(again.clients().is_empty());
+        assert_eq!(again.last_applied().index, Index(0));
+        let heartbeat = MessageCommand::AppendEntries {
+            prev_index: last,
+            prev_term: Term(1),
+            entries: Vec::new(),
+            leader_commit: last,
+        };
+        let _ = again.step(Ms(5), raft(2, 1, heartbeat));
+        assert_eq!(again.clients(), first.clients());
+        assert_eq!(again.airport(), first.airport());
+        assert_eq!(fingerprints(&again), fingerprints(&first));
+    }
+
+    #[test]
+    #[should_panic(expected = "H10")]
+    fn a_request_that_skips_a_sequence_number_fails_loudly() {
+        let _ = follower_with(
+            1,
+            &[request(1, 1, landing("BA1")), request(1, 3, landing("BA3"))],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "H10")]
+    fn a_first_request_numbered_above_1_fails_loudly() {
+        let _ = follower_with(1, &[request(1, 2, landing("BA1"))]);
     }
 
     #[test]
