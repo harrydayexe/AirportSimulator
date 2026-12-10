@@ -4,6 +4,7 @@
 
 use det::{Config, Durable, Ms, NodeId, Term};
 use host::{
+    airport::AirportConfig,
     node::Replica,
     seeds::{Seeds, Stream},
     sim::Sim,
@@ -11,6 +12,11 @@ use host::{
 
 /// The perfect network's fixed delay.
 pub const DELAY: Ms = Ms(5);
+
+/// The airport every test group replicates.
+pub fn airport() -> AirportConfig {
+    AirportConfig::demo()
+}
 
 /// `size` brand new replicas, numbered from 1, each with its generator from
 /// the seed, handed to a `Sim`.
@@ -23,7 +29,8 @@ pub fn group(seed: u64, size: u32) -> Sim<Replica> {
             let peers = ids.iter().copied().filter(|&p| p != id).collect();
             let rng = seeds.rng(Stream::Node { id, life: 0 });
             let durable = Durable::new(Term(0), None, Vec::new());
-            Replica::new(id, peers, Config::default(), durable, rng, Ms(0))
+            Replica::new(id, peers, Config::default(), airport(), durable, rng, Ms(0))
+                .expect("the demo airport is valid")
         })
         .collect();
     Sim::new(seeds, DELAY, replicas)

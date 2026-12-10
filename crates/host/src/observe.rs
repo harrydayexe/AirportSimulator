@@ -12,7 +12,7 @@
 use std::fmt;
 
 use airport::{Command, Output};
-use det::{Role, Term};
+use det::{Index, Role, Term};
 use node::{
     Node, Replica,
     message::{ClientReply, Message, Request},
@@ -37,6 +37,21 @@ pub trait Observe: Node {
     /// One line saying what `message` is, for the trace.
     #[must_use]
     fn describe(message: &Self::Message) -> String;
+
+    /// The last log position the node has applied: 0 for none, and always 0
+    /// for a node that applies no log.
+    #[must_use]
+    fn applied(&self) -> Index {
+        Index(0)
+    }
+
+    /// The node's fingerprint straight after it applied position `index`,
+    /// or `None` if it has not applied it.
+    #[must_use]
+    fn fingerprint_at(&self, index: Index) -> Option<u64> {
+        let _ = index;
+        None
+    }
 }
 
 /// What the trace shows of a replica: its member's role and election term.
@@ -81,6 +96,14 @@ impl Observe for Replica {
             role: status.role,
             term: status.term,
         }
+    }
+
+    fn applied(&self) -> Index {
+        self.last_applied().index
+    }
+
+    fn fingerprint_at(&self, index: Index) -> Option<u64> {
+        Replica::fingerprint_at(self, index)
     }
 
     fn describe(message: &Message<Command, Output>) -> String {
@@ -142,7 +165,8 @@ impl Observe for Replica {
 
 #[cfg(test)]
 mod tests {
-    use det::{Config, Durable, Index, Ms, NodeId, Rng, objects::MessageCommand};
+    use airport::AirportConfig;
+    use det::{Config, Durable, Ms, NodeId, Rng, objects::MessageCommand};
 
     use super::*;
 
@@ -152,11 +176,15 @@ mod tests {
             NodeId(1),
             vec![NodeId(2)],
             Config::default(),
+            AirportConfig::single_runway(),
             Durable::new(Term(0), None, Vec::new()),
             Rng::new(1),
             Ms(0),
-        );
+        )
+        .unwrap();
         let view = replica.view();
+        assert_eq!(replica.applied(), Index(0));
+        assert_eq!(Observe::fingerprint_at(&replica, Index(1)), None);
         assert_eq!(view.role, Role::Follower);
         assert_eq!(view.to_string(), "follower in term 0");
         assert_eq!(

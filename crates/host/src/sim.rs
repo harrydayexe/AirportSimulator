@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use det::{Ms, NodeId};
+use det::{Index, Ms, NodeId};
 use node::{Effect, Input};
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     observe::Observe,
     queue::EventQueue,
     seeds::Seeds,
-    trace::{Trace, TraceEvent},
+    trace::{Fingerprint, Trace, TraceEvent},
 };
 
 /// What sits between the hosts of a simulated run: one clock, one queue of
@@ -252,7 +252,9 @@ impl<N: Observe> Sim<N> {
         let Some(host) = self.hosts.get_mut(&id) else {
             return;
         };
+        let applied = host.node().applied();
         let effects = host.step(now, input);
+        self.record_applied(id, applied);
         self.record_view(id);
         for effect in effects {
             match effect {
@@ -289,6 +291,34 @@ impl<N: Observe> Sim<N> {
     fn record(&mut self, event: TraceEvent<N::View>) {
         if self.is_tracing() {
             self.trace.push(self.clock.now(), event);
+        }
+    }
+
+    /// If tracing is on, record each position the node has applied since
+    /// it had applied up to `before`, with its fingerprint after each.
+    fn record_applied(&mut self, id: NodeId, before: Index) {
+        if !self.is_tracing() {
+            return;
+        }
+        let Some(host) = self.hosts.get(&id) else {
+            return;
+        };
+        let node = host.node();
+        let records: Vec<TraceEvent<N::View>> = (before.0 + 1..=node.applied().0)
+            .map(|i| {
+                let index = Index(i);
+                let fingerprint = node.fingerprint_at(index).unwrap_or_else(|| {
+                    panic!("Sim: node {id} applied {index} with no fingerprint")
+                });
+                TraceEvent::Applied {
+                    node: id,
+                    index,
+                    fingerprint: Fingerprint(fingerprint),
+                }
+            })
+            .collect();
+        for record in records {
+            self.record(record);
         }
     }
 
