@@ -192,8 +192,8 @@ H1, H3 to H5, H7 to H9, H11, H13 and H16 to H20 are asserted or held by construc
 |---|---|---|---|
 | H1 | `Sim::new` | PRE | No two nodes share a `NodeId`. Every node has exactly one host. |
 | H2 | `Sim::step` | POST | The popped time is `>= clock.now()` (K1), and exactly one host is stepped per `Wake` or `Deliver`, or none if its node is crashed. |
-| H3 | `Sim::inject(at, ..)` | PRE | `at >= clock.now()`, and `event.target()` is a node this run was built with. |
-| H4 | `Sim::step_host` | POST | Every `Send` has `to != id` and `to` a node this run was built with, and becomes zero, one or two `Deliver` events as the network decides. On the perfect network, exactly one. |
+| H3 | `Sim::inject(at, ..)` | PRE | `at >= clock.now()`, and every node in `event.nodes()` is a node this run was built with. |
+| H4 | `Sim::step_host` | POST | Every `Send` has `to != id` and `to` a node this run was built with, and becomes zero, one or two `Deliver` events as the network decides (C4). On the perfect network, exactly one. |
 | H5 | `SimHost::wake_to_schedule` | POST | Returns `Some(t)` only when `t == node.next_wake()` and `t` differs from the last time returned. Any `Wake` the `Sim` then pushes is at `>= now`. |
 | H6 | `Node::step` (any node) | PRE | `now` is not earlier than the previous call's. |
 | H7 | Replica (D1) | PRE | A `Message::Raft` comes from a replica of its own group. Otherwise it is a routing bug in the sender. |
@@ -210,6 +210,14 @@ H1, H3 to H5, H7 to H9, H11, H13 and H16 to H20 are asserted or held by construc
 | H18 | `Sim::step` (E1a) | POST | Once a checker has failed the run, the `Sim` does nothing more: every later `step` returns the same `Failure` without popping an event or moving the clock. |
 | H19 | Replica (D1b) | POST | After every `step`, the last position applied equals its member's commit position: every committed entry has been applied, and nothing else. |
 | H20 | Driver (D4) | PRE / INV | The driver is handed only replicas' replies: a `Message::Raft` or `Message::Request` addressed to it is a routing bug in the sender. It never collects more answers than its scenario has commands. |
+
+### `network.rs` (spec ticket C4)
+
+| ID | Function | Kind | Invariant |
+|---|---|---|---|
+| N1 | `NetworkConfig::assert_valid`, `Permille::happens` | PRE | `min_delay <= max_delay`, and every chance is at most 1000 out of 1000. Settings come from code, so a bad one is a bug. |
+| N2 | `Network::block`, `Sim::inject` | PRE | A link joins two different nodes: a node never sends to itself (H4), so there is no link from a node to itself to block. |
+| N3 | `Sim` | INV | The network decides by address alone, never by the kind of node at either end or by what a message holds: `Network` is given no message and no node. Whether a link is blocked is decided when a message falls due, not when it is sent. Held by construction. |
 
 ### Checkers (spec piece E)
 

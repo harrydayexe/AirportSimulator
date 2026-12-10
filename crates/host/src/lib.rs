@@ -14,7 +14,9 @@
 //! plays a scenario's commands at the replicas, standing in for the
 //! real-world sources of events. A replica's host can crash it, keeping only
 //! its durable state (its fake disk), and later build it again from that
-//! state ([`event::Event::Crash`], [`event::Event::Restart`]).
+//! state ([`event::Event::Crash`], [`event::Event::Restart`]). Every message
+//! crosses the [`network::Network`], which can delay, lose or repeat it, and
+//! drops it if its link is blocked ([`event::Event::Block`]).
 //!
 //! The wrappers still run a single airport: they turn a scenario written as
 //! JSON into the outputs of that airport, also as JSON. Both go through the
@@ -30,6 +32,7 @@ pub mod clock;
 pub mod driver;
 pub mod event;
 pub mod host;
+pub mod network;
 pub mod observe;
 pub mod queue;
 pub mod run;

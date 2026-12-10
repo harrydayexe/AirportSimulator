@@ -8,6 +8,7 @@ use host::{
     airport::scenario,
     checker::raft_checkers,
     event::Event,
+    network::NetworkConfig,
     node::{Node, Replica},
     run::{RunConfig, build},
     seeds::{Seeds, Stream},
@@ -75,7 +76,7 @@ fn two_groups_in_one_run_each_have_their_own_terms() {
         .unwrap()
     };
     let nodes = vec![replica(1, &[2]), replica(2, &[1]), replica(7, &[])];
-    let mut sim = Sim::new(seeds, common::DELAY, nodes);
+    let mut sim = Sim::new(seeds, NetworkConfig::fixed(common::DELAY), nodes);
     for checker in raft_checkers() {
         sim.add_checker(checker);
     }

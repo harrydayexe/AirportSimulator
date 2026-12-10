@@ -40,7 +40,9 @@ fn step_until(sim: &mut Sim<RunNode>, deadline: Ms, done: impl Fn(&Sim<RunNode>)
 
 /// Crash or restart `node` now, and step until it has happened.
 fn fault(sim: &mut Sim<RunNode>, event: Event<host::node::AirportMessage>) {
-    let node = event.target();
+    let [node] = event.nodes()[..] else {
+        panic!("a crash or restart names one node")
+    };
     let running = matches!(event, Event::Restart { .. });
     sim.inject(sim.now(), event);
     let deadline = sim.now();

@@ -15,6 +15,7 @@ use host::{
     airport::{Airport, Command, Output, scenario},
     checker::{AsReplica, raft_checkers},
     event::Event,
+    network::NetworkConfig,
     node::{
         AirportMessage, Effect, Input, Node, Replica,
         message::{ClientReply, Message, Request},
@@ -152,7 +153,7 @@ fn group(seed: u64, size: u32, scenario: &scenario::Scenario) -> Sim<TestNode> {
         })
         .collect();
     nodes.push(TestNode::Inbox(Vec::new()));
-    let mut sim = Sim::new(seeds, DELAY, nodes);
+    let mut sim = Sim::new(seeds, NetworkConfig::fixed(DELAY), nodes);
     for checker in raft_checkers() {
         sim.add_checker(checker);
     }

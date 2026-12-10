@@ -18,6 +18,7 @@ use crate::{
     checker::{AsReplica, Failure, SameAnswer, airport_checkers, raft_checkers},
     driver::{Driver, DriverView},
     host::{Rebuild, SimHost},
+    network::NetworkConfig,
     observe::{self, Observe, ReplicaView},
     seeds::{Seeds, Stream},
     sim::Sim,
@@ -161,8 +162,8 @@ impl Observe for RunNode {
 pub struct RunConfig {
     /// How many replicas the airport has, numbered from 1. At least one.
     pub replicas: u32,
-    /// The perfect network's fixed delay.
-    pub delay: Ms,
+    /// How the network treats messages, from the start of the run.
+    pub network: NetworkConfig,
     /// Every replica's Raft settings.
     pub raft: Config,
     /// The driver's group client settings.
@@ -170,11 +171,11 @@ pub struct RunConfig {
 }
 
 impl Default for RunConfig {
-    /// Three replicas on a network with a 5 ms delay.
+    /// Three replicas on a perfect network with a 5 ms delay.
     fn default() -> Self {
         Self {
             replicas: 3,
-            delay: Ms(5),
+            network: NetworkConfig::fixed(Ms(5)),
             raft: Config::default(),
             client: ClientConfig::default(),
         }
@@ -236,7 +237,7 @@ pub fn build(
         scenario.commands.clone(),
     );
     hosts.push(SimHost::new(RunNode::Driver(Box::new(driver))));
-    let mut sim = Sim::with_hosts(seeds, config.delay, hosts);
+    let mut sim = Sim::with_hosts(seeds, config.network, hosts);
     for checker in raft_checkers().into_iter().chain(airport_checkers()) {
         sim.add_checker(checker);
     }
