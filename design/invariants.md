@@ -186,7 +186,7 @@ S2 is retired: `Seeds::child` was removed with the nested hosts. Every generator
 
 ### `sim.rs`, `host.rs` and the nodes (spec tickets A3, C2, C3, D1 to D4)
 
-H1, H3 to H5, H7 to H9 and H16 to H19 are asserted or held by construction today. The rest are for when the code lands.
+H1, H3 to H5, H7 to H9, H11, H13 and H16 to H19 are asserted or held by construction today, and the group client asserts H6 for its own calls. The rest are for when the code lands.
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|

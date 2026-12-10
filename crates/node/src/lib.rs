@@ -16,14 +16,18 @@
 //!
 //! The [`Replica`] is the first node: it carries its Raft member's messages
 //! (ticket D1a), applies what the member commits to its airport and answers
-//! clients' requests (D1b). The group client arrives with ticket D3.
+//! clients' requests (D1b). The [`GroupClient`] is not a node but the code
+//! any node holds to command an airport: it gets each command agreed by the
+//! replicas and hands back the outputs (D3).
 
+pub mod client;
 pub mod effect;
 pub mod input;
 pub mod message;
 pub mod node;
 pub mod replica;
 
+pub use client::{ClientConfig, ClientEffect, ClientInput, GroupClient};
 pub use effect::Effect;
 pub use input::Input;
 pub use node::Node;
