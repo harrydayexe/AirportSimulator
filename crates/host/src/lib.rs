@@ -18,6 +18,7 @@ mod hash;
 pub use airport;
 pub use node;
 pub use raft;
+pub mod checker;
 pub mod clock;
 pub mod event;
 pub mod host;
