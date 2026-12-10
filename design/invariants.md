@@ -89,11 +89,11 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | O2 | `Durable` | PRE | `term == 0` implies `voted_for == None` and an empty log. |
 | O3 | `Durable` | PRE | `voted_for`, if set, is this node or one of its peers. |
 | O4 | `Message` (checked on receipt) | PRE | `term >= 1`. |
-| O5 | `AppendEntries` | PRE | `prev_index == 0` exactly when `prev_term == 0`. Entry terms never decrease, the first is `>= prev_term`, the last is `<= message.term`. `leader_commit <= prev_index + entries.len()` is **not** required (the leader may be further ahead), which is why N19 exists. |
+| O5 | `AppendEntries` | PRE | `prev_index == 0` exactly when `prev_term == 0`. Entry terms never decrease, the first is `>= prev_term`, the last is `<= message.term`. `leader_commit <= prev_index + entries.len()` is **not** required (the leader may be further ahead), which is why N26 exists. |
 | O6 | `AppendReply` (leader side) | PRE | For a same-term successful reply, `last_match_index <= log.len()`. A follower cannot hold more of this term's log than the leader has. |
 | O7 | `Effect::Send` (checked where effects are built) | POST | `to != self.id`, `to` is a peer, and `message.term == self.term` at the moment of sending. |
 | O8 | `Effect::NotLeader` | POST | `hint != Some(self.id)`, and it is only emitted in answer to `Propose`. |
-| O9 | `Effect::Committed` | POST | Within one `step`, indices are consecutive and start at the old commit position plus one. |
+| O9 | `Effect::Committed` | POST | Within one `step`, indices are consecutive, start at the old commit position plus one and end at the new one, and each carries the entry the log holds there (`check_committed`). |
 | O10 | `RequestVote` (checked on receipt) | PRE | `last_log_index == 0` exactly when `last_log_term == 0`, and `last_log_term < message.term`: a candidate raised its term before asking, and no entry in its log is from a term later than the one it left. |
 
 ## 5. `raft` crate: `Member`
@@ -110,7 +110,7 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | N6 | Leader: `voted_for == Some(id)`. | A leader won this term having voted for itself, and any term change demotes it first. |
 | N7 | Not a candidate: `votes` is empty. | Clear it on every role change. |
 | N8 | Log shape: O1 holds for `log` and `term` at all times. | |
-| N9 | `commit <= log.len()`. (When `commit` is added.) | |
+| N9 | `commit <= log.len()`. | Also checked each time the commit position moves (`commit_up_to`). |
 | N10 | Leader: `next` and `matched` have exactly one entry per peer, and for each peer `1 <= next[p] <= log.len() + 1`, `matched[p] <= log.len()`, `matched[p] < next[p]`. Not a leader: both are empty. | Only a leader tracks its followers, and a new term starts them afresh. |
 | N11 | `leader_hint != Some(id)` unless this node is the leader. | |
 
@@ -122,14 +122,14 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | N13 | `term` never decreases. | Terms only rise. |
 | N14 | If `term` did not change and `voted_for` was `Some(x)`, it is still `Some(x)`. | One vote per term. |
 | N15 | If the node was leader at the start and is leader at the end in the same term, its old log is a prefix of its new log. Cheap form: `log.len()` did not shrink and the old last entry's term is unchanged. | Leaders only append. |
-| N16 | `commit` never decreases. | Commit only rises. |
+| N16 | `commit` never decreases. | Commit only rises, within one life of the member. A member rebuilt from `Durable` starts again from 0 (B6). |
 | N17 | A role change to leader happens only from candidate; to candidate only from follower or candidate. | The state diagram in spec 10.1. |
 
 ### Per function
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
-| N18 | `new` | POST | `role == Follower` whatever `durable` says, `votes` empty, `leader_hint == None`, plus C1, O1 to O3, N1. |
+| N18 | `new` | POST | `role == Follower` whatever `durable` says, `votes` empty, `leader_hint == None`, `commit == 0`, plus C1, O1 to O3, N1. |
 | N19 | `handle_message` | PRE | `from != self.id` and `from` is a peer. A message from a stranger or from itself is a routing bug in the replica that runs the member. |
 | N20 | `handle_message`, at the dispatch `match` | INV | `message.term == self.term`. Higher terms were adopted and lower ones answered or dropped above it. **Fires today:** a stale *reply* is not returned early (the `return` is inside the `is_request` branch), so it falls through. Probe: a candidate in term 5 with one vote receives `VoteReply` from term 3, counts it, and reaches `become_leader`. |
 | N21 | `handle_message`, higher term seen | POST | `voted_for == None`, `role == Follower`, `leader_hint == None`. **Fires today** on the hint: it is set to `Some(from)`, but the sender may be a candidate, so a later `NotLeader` points clients at a node that is not the leader. |

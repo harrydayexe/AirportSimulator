@@ -195,6 +195,7 @@ impl<C> Message<C> {
             prev_index,
             prev_term,
             entries,
+            ..
         } = &self.command
         {
             assert_eq!(
@@ -245,6 +246,10 @@ pub enum MessageCommand<C> {
         prev_term: Term,
         /// The list of entries from the leader.
         entries: Vec<Entry<C>>,
+        /// The leader's commit position. A follower that accepts the message
+        /// commits up to this position, but never past the last entry the
+        /// message vouches for (`prev_index` plus the number of entries).
+        leader_commit: Index,
     },
     /// The answer to a [`MessageCommand::AppendEntries`]. A follower sends
     /// one whether it accepted the entries or not.
@@ -270,14 +275,18 @@ impl<C> MessageCommand<C> {
     }
 }
 
-/// A read-only summary of a member, for checkers and the web view: its role
-/// and election term. Log positions join it as later tickets add them.
+/// A read-only summary of a member, for checkers and the web view: its role,
+/// election term and commit position.
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub struct Status {
     /// The part the member plays in `term`.
     pub role: Role,
     /// The latest election term the member has seen.
     pub term: Term,
+    /// The highest position this member knows to be committed; 0 for none.
+    /// It never falls within one life of the member, and starts again from 0
+    /// after a crash.
+    pub commit: Index,
 }
 
 #[cfg(test)]
@@ -290,6 +299,7 @@ mod tests {
             prev_index: Index(0),
             prev_term: Term(0),
             entries: Vec::new(),
+            leader_commit: Index(0),
         };
         let reply = MessageCommand::<u8>::AppendReply {
             success: true,

@@ -47,10 +47,18 @@ fn settled_leader(statuses: &[(NodeId, Status)]) -> Option<(NodeId, Term)> {
     settled.then_some((leader, term))
 }
 
+/// Each replica's role and term, in `NodeId` order.
+fn roles_and_terms(statuses: &[(NodeId, Status)]) -> Vec<(NodeId, Role, Term)> {
+    statuses
+        .iter()
+        .map(|(id, s)| (*id, s.role, s.term))
+        .collect()
+}
+
 /// Runs `size` replicas from `seed` for [`RUN`] and returns when the group
 /// first settled on a leader, and which leader in which term. Fails if a term
-/// ever has two leaders, if it never settles, or if anything changes once it
-/// has.
+/// ever has two leaders, if it never settles, or if any role or term changes
+/// once it has.
 fn elect(seed: u64, size: u32) -> (Ms, NodeId, Term) {
     let mut sim = group(seed, size);
     let mut leaders: Vec<(Term, NodeId)> = Vec::new();
@@ -69,9 +77,11 @@ fn elect(seed: u64, size: u32) -> (Ms, NodeId, Term) {
             }
         }
         match &settled {
+            // Who leads in which term, not the commit position, which moves
+            // on as the leader's empty entry is committed.
             Some((_, first)) => assert_eq!(
-                &now,
-                first,
+                roles_and_terms(&now),
+                roles_and_terms(first),
                 "seed {seed}: something changed at {} after the group settled",
                 sim.now()
             ),
