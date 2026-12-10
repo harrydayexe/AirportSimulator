@@ -24,7 +24,8 @@ pub enum Mistake {
     /// Switch 10: in the group client, give a resend a new `seq`: the
     /// resend after a timeout, when the request may well have been applied
     /// and only its answer lost. (One sent on to another replica after a
-    /// refusal keeps its `seq`: it was never taken.)
+    /// refusal keeps its `seq`, and so does one resent on a timeout after
+    /// every replica refused it: it was never taken.)
     NewSeqOnResend,
 }
 

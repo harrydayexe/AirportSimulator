@@ -10,8 +10,8 @@
 //! real-world events to an airport.
 //!
 //! The client numbers each command, sends it to the replica it believes is
-//! leader, follows the hints of replicas that are not, and resends when no
-//! answer comes in time. It has at most one request outstanding, so the
+//! leader, follows the hints of replicas that are not, tries the others in
+//! turn when they give none, and resends when no answer comes in time. It has at most one request outstanding, so the
 //! group agrees on its commands in the order they were submitted, and it
 //! hands back each command's outputs once, in that order.
 //!
@@ -102,6 +102,13 @@ struct Outstanding<C> {
     sent_to: NodeId,
     /// When to send it again if no answer has come.
     resend_at: Ms,
+    /// The replicas that have refused it since it was first sent or last
+    /// resent after a timeout, each once. When all of them have, and the
+    /// last gave no hint, it waits for `resend_at` instead of resending.
+    refused: Vec<NodeId>,
+    /// Whether it is waiting so: the replica it was last sent to refused it,
+    /// so it was never taken.
+    waiting: bool,
 }
 
 /// Talks to the replicas of one airport for one client: gets each command
@@ -267,12 +274,13 @@ impl<C: Clone, O> GroupClient<C, O> {
             seq: self.seq,
             command,
         };
-        self.send(request)
+        self.send(request, Vec::new())
     }
 
     /// Send `request` to the replica believed to be leader, and wait for an
-    /// answer until the resend timeout.
-    fn send(&mut self, request: Request<C>) -> Vec<ClientEffect<C, O>> {
+    /// answer until the resend timeout. `refused` are the replicas that
+    /// have refused it in this round (see [`Outstanding::refused`]).
+    fn send(&mut self, request: Request<C>, refused: Vec<NodeId>) -> Vec<ClientEffect<C, O>> {
         // H11: at most one request outstanding, and it carries the last
         // sequence number given out.
         assert!(
@@ -291,17 +299,25 @@ impl<C: Clone, O> GroupClient<C, O> {
             request,
             sent_to: to,
             resend_at: self.now + self.config.resend_timeout,
+            refused,
+            waiting: false,
         });
         vec![effect]
     }
 
     /// Send the outstanding request again, unchanged, to the replica now
-    /// believed to be leader.
-    fn resend(&mut self) -> Vec<ClientEffect<C, O>> {
+    /// believed to be leader. If `keep_refused`, the round of refusals goes
+    /// on; otherwise a new one starts.
+    fn resend(&mut self, keep_refused: bool) -> Vec<ClientEffect<C, O>> {
         let Some(outstanding) = self.outstanding.take() else {
             return Vec::new();
         };
-        self.send(outstanding.request)
+        let refused = if keep_refused {
+            outstanding.refused
+        } else {
+            Vec::new()
+        };
+        self.send(outstanding.request, refused)
     }
 
     /// The replica after `replica` in the list, wrapping round.
@@ -315,7 +331,8 @@ impl<C: Clone, O> GroupClient<C, O> {
     }
 
     /// A wake: if the outstanding request has waited its full timeout, send
-    /// it again to a different replica. An early wake does nothing.
+    /// it again to a different replica, and start a new round of refusals.
+    /// An early wake does nothing.
     fn time_out(&mut self) -> Vec<ClientEffect<C, O>> {
         let Some(outstanding) = &self.outstanding else {
             return Vec::new();
@@ -324,15 +341,18 @@ impl<C: Clone, O> GroupClient<C, O> {
             return Vec::new();
         }
         self.leader = self.after(outstanding.sent_to);
-        // Switch 10 (spec ticket E4): send it again as if it were new.
+        // Switch 10 (spec ticket E4): send it again as if it were new,
+        // unless the replica it was last sent to refused it (then it waited
+        // because every replica had), so that it was never taken.
         #[cfg(feature = "mistakes")]
         if crate::mistakes::made(crate::mistakes::Mistake::NewSeqOnResend)
             && let Some(outstanding) = &mut self.outstanding
+            && !outstanding.waiting
         {
             self.seq = self.seq.next();
             outstanding.request.seq = self.seq;
         }
-        self.resend()
+        self.resend(false)
     }
 
     /// `from` answered request `seq` with `outputs`. If that is the request
@@ -351,26 +371,37 @@ impl<C: Clone, O> GroupClient<C, O> {
     }
 
     /// `from` refused the outstanding request because it is not leader.
-    /// Follow its hint if it gave one, otherwise try the next replica, and
-    /// send the request there at once.
+    /// Follow its hint if it gave one, and send the request there at once.
+    /// With no hint, send it at once to the next replica, unless every
+    /// replica has refused it since it was last sent on a timeout: then
+    /// there is most likely no leader yet, and it waits for its resend
+    /// timeout (already set) rather than go round them again as fast as
+    /// the network carries messages.
     ///
     /// A refusal names no request, so only one from the replica the request
     /// was last sent to counts. Any other is a late answer to an earlier
     /// send, and resending on it could put a second copy in flight.
     fn not_leader(&mut self, from: NodeId, hint: Option<NodeId>) -> Vec<ClientEffect<C, O>> {
-        let Some(outstanding) = &self.outstanding else {
+        let Some(outstanding) = &mut self.outstanding else {
             return Vec::new();
         };
         if outstanding.sent_to != from {
             return Vec::new();
         }
+        if !outstanding.refused.contains(&from) {
+            outstanding.refused.push(from);
+        }
         // A replica never names itself (O8), and names only replicas of its
         // own group; a hint that does not help is treated as none.
-        self.leader = match hint {
-            Some(hint) if hint != from && self.replicas.contains(&hint) => hint,
-            _ => self.after(from),
-        };
-        self.resend()
+        match hint {
+            Some(hint) if hint != from && self.replicas.contains(&hint) => self.leader = hint,
+            _ if outstanding.refused.len() == self.replicas.len() => {
+                outstanding.waiting = true;
+                return Vec::new();
+            }
+            _ => self.leader = self.after(from),
+        }
+        self.resend(true)
     }
 }
 
@@ -487,12 +518,43 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_with_no_hint_moves_on_to_the_next_replica_and_wraps_round() {
+    fn a_refusal_with_no_hint_moves_on_to_the_next_replica() {
         let mut c = client();
         let _ = c.submit(Ms(0), "a");
         assert_eq!(c.step(Ms(5), not_leader(1, None)), [send(2, 1, "a")]);
         assert_eq!(c.step(Ms(6), not_leader(2, None)), [send(3, 1, "a")]);
-        assert_eq!(c.step(Ms(7), not_leader(3, None)), [send(1, 1, "a")]);
+        assert_eq!(c.next_wake(), Some(Ms(106)));
+    }
+
+    #[test]
+    fn once_every_replica_has_refused_with_no_hint_it_waits_for_the_timeout() {
+        let mut c = client();
+        let _ = c.submit(Ms(0), "a");
+        let _ = c.step(Ms(5), not_leader(1, None));
+        let _ = c.step(Ms(6), not_leader(2, None));
+        // The last of them refuses too: no going round again at once.
+        assert_eq!(c.step(Ms(7), not_leader(3, None)), []);
+        assert_eq!(c.outstanding(), Some(seq(1)));
+        assert_eq!(c.next_wake(), Some(Ms(106)), "the timer set when sent to 3");
+        // A repeat of that refusal changes nothing either.
+        assert_eq!(c.step(Ms(8), not_leader(3, None)), []);
+        assert_eq!(c.step(Ms(105), ClientInput::Wake), []);
+        // On the timeout it wraps round, and a new round of refusals starts.
+        assert_eq!(c.step(Ms(106), ClientInput::Wake), [send(1, 1, "a")]);
+        assert_eq!(c.step(Ms(110), not_leader(1, None)), [send(2, 1, "a")]);
+    }
+
+    #[test]
+    fn a_hint_is_followed_at_once_even_after_every_replica_has_refused() {
+        let mut c = client();
+        let _ = c.submit(Ms(0), "a");
+        let _ = c.step(Ms(5), not_leader(1, None));
+        let _ = c.step(Ms(6), not_leader(2, Some(3)));
+        // All three have refused, but 3 named 2, so 2 is tried again.
+        assert_eq!(c.step(Ms(7), not_leader(3, Some(2))), [send(2, 1, "a")]);
+        // Without a hint this time, it waits.
+        assert_eq!(c.step(Ms(8), not_leader(2, None)), []);
+        assert_eq!(c.next_wake(), Some(Ms(107)));
     }
 
     #[test]
@@ -577,7 +639,11 @@ mod tests {
                 command: "a",
             },
         };
-        assert_eq!(c.step(Ms(1), not_leader(4, None)), [send4]);
+        // It refuses with no hint: every replica has, so it waits for the
+        // timeout, and then tries the same one again.
+        assert_eq!(c.step(Ms(1), not_leader(4, None)), []);
+        assert_eq!(c.next_wake(), Some(Ms(100)));
+        assert_eq!(c.step(Ms(100), ClientInput::Wake), [send4]);
     }
 
     #[test]

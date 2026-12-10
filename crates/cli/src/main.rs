@@ -1006,8 +1006,17 @@ mod tests {
         .run();
         assert!(!report.passed());
         assert!(text.contains(&format!("\n{report}\n")), "{text}");
-        assert!(replayed.text.ends_with(&format!("\n{report}\n")));
-        assert!(replayed.text.lines().count() > 100);
+        // And before it, the trace, from the start of the run to the event
+        // after which the rule was broken.
+        let trace = replayed
+            .text
+            .strip_suffix(&format!("\n{report}\n"))
+            .unwrap_or_else(|| panic!("the report does not end the replay"));
+        assert!(trace.starts_with("        0 ms  "), "{trace}");
+        let at = report.first_failure().unwrap().at;
+        let last = trace.lines().last().unwrap();
+        assert!(last.starts_with(&format!("{at:>9} ms  ")), "{last}");
+        assert!(trace.lines().count() > 20, "{trace}");
     }
 
     #[test]
