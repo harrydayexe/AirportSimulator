@@ -210,7 +210,12 @@ impl<N: Observe> Sim<N> {
             Event::Deliver { from, to, message } => {
                 if self.is_tracing() {
                     let message = N::describe(&message);
-                    self.record(TraceEvent::Delivered { from, to, message });
+                    let to_client = self.node(to).is_some_and(Observe::is_client);
+                    self.record(if to_client {
+                        TraceEvent::Received { from, to, message }
+                    } else {
+                        TraceEvent::Delivered { from, to, message }
+                    });
                 }
                 self.step_host(to, Input::Message { from, message });
             }
@@ -253,6 +258,7 @@ impl<N: Observe> Sim<N> {
             return;
         };
         let applied = host.node().applied();
+        let from_client = host.node().is_client();
         let effects = host.step(now, input);
         self.record_applied(id, applied);
         self.record_view(id);
@@ -267,10 +273,18 @@ impl<N: Observe> Sim<N> {
                     );
                     if self.is_tracing() {
                         let description = N::describe(&message);
-                        self.record(TraceEvent::Sent {
-                            from: id,
-                            to,
-                            message: description,
+                        self.record(if from_client {
+                            TraceEvent::Requested {
+                                from: id,
+                                to,
+                                message: description,
+                            }
+                        } else {
+                            TraceEvent::Sent {
+                                from: id,
+                                to,
+                                message: description,
+                            }
                         });
                     }
                     self.queue.push(

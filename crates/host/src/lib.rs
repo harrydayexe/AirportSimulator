@@ -9,10 +9,15 @@
 //! a production host can run the same node on its own machine with a real
 //! network and clock.
 //!
-//! Until the replicas arrive, the host runs a single airport: it turns a
-//! scenario written as JSON into the outputs of that airport, also as JSON.
-//! Both wrappers go through the functions here, so the command line and the
-//! browser run exactly the same code.
+//! A replicated run ([`run::build`]) is the replicas of one airport and a
+//! [`driver::Driver`], the one node that exists only in the simulation: it
+//! plays a scenario's commands at the replicas, standing in for the
+//! real-world sources of events.
+//!
+//! The wrappers still run a single airport: they turn a scenario written as
+//! JSON into the outputs of that airport, also as JSON. Both go through the
+//! functions here, so the command line and the browser run exactly the same
+//! code.
 
 mod hash;
 pub use airport;
@@ -20,10 +25,12 @@ pub use node;
 pub use raft;
 pub mod checker;
 pub mod clock;
+pub mod driver;
 pub mod event;
 pub mod host;
 pub mod observe;
 pub mod queue;
+pub mod run;
 pub mod seeds;
 pub mod sim;
 pub mod trace;
