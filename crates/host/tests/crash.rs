@@ -16,6 +16,12 @@ use host::{
 /// Long enough for any of these runs to finish many times over.
 const LIMIT: Ms = Ms(10_000_000);
 
+/// How many 1.5 s rounds a run whose leader crashes every round may take:
+/// several times what it needs (about 90 rounds, 135 s simulated), and few
+/// enough that one that never finishes fails in seconds rather than hanging.
+/// Counted, not read off the clock, which stands still while nothing is due.
+const CRASHING_ROUNDS: u32 = 400;
+
 /// The longest election timeout a replica can draw: twice the base.
 fn longest_timeout() -> Ms {
     let base = Config::default().base_election_timeout;
@@ -215,7 +221,13 @@ fn leaders_crashing_again_and_again_still_play_the_scenario_once() {
         let scenario = scenario::demo(seed, 1, 20, 20);
         let mut sim = build(seed, &scenario, RunConfig::default()).unwrap();
         let mut crashes = 0;
+        let mut rounds = 0;
         while !sim.driver().is_finished() {
+            rounds += 1;
+            assert!(
+                rounds <= CRASHING_ROUNDS,
+                "seed {seed}: no end to the scenario"
+            );
             if sim.play(sim.now() + Ms(1_500)) == Ok(true) {
                 break;
             }
@@ -223,7 +235,6 @@ fn leaders_crashing_again_and_again_still_play_the_scenario_once() {
             fault(&mut sim, Event::Crash { node: old });
             sim.inject(sim.now() + Ms(600), Event::Restart { node: old });
             crashes += 1;
-            assert!(crashes < 1_000, "seed {seed}: no end to the scenario");
         }
         // Any restart still pending happens before the end.
         sim.run_until(sim.now() + Ms(600)).unwrap();
