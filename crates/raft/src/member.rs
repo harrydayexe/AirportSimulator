@@ -3,12 +3,23 @@
 //! This is the only implementation. The same code runs under the simulated
 //! host (natively and as WebAssembly) and would run under a real runtime: it
 //! never touches a clock, a network or a disk itself.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use det::{
-    Config, Durable, Effect, Entry, Index, Input, Ms, NodeId, Rng, Role, Status, Term,
+    Config, Durable, Effect, Entry, Index, Input, Ms, NodeId, Payload, Rng, Role, Status, Term,
     objects::{Message, MessageCommand},
 };
+
+/// The number of entries up to and including `index`, as a position in a
+/// `Vec`: entry `index` lives at `log[to_len(index) - 1]`.
+fn to_len(index: Index) -> usize {
+    usize::try_from(index.0).expect("log position fits in usize")
+}
+
+/// The position of the last of `len` entries; 0 for none.
+fn to_index(len: usize) -> Index {
+    Index(u64::try_from(len).expect("log length fits in u64"))
+}
 
 /// One member of a Raft group, storing commands of type `C`. A member is the
 /// agreement logic inside a node (a replica); it is named by that node's
@@ -33,6 +44,13 @@ pub struct Member<C: Clone + Eq> {
     heartbeat_deadline: Option<Ms>,
     election_deadline: Option<Ms>,
     votes: BTreeSet<NodeId>,
+    /// Leader only: for each peer, the next log position to send it. Empty
+    /// in any other role (N10).
+    next: BTreeMap<NodeId, Index>,
+    /// Leader only: for each peer, the highest position it is known to hold
+    /// in agreement with this leader's log. Only rises (N27). Empty in any
+    /// other role (N10).
+    matched: BTreeMap<NodeId, Index>,
 }
 
 /// The parts of a member one `step` is compared against (N13 to N15).
@@ -43,6 +61,7 @@ struct Before {
     role: Role,
     log_len: usize,
     last_term: Option<Term>,
+    matched: BTreeMap<NodeId, Index>,
 }
 
 impl<C: Clone + Eq> Member<C> {
@@ -107,6 +126,8 @@ impl<C: Clone + Eq> Member<C> {
         self.role = Role::Follower;
         self.leader_hint = None;
         self.votes.clear();
+        self.next.clear();
+        self.matched.clear();
         self.heartbeat_deadline = None;
         if was_leader || self.election_deadline.is_none() {
             self.reset_election_deadline(now);
@@ -117,31 +138,47 @@ impl<C: Clone + Eq> Member<C> {
     /// the log is empty. Compared as a pair, term first, this is what "at
     /// least as up to date" means when granting a vote.
     fn last_log_position(&self) -> (Term, Index) {
-        let index = Index(u64::try_from(self.log.len()).expect("log length fits in u64"));
+        let index = to_index(self.log.len());
         (self.log.last().map_or(Term(0), |e| e.term), index)
     }
 
-    /// A heartbeat to every peer: an `AppendEntries` with no entries.
-    ///
-    /// For now each one names the leader's own last entry as the one "just
-    /// before" its (absent) entries, which is where a newly elected leader
-    /// starts every follower. Followers look only at its term until B3,
-    /// which adds per-follower positions and entries.
+    /// The term of the entry at `index`: `Term(0)` for position 0, which
+    /// every log holds, and `None` past the end of the log.
+    fn term_at(&self, index: Index) -> Option<Term> {
+        match to_len(index) {
+            0 => Some(Term(0)),
+            len => self.log.get(len - 1).map(|e| e.term),
+        }
+    }
+
+    /// An `AppendEntries` to `peer` carrying everything from `next[peer]` to
+    /// the end of the log, after the entry just before it. When the peer
+    /// already holds the whole log, it carries no entries: a heartbeat.
+    fn send_append(&self, peer: NodeId) -> Effect<C> {
+        assert_eq!(self.role, Role::Leader, "member {}: N33", self.id);
+        let next = self.next[&peer];
+        let prev_index = Index(next.0 - 1);
+        let prev_term = self
+            .term_at(prev_index)
+            .expect("N10: next is at most one past the end of the log");
+        let entries = self.log[to_len(prev_index)..].to_vec();
+        self.send(
+            peer,
+            MessageCommand::AppendEntries {
+                prev_index,
+                prev_term,
+                entries,
+            },
+        )
+    }
+
+    /// An `AppendEntries` to every peer, each starting where that peer
+    /// needs it (see [`Self::send_append`]).
     fn send_append_to_all(&self) -> Vec<Effect<C>> {
         assert_eq!(self.role, Role::Leader, "member {}: N33", self.id);
-        let (prev_term, prev_index) = self.last_log_position();
         self.peers
             .iter()
-            .map(|&peer| {
-                self.send(
-                    peer,
-                    MessageCommand::AppendEntries {
-                        prev_index,
-                        prev_term,
-                        entries: vec![],
-                    },
-                )
-            })
+            .map(|&peer| self.send_append(peer))
             .collect()
     }
 
@@ -191,25 +228,38 @@ impl<C: Clone + Eq> Member<C> {
         effects
     }
 
-    // TODO(N31) POST: log.len() == old + 1 and the new entry's term is self.term.
-    #[expect(dead_code, reason = "B3: a leader accepts proposals")]
-    fn append_entry(&mut self, _term: Term, _command: C) {
+    /// Adds `payload` to the end of a leader's own log, stamped with its
+    /// term. A leader only ever adds to its log this way (N15, N31).
+    fn append_entry(&mut self, payload: Payload<C>) {
         assert_eq!(self.role, Role::Leader, "member {}: N31", self.id);
-        unimplemented!("Please implement append_entry");
+        let old_len = self.log.len();
+        self.log.push(Entry {
+            term: self.term,
+            payload,
+        });
+        // N31 POST
+        assert!(
+            self.log.len() == old_len + 1 && self.log[old_len].term == self.term,
+            "member {}: N31",
+            self.id
+        );
     }
 
     /// The answer to a request from an earlier term, carrying this member's
     /// term so the sender learns it is out of date (N34).
-    ///
-    /// Until B3 only a stale `RequestVote` is answered: a stale heartbeat is
-    /// dropped, as B2 asks.
     fn send_refusal(&self, to: NodeId, term: Term, request: &MessageCommand<C>) -> Effect<C> {
         assert_eq!(term, self.term, "member {}: N34", self.id);
         match request {
             MessageCommand::RequestVote { .. } => {
                 self.send(to, MessageCommand::VoteReply { granted: false })
             }
-            MessageCommand::AppendEntries { .. } => todo!("B3: refuse a stale AppendEntries"),
+            MessageCommand::AppendEntries { .. } => self.send(
+                to,
+                MessageCommand::AppendReply {
+                    success: false,
+                    last_match_index: Index(0),
+                },
+            ),
             MessageCommand::VoteReply { .. } | MessageCommand::AppendReply { .. } => {
                 panic!("member {}: N34: refusing a reply", self.id)
             }
@@ -217,11 +267,12 @@ impl<C: Clone + Eq> Member<C> {
     }
 
     /// Takes office for the current term after winning a majority, and tells
-    /// every peer at once with a heartbeat.
+    /// every peer at once with a heartbeat. It assumes nothing about what
+    /// any peer holds: it offers each one the position after its own last
+    /// entry.
     ///
-    /// N29 also asks for a `Noop` entry from the new term (ticket B5) and for
-    /// `next` and `matched` per peer (ticket B3); neither exists yet, so only
-    /// the role and deadline parts of its post-condition are checked here.
+    /// N29 also asks for a `Noop` entry from the new term (ticket B5), which
+    /// does not exist yet, so `next` is checked against the end of the log.
     fn become_leader(&mut self, now: Ms) -> Vec<Effect<C>> {
         assert_eq!(self.role, Role::Candidate, "member {}: N29", self.id);
         assert!(
@@ -232,6 +283,11 @@ impl<C: Clone + Eq> Member<C> {
         self.role = Role::Leader;
         self.election_deadline = None;
         self.votes.clear();
+        let after_last = Index(to_index(self.log.len()).0 + 1);
+        for &peer in &self.peers {
+            self.next.insert(peer, after_last);
+            self.matched.insert(peer, Index(0));
+        }
         // A leader answers proposals itself; it never names itself (O8).
         self.leader_hint = None;
         // Spec 10.6: a leader with no peers has nothing to send, so no
@@ -239,19 +295,95 @@ impl<C: Clone + Eq> Member<C> {
         if !self.peers.is_empty() {
             self.reset_heartbeat_deadline(now);
         }
-        // N29 POST (the parts that exist at B2).
+        // N29 POST (the parts that exist before B5).
         assert!(
-            self.election_deadline.is_none() && self.voted_for == Some(self.id),
+            self.election_deadline.is_none()
+                && self.voted_for == Some(self.id)
+                && self.matched.values().all(|&m| m == Index(0))
+                && self.next.values().all(|&n| n == after_last),
             "member {}: N29",
             self.id
         );
         self.send_append_to_all()
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "AppendEntries will move its entries into the log once written"
-    )]
+    /// The follower's side of an `AppendEntries` from the leader of its own
+    /// term: the consistency check, then the entries, then the reply to send
+    /// back (spec B3, B4).
+    ///
+    /// The entries are taken only if this log holds an entry at `prev_index`
+    /// with `prev_term` (position 0 always matches). Entries this log already
+    /// holds with the same term are left alone, so a message delivered twice,
+    /// or late, behind a longer one, never shortens the log (RF-17, RF-18).
+    fn accept_entries(
+        &mut self,
+        leader: NodeId,
+        prev_index: Index,
+        prev_term: Term,
+        entries: Vec<Entry<C>>,
+    ) -> Effect<C> {
+        if self.term_at(prev_index) != Some(prev_term) {
+            return self.send(
+                leader,
+                MessageCommand::AppendReply {
+                    success: false,
+                    last_match_index: Index(0),
+                },
+            );
+        }
+        let last_match_index = Index(prev_index.0 + to_index(entries.len()).0);
+        let last_term = entries.last().map_or(prev_term, |e| e.term);
+        let start = to_len(prev_index);
+        for (at, entry) in (start..).zip(entries) {
+            match self.log.get(at) {
+                // The same position and term: by Raft's log matching
+                // property, the same entry, and the same log before it.
+                Some(held) if held.term == entry.term => {}
+                Some(_) => todo!("B4: replace a conflicting suffix"),
+                None => self.log.push(entry),
+            }
+        }
+        // N38 POST: the log now agrees with the leader's up to the last
+        // entry the message carried, and what came before is untouched.
+        assert!(
+            self.term_at(last_match_index) == Some(last_term)
+                && self.term_at(prev_index) == Some(prev_term),
+            "member {}: N38",
+            self.id
+        );
+        self.send(
+            leader,
+            MessageCommand::AppendReply {
+                success: true,
+                last_match_index,
+            },
+        )
+    }
+
+    /// The leader's side of a successful `AppendReply`: `from` holds this
+    /// leader's log up to `last_match_index`. Replies may come late, twice
+    /// or out of order, so `matched` only ever rises (N27).
+    fn record_match(&mut self, from: NodeId, last_match_index: Index) {
+        assert_eq!(self.role, Role::Leader, "member {}: N27", self.id);
+        // O6: a follower cannot hold more of this term's log than the leader.
+        assert!(
+            last_match_index <= to_index(self.log.len()),
+            "member {}: O6: {from} matched {last_match_index} of {} entries",
+            self.id,
+            self.log.len()
+        );
+        let old = self.matched[&from];
+        let matched = old.max(last_match_index);
+        self.matched.insert(from, matched);
+        self.next.insert(from, Index(matched.0 + 1));
+        // N27 POST
+        assert!(
+            self.matched[&from] >= old && self.next[&from] == Index(self.matched[&from].0 + 1),
+            "member {}: N27",
+            self.id
+        );
+    }
+
     fn handle_message(&mut self, now: Ms, from: NodeId, message: Message<C>) -> Vec<Effect<C>> {
         // N19: a message from a stranger or from itself is a routing bug in the
         // node that runs this member.
@@ -266,13 +398,12 @@ impl<C: Clone + Eq> Member<C> {
         if message.term > self.term {
             self.adopt_term(message.term, now);
         } else if message.term < self.term {
-            // The message is stale. A vote request gets a refusal carrying our
-            // term; replies are dropped, and so, until B3, are heartbeats.
-            return match message.command {
-                MessageCommand::RequestVote { .. } => {
-                    vec![self.send_refusal(from, self.term, &message.command)]
-                }
-                _ => vec![],
+            // The message is stale. A request gets a refusal carrying our
+            // term; a reply is dropped.
+            return if message.command.is_request() {
+                vec![self.send_refusal(from, self.term, &message.command)]
+            } else {
+                vec![]
             };
         }
         // N20: higher terms were adopted and lower ones answered or dropped.
@@ -309,7 +440,11 @@ impl<C: Clone + Eq> Member<C> {
                     }
                 }
             }
-            MessageCommand::AppendEntries { .. } => {
+            MessageCommand::AppendEntries {
+                prev_index,
+                prev_term,
+                entries,
+            } => {
                 // N24: two leaders in one term is a safety violation.
                 assert_ne!(
                     self.role,
@@ -325,14 +460,19 @@ impl<C: Clone + Eq> Member<C> {
                 }
                 self.leader_hint = Some(from);
                 self.reset_election_deadline(now);
-                // B2 looks only at the term. The consistency check, the
-                // entries and the reply come with B3.
-                // TODO(N25): before deleting a conflicting suffix starting at
-                // position i, assert i > commit.
+                effects.push(self.accept_entries(from, prev_index, prev_term, entries));
             }
-            // Nobody sends one until B3, where the leader starts tracking
-            // what each follower holds.
-            MessageCommand::AppendReply { .. } => {}
+            MessageCommand::AppendReply {
+                success,
+                last_match_index,
+            } => {
+                // Only a leader tracks its followers. By N20 the reply is to
+                // a message this leader sent in this term.
+                if self.role == Role::Leader && success {
+                    self.record_match(from, last_match_index);
+                }
+                // B3: a refusal changes nothing yet.
+            }
         }
 
         effects
@@ -412,7 +552,37 @@ impl<C: Clone + Eq> Member<C> {
                 "member {id}: leader hint names stranger {hint}"
             );
         }
-        // TODO(N9, N10) once `commit`, `next` and `matched` exist.
+        // N10
+        if self.role == Role::Leader {
+            let len = to_index(self.log.len());
+            assert!(
+                self.next.keys().eq(self.peers_sorted())
+                    && self.matched.keys().eq(self.peers_sorted()),
+                "member {id}: N10: tracks {:?} for peers {:?}",
+                self.next.keys(),
+                self.peers
+            );
+            for (peer, &next) in &self.next {
+                let matched = self.matched[peer];
+                assert!(
+                    Index(1) <= next && next.0 <= len.0 + 1 && matched <= len && matched < next,
+                    "member {id}: N10: peer {peer} next {next} matched {matched} of {len}"
+                );
+            }
+        } else {
+            assert!(
+                self.next.is_empty() && self.matched.is_empty(),
+                "member {id}: N10: follower state kept by a {:?}",
+                self.role
+            );
+        }
+        // TODO(N9) once `commit` exists.
+    }
+
+    /// The peers in order, to compare with the keys of a `BTreeMap`.
+    #[cfg(any(test, debug_assertions, feature = "paranoid"))]
+    fn peers_sorted(&self) -> impl Iterator<Item = &NodeId> {
+        self.peers.iter().collect::<BTreeSet<_>>().into_iter()
     }
 
     #[cfg(any(test, debug_assertions, feature = "paranoid"))]
@@ -423,6 +593,7 @@ impl<C: Clone + Eq> Member<C> {
             role: self.role,
             log_len: self.log.len(),
             last_term: self.log.last().map(|e| e.term),
+            matched: self.matched.clone(),
         }
     }
 
@@ -451,6 +622,15 @@ impl<C: Clone + Eq> Member<C> {
                     self.log[before.log_len - 1].term,
                     last_term,
                     "member {id}: leader rewrote its log"
+                );
+            }
+        }
+        // N27: what a leader knows its followers hold only rises.
+        if before.role == Role::Leader && self.role == Role::Leader && self.term == before.term {
+            for (peer, old) in &before.matched {
+                assert!(
+                    self.matched[peer] >= *old,
+                    "member {id}: N27: matched for {peer} fell from {old}"
                 );
             }
         }
@@ -498,6 +678,8 @@ impl<C: Clone + Eq> Member<C> {
             election_deadline: None,
             role: Role::Follower,
             votes: BTreeSet::new(),
+            next: BTreeMap::new(),
+            matched: BTreeMap::new(),
         };
         // Spec 10.7: wait a full timeout before standing for election.
         member.reset_election_deadline(now);
@@ -543,14 +725,19 @@ impl<C: Clone + Eq> Member<C> {
             Input::Message { from, message } => {
                 effects.extend(self.handle_message(now, from, message));
             }
-            // B2: no member accepts a proposal yet, not even a leader (B3
-            // adds that). Each points at the leader it last heard from.
-            Input::Propose(_) => {
-                // O8
-                assert_ne!(self.leader_hint, Some(self.id));
-                effects.push(Effect::NotLeader {
-                    hint: self.leader_hint,
-                });
+            // A leader stores the command and sends it on at once; any
+            // other member points at the leader it last heard from.
+            Input::Propose(command) => {
+                if self.role == Role::Leader {
+                    self.append_entry(Payload::Command(command));
+                    effects.extend(self.send_append_to_all());
+                } else {
+                    // O8
+                    assert_ne!(self.leader_hint, Some(self.id));
+                    effects.push(Effect::NotLeader {
+                        hint: self.leader_hint,
+                    });
+                }
             }
         }
 
@@ -645,10 +832,36 @@ mod tests {
     }
 
     fn heartbeat() -> MessageCommand<u32> {
+        append(0, 0, vec![])
+    }
+
+    fn append(prev_index: u64, prev_term: u64, entries: Vec<Entry<u32>>) -> MessageCommand<u32> {
         MessageCommand::AppendEntries {
-            prev_index: Index(0),
-            prev_term: Term(0),
-            entries: vec![],
+            prev_index: Index(prev_index),
+            prev_term: Term(prev_term),
+            entries,
+        }
+    }
+
+    fn accepted(last_match_index: u64) -> MessageCommand<u32> {
+        MessageCommand::AppendReply {
+            success: true,
+            last_match_index: Index(last_match_index),
+        }
+    }
+
+    fn refused() -> MessageCommand<u32> {
+        MessageCommand::AppendReply {
+            success: false,
+            last_match_index: Index(0),
+        }
+    }
+
+    /// A command entry carrying `command`, from `term`.
+    fn entry(term: u64, command: u32) -> Entry<u32> {
+        Entry {
+            term: Term(term),
+            payload: Payload::Command(command),
         }
     }
 
@@ -776,6 +989,22 @@ mod tests {
                 let (from, to, message) = self.in_flight.remove(at).unwrap();
                 assert!(self.step(to, Input::Message { from, message }).is_empty());
             }
+        }
+
+        /// Takes every message in flight from `from` to `to` out of flight,
+        /// oldest first.
+        fn take(&mut self, from: u32, to: u32) -> Vec<Message<u32>> {
+            let (from, to) = (NodeId(from), NodeId(to));
+            let (taken, kept) = std::mem::take(&mut self.in_flight)
+                .into_iter()
+                .partition(|(f, t, _)| (*f, *t) == (from, to));
+            self.in_flight = kept;
+            taken.into_iter().map(|(_, _, m)| m).collect()
+        }
+
+        /// Every member's log, in id order.
+        fn logs(&self) -> Vec<&[Entry<u32>]> {
+            self.members.values().map(Member::log).collect()
         }
 
         fn leaders(&self) -> Vec<(NodeId, Term)> {
@@ -1183,12 +1412,16 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_heartbeat_is_dropped() {
+    fn a_stale_heartbeat_is_refused_with_our_term() {
         let mut n = member(5, None);
         let deadline = n.next_wake();
-        assert!(n.step(Ms(1_001), message(2, 3, heartbeat())).is_empty());
+        assert_eq!(
+            n.step(Ms(1_001), message(2, 3, heartbeat())),
+            [send(2, 5, refused())],
+            "B3: refused, where B2 dropped it"
+        );
         assert_eq!(n.leader_hint, None);
-        assert_eq!(n.next_wake(), deadline);
+        assert_eq!(n.next_wake(), deadline, "a stale leader resets nothing");
     }
 
     #[test]
@@ -1206,7 +1439,10 @@ mod tests {
         let mut n = member(0, None);
         let at = n.next_wake().unwrap();
         let _ = n.step(at, Input::Wake);
-        assert!(n.step(at, message(2, 1, heartbeat())).is_empty());
+        assert_eq!(
+            n.step(at, message(2, 1, heartbeat())),
+            [send(2, 1, accepted(0))]
+        );
         assert_eq!(n.role, Role::Follower);
         assert_eq!(n.leader_hint, Some(NodeId(2)));
         assert_eq!(n.voted_for, Some(NodeId(1)), "the vote stays cast");
@@ -1284,16 +1520,19 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_is_answered_with_the_leader_it_last_heard_from() {
-        let (mut g, leader) = Group::elected(3, 0);
-        for id in 1..=3 {
-            let hint = (id != leader).then_some(NodeId(leader));
-            assert_eq!(
-                g.step(NodeId(id), Input::Propose(7)),
-                [Effect::NotLeader { hint }],
-                "B2: not even the leader accepts a proposal yet"
-            );
-            assert!(g.get(id).log().is_empty());
+    fn a_proposal_to_a_follower_is_answered_with_the_leader_it_last_heard_from() {
+        for size in [3, 5] {
+            let (mut g, leader) = Group::elected(size, 0);
+            for id in (1..=size).filter(|&id| id != leader) {
+                assert_eq!(
+                    g.step(NodeId(id), Input::Propose(7)),
+                    [Effect::NotLeader {
+                        hint: Some(NodeId(leader))
+                    }]
+                );
+                assert!(g.get(id).log().is_empty());
+            }
+            assert!(g.in_flight.is_empty(), "a follower sends nothing on");
         }
         let mut fresh = member(0, None);
         assert_eq!(
@@ -1313,5 +1552,148 @@ mod tests {
     #[should_panic(expected = "stranger")]
     fn a_durable_vote_names_a_cluster_member() {
         let _ = member(2, Some(9));
+    }
+
+    // B3: copying the log.
+
+    #[test]
+    fn a_proposal_to_the_leader_reaches_every_log() {
+        for size in [1, 3, 5] {
+            let (mut g, leader) = Group::elected(size, 0);
+            assert!(g.step(NodeId(leader), Input::Propose(7)).is_empty());
+            assert!(g.step(NodeId(leader), Input::Propose(8)).is_empty());
+            assert_eq!(
+                g.in_flight.len(),
+                2 * (size as usize - 1),
+                "{size}: each proposal is sent on at once"
+            );
+            g.deliver_all();
+            let expected = [entry(1, 7), entry(1, 8)];
+            for (id, m) in &g.members {
+                assert_eq!(m.log(), expected, "{size}: member {id}");
+            }
+            let l = g.get(leader);
+            for peer in &l.peers {
+                assert_eq!((l.matched[peer], l.next[peer]), (Index(2), Index(3)));
+            }
+        }
+    }
+
+    #[test]
+    fn entries_sent_to_an_empty_log_are_taken_from_position_1() {
+        let mut n = member(1, None);
+        let effects = n.step(Ms(1_001), message(2, 1, append(0, 0, log(&[1, 1]))));
+        assert_eq!(effects, [send(2, 1, accepted(2))]);
+        assert_eq!(n.log(), log(&[1, 1]));
+        assert_eq!(n.leader_hint, Some(NodeId(2)));
+    }
+
+    #[test]
+    fn the_same_append_twice_changes_the_log_once_and_gets_the_same_reply() {
+        let mut n = member_with_log(2, None, &[1]);
+        let again = || message(3, 2, append(1, 1, vec![entry(2, 2), entry(2, 3)]));
+        let first = n.step(Ms(1_001), again());
+        let expected = [entry(1, 1), entry(2, 2), entry(2, 3)];
+        assert_eq!(n.log(), expected);
+        assert_eq!(n.step(Ms(1_002), again()), first);
+        assert_eq!(first, [send(3, 2, accepted(3))]);
+        assert_eq!(n.log(), expected);
+    }
+
+    #[test]
+    fn a_follower_without_the_entry_before_refuses() {
+        let mut n = member_with_log(2, None, &[1, 1]);
+        let deadline = n.next_wake();
+        // Missing position 3 altogether.
+        assert_eq!(
+            n.step(Ms(1_001), message(3, 3, append(3, 2, vec![entry(3, 4)]))),
+            [send(3, 3, refused())]
+        );
+        // Holds position 2, from another term.
+        assert_eq!(
+            n.step(Ms(1_002), message(3, 3, append(2, 2, vec![entry(3, 3)]))),
+            [send(3, 3, refused())]
+        );
+        assert_eq!(n.log(), log(&[1, 1]), "a refusal changes no entry");
+        assert_eq!(n.leader_hint, Some(NodeId(3)), "but the leader is real");
+        assert_ne!(n.next_wake(), deadline, "and resets the election timer");
+    }
+
+    #[test]
+    fn a_reply_delivered_twice_or_late_does_not_move_the_leader_back() {
+        let (mut g, leader) = Group::elected(3, 0);
+        let f = if leader == 1 { 2 } else { 1 };
+        let _ = g.step(NodeId(leader), Input::Propose(7));
+        g.deliver(leader, f);
+        let _ = g.step(NodeId(leader), Input::Propose(8));
+        g.deliver(leader, f);
+        let replies = g.take(f, leader);
+        assert_eq!(
+            replies.iter().map(|m| &m.command).collect::<Vec<_>>(),
+            [&accepted(1), &accepted(2)]
+        );
+        let leader_id = NodeId(leader);
+        let tracked = |g: &Group| {
+            let l = g.get(leader);
+            (l.matched[&NodeId(f)], l.next[&NodeId(f)])
+        };
+        let deliver = |g: &mut Group, m: &Message<u32>| {
+            let input = Input::Message {
+                from: NodeId(f),
+                message: m.clone(),
+            };
+            assert!(g.step(leader_id, input).is_empty());
+            tracked(g)
+        };
+        // The later reply first, then the earlier one, then the later again.
+        assert_eq!(deliver(&mut g, &replies[1]), (Index(2), Index(3)));
+        assert_eq!(deliver(&mut g, &replies[0]), (Index(2), Index(3)));
+        assert_eq!(deliver(&mut g, &replies[1]), (Index(2), Index(3)));
+        assert!(g.in_flight.iter().all(|(from, _, _)| *from == leader_id));
+    }
+
+    #[test]
+    fn a_lost_append_is_sent_again_with_the_next_heartbeat() {
+        let (mut g, leader) = Group::elected(3, 0);
+        let f = if leader == 1 { 2 } else { 1 };
+        let _ = g.step(NodeId(leader), Input::Propose(7));
+        assert_eq!(g.take(leader, f).len(), 1, "lost");
+        g.deliver_all();
+        g.time_out(leader);
+        let beats = g.take(leader, f);
+        assert_eq!(
+            beats,
+            [Message::new(Term(1), append(0, 0, vec![entry(1, 7)]))],
+            "the heartbeat carries what the follower lacks"
+        );
+        let others = g.take(leader, 6 - leader - f);
+        assert_eq!(others, [Message::new(Term(1), append(1, 1, vec![]))]);
+        g.in_flight
+            .push_back((NodeId(leader), NodeId(f), beats.into_iter().next().unwrap()));
+        g.deliver_all();
+        assert!(g.logs().iter().all(|l| *l == [entry(1, 7)]));
+    }
+
+    #[test]
+    fn a_leader_with_entries_starts_each_follower_after_its_own_last_entry() {
+        let mut g = Group::with_logs(&[(2, vec![1, 2]), (2, vec![1, 2]), (2, vec![1])], 4);
+        g.hold_off(2, Ms(10_000));
+        g.hold_off(3, Ms(10_000));
+        g.time_out(1);
+        g.deliver(1, 2);
+        g.deliver(2, 1);
+        assert_eq!(g.get(1).status().role, Role::Leader);
+        let l = g.get(1);
+        assert_eq!(l.next.values().collect::<Vec<_>>(), [&Index(3), &Index(3)]);
+        assert_eq!(
+            l.matched.values().collect::<Vec<_>>(),
+            [&Index(0), &Index(0)]
+        );
+        let beat = Message::new(Term(3), append(2, 2, vec![]));
+        assert_eq!(g.take(1, 2), std::slice::from_ref(&beat));
+        assert_eq!(
+            g.take(1, 3),
+            [Message::new(Term(3), vote_request(2, 2)), beat]
+        );
     }
 }
