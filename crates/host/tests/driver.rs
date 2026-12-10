@@ -19,7 +19,10 @@ fn plays_like_one_airport(seed: u64, scenario: &Scenario, config: RunConfig) -> 
     let mut sim = build(seed, scenario, config).unwrap();
     assert_eq!(sim.play(LIMIT), Ok(true), "seed {seed}: unfinished");
     // A heartbeat later the followers know everything is committed.
-    let settle = sim.now() + config.raft.heartbeat_interval + config.delay + config.delay;
+    let settle = sim.now()
+        + config.raft.heartbeat_interval
+        + config.network.max_delay
+        + config.network.max_delay;
     sim.run_until(settle).unwrap();
 
     let alone = scenario::run(scenario).unwrap();

@@ -91,6 +91,43 @@ pub enum TraceEvent<V> {
         /// Which life it is now in: 1 after its first restart.
         life: u32,
     },
+    /// The network dropped a message: lost on the way as it was sent, or
+    /// found its link blocked when it fell due.
+    Dropped {
+        /// The sender.
+        from: NodeId,
+        /// The address it was sent to.
+        to: NodeId,
+        /// What the message was, in one line.
+        message: String,
+        /// Why it was dropped.
+        why: DropReason,
+    },
+    /// The network will deliver a message a second time, after a delay of
+    /// its own. Recorded straight after the message was sent.
+    Duplicated {
+        /// The sender.
+        from: NodeId,
+        /// The address it was sent to.
+        to: NodeId,
+        /// What the message was, in one line.
+        message: String,
+    },
+    /// The link from one node to another was blocked: messages on it are
+    /// dropped when they fall due. The other direction is untouched.
+    Blocked {
+        /// The sending end of the link.
+        from: NodeId,
+        /// The receiving end.
+        to: NodeId,
+    },
+    /// A blocked link was opened again.
+    Unblocked {
+        /// The sending end of the link.
+        from: NodeId,
+        /// The receiving end.
+        to: NodeId,
+    },
     /// After a step, a node's view differed from the one before: for a
     /// replica, its role or election term changed.
     Changed {
@@ -129,8 +166,42 @@ impl<V: fmt::Display> fmt::Display for TraceEvent<V> {
             TraceEvent::Restarted { node, life } => {
                 write!(f, "node {node} restarted, life {life}")
             }
+            TraceEvent::Dropped {
+                from,
+                to,
+                message,
+                why,
+            } => write!(f, "node {from} -> node {to}  dropped ({why}) {message}"),
+            TraceEvent::Duplicated { from, to, message } => {
+                write!(f, "node {from} -> node {to}  duplicated {message}")
+            }
+            TraceEvent::Blocked { from, to } => {
+                write!(f, "link node {from} -> node {to} blocked")
+            }
+            TraceEvent::Unblocked { from, to } => {
+                write!(f, "link node {from} -> node {to} unblocked")
+            }
             TraceEvent::Changed { node, view } => write!(f, "node {node} is now {view}"),
         }
+    }
+}
+
+/// Why the network dropped a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropReason {
+    /// Lost on the way, by chance, as it was sent.
+    Lost,
+    /// Its link was blocked when it fell due.
+    Blocked,
+}
+
+impl fmt::Display for DropReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DropReason::Lost => "lost",
+            DropReason::Blocked => "link blocked",
+        })
     }
 }
 
@@ -296,6 +367,66 @@ mod tests {
             },
         );
         trace
+    }
+
+    /// A trace of the network's faults.
+    fn faults() -> Trace<u32> {
+        let (one, two) = (NodeId(1), NodeId(2));
+        let mut trace = Trace::default();
+        trace.push(
+            Ms(1),
+            TraceEvent::Dropped {
+                from: one,
+                to: two,
+                message: "hello".into(),
+                why: DropReason::Lost,
+            },
+        );
+        trace.push(
+            Ms(2),
+            TraceEvent::Duplicated {
+                from: one,
+                to: two,
+                message: "hello".into(),
+            },
+        );
+        trace.push(Ms(3), TraceEvent::Blocked { from: two, to: one });
+        trace.push(
+            Ms(4),
+            TraceEvent::Dropped {
+                from: two,
+                to: one,
+                message: "bye".into(),
+                why: DropReason::Blocked,
+            },
+        );
+        trace.push(Ms(5), TraceEvent::Unblocked { from: two, to: one });
+        trace
+    }
+
+    #[test]
+    fn network_faults_print_as_lines_and_as_json() {
+        let text = faults().to_string();
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "        1 ms  node 1 -> node 2  dropped (lost) hello",
+                "        2 ms  node 1 -> node 2  duplicated hello",
+                "        3 ms  link node 2 -> node 1 blocked",
+                "        4 ms  node 2 -> node 1  dropped (link blocked) bye",
+                "        5 ms  link node 2 -> node 1 unblocked",
+            ]
+        );
+        assert_eq!(
+            faults().to_json(),
+            concat!(
+                r#"[{"at":1,"event":"dropped","from":1,"to":2,"message":"hello","why":"lost"},"#,
+                r#"{"at":2,"event":"duplicated","from":1,"to":2,"message":"hello"},"#,
+                r#"{"at":3,"event":"blocked","from":2,"to":1},"#,
+                r#"{"at":4,"event":"dropped","from":2,"to":1,"message":"bye","why":"blocked"},"#,
+                r#"{"at":5,"event":"unblocked","from":2,"to":1}]"#,
+            )
+        );
     }
 
     #[test]

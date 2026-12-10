@@ -23,8 +23,11 @@ use serde::Serialize;
 /// Both functions only read (H16): they take shared references, so recording
 /// a trace cannot change the run.
 ///
+/// Its messages can be cloned, so that the `Sim`'s network can deliver one
+/// twice.
+///
 /// [`Sim`]: crate::sim::Sim
-pub trait Observe: Node {
+pub trait Observe: Node<Message: Clone> {
     /// A small summary of the node's state, read through its accessors. The
     /// trace records it each time it differs from the one before.
     type View: Clone + PartialEq + fmt::Debug + fmt::Display + Serialize;

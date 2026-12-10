@@ -5,6 +5,7 @@
 use det::{Config, Durable, Ms, NodeId, Term};
 use host::{
     airport::AirportConfig,
+    network::NetworkConfig,
     node::Replica,
     seeds::{Seeds, Stream},
     sim::Sim,
@@ -33,5 +34,5 @@ pub fn group(seed: u64, size: u32) -> Sim<Replica> {
                 .expect("the demo airport is valid")
         })
         .collect();
-    Sim::new(seeds, DELAY, replicas)
+    Sim::new(seeds, NetworkConfig::fixed(DELAY), replicas)
 }
