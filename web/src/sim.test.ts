@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import * as wasmModule from "./wasm/airport_sim_wasm.js";
-import init, { demoScenario, runScenario } from "./wasm/airport_sim_wasm.js";
-import type { AirportConfig, RunResult } from "./sim";
+import init, { demoScenario, runScenario, runTrial } from "./wasm/airport_sim_wasm.js";
+import type { AirportConfig, Replay, RunResult } from "./sim";
 import { buildTimeline } from "./timeline";
 
 beforeAll(async () => {
@@ -50,13 +50,44 @@ test("runScenario reports an invalid airport", () => {
   expect(() => runScenario(noRunways)).toThrow("invalid airport");
 });
 
+test("runTrial replays a replicated run with everything the replica view needs", () => {
+  const replay = JSON.parse(runTrial(3n, "rough")) as Replay;
+  expect([replay.seed, replay.level, replay.replicas]).toEqual(["3", "rough", 3]);
+  expect(replay.start.map((s) => [s.node, s.view.kind])).toEqual([
+    [0, "driver"],
+    [1, "replica"],
+    [2, "replica"],
+    [3, "replica"],
+  ]);
+  expect(replay.end).toMatchObject({ outcome: "passed", answered: 120, commands: 120 });
+  const events = new Set(replay.trace.map((r) => r.event));
+  for (const event of ["sent", "requested", "delivered", "received", "dropped", "changed", "applied", "healed"]) {
+    expect(events.has(event as never)).toBe(true);
+  }
+  // The trace is in time order, and the replicas end having applied the same
+  // entries, with the same fingerprint.
+  expect(replay.trace.every((r, i) => i === 0 || replay.trace[i - 1]!.at <= r.at)).toBe(true);
+  const ends = [1, 2, 3].map((node) => {
+    const views = replay.trace.flatMap((r) => (r.event === "changed" && r.node === node ? [r.view] : []));
+    const last = views.at(-1);
+    return last?.kind === "replica" ? [last.applied, last.fingerprint] : undefined;
+  });
+  expect(ends[0]![0]).toBeGreaterThanOrEqual(120);
+  expect(ends[1]).toEqual(ends[0]!);
+  expect(ends[2]).toEqual(ends[0]!);
+});
+
+test("runTrial reports an unknown level", () => {
+  expect(() => runTrial(1n, "stormy")).toThrow("stormy is not a level");
+});
+
 // A new export must be a deliberate change.
 test("the WebAssembly module exports exactly the documented functions", () => {
   const functions = Object.entries(wasmModule)
     .filter(([, value]) => typeof value === "function")
     .map(([name]) => name)
     .sort();
-  expect(functions).toEqual(["default", "demoScenario", "initSync", "runScenario"]);
+  expect(functions).toEqual(["default", "demoScenario", "initSync", "runScenario", "runTrial"]);
 });
 
 test("the timeline accounts for every movement and closure", () => {

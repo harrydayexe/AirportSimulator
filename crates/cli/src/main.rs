@@ -10,7 +10,7 @@ use host::airport::Output;
 use host::airport::scenario::RunResult;
 use host::faults::Level;
 use host::run::Report;
-use host::trial::Trial;
+use host::trial::{Replay, Trial};
 
 const USAGE: &str = "\
 usage: airport-sim <command> [options]
@@ -46,7 +46,8 @@ options for seeds:
 
 options for replay:
   --trace         print everything that happened in the run before its report
-  --json          print only the trace, as JSON
+  --json          print only the replay as JSON: the nodes as they started,
+                  the trace and how the run ended, as the web app gets it
 ";
 
 /// How often a sweep of seeds says how far it has got.
@@ -314,12 +315,17 @@ fn failed(trial: &Trial, first: u64, ended: &Result<Report, String>) -> String {
 fn replay(options: &Options) -> Printed {
     let trial = trial(options.demo.seed, options);
     let (mut sim, schedule, answer) = trial.build();
-    sim.set_tracing(options.trace || options.json);
+    let start = if options.trace || options.json {
+        Replay::watch(&mut sim)
+    } else {
+        Vec::new()
+    };
     let ended = unless_stopped(|| sim.finish(&schedule, &answer));
     let passed = ended.as_ref().is_ok_and(Report::passed);
     if options.json {
+        let ended = ended.as_ref().map_err(String::as_str);
         return Printed {
-            text: sim.trace().to_json() + "\n",
+            text: Replay::new(&trial, start, &sim, ended).to_json() + "\n",
             passed,
         };
     }
@@ -703,7 +709,8 @@ mod tests {
         ]))
         .unwrap();
         assert!(json.passed);
-        assert!(json.text.starts_with("[{\"at\":0,"), "{}", &json.text[..80]);
+        // The replay the browser gets for the same trial.
+        assert_eq!(json.text, host::replay_json(2, "calm").unwrap() + "\n");
     }
 
     #[test]

@@ -44,7 +44,8 @@ fn an_election_prints_as_readable_lines_and_as_json() {
     assert_eq!(text.lines().count(), trace.records().len());
 
     // Exactly one replica became leader, and the trace says so in words.
-    let leaders: Vec<_> = trace
+    // Its view changes again while it leads, as its log and commit grow.
+    let mut leaders: Vec<_> = trace
         .records()
         .iter()
         .filter_map(|record| match &record.event {
@@ -54,6 +55,7 @@ fn an_election_prints_as_readable_lines_and_as_json() {
             _ => None,
         })
         .collect();
+    leaders.dedup();
     assert_eq!(leaders.len(), 1, "{leaders:?}");
     let (leader, term) = leaders[0];
     assert!(text.contains(&format!("node {leader} is now leader in term {term}")));
