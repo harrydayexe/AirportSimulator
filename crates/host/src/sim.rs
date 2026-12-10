@@ -9,6 +9,7 @@ use crate::{
     checker::{Checker, Failure, Violation},
     clock::Clock,
     event::Event,
+    faults::Schedule,
     host::SimHost,
     network::{Fate, Network, NetworkConfig},
     observe::Observe,
@@ -291,8 +292,43 @@ impl<N: Observe> Sim<N> {
                     self.record(TraceEvent::Unblocked { from, to });
                 }
             }
+            Event::Heal => self.heal(),
         }
         true
+    }
+
+    /// End every fault: restart every crashed node, open every blocked link,
+    /// and make the network calm.
+    fn heal(&mut self) {
+        self.record(TraceEvent::Healed);
+        let crashed: Vec<NodeId> = self
+            .hosts
+            .iter()
+            .filter(|(_, host)| !host.is_running())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in crashed {
+            self.restart(id);
+        }
+        let blocked: Vec<(NodeId, NodeId)> = self.network.blocked().collect();
+        for (from, to) in blocked {
+            self.network.unblock(from, to);
+            self.record(TraceEvent::Unblocked { from, to });
+        }
+        self.network.set_config(NetworkConfig::calm());
+    }
+
+    /// Start a fault schedule: set the network to the schedule's settings
+    /// now, and add every one of its faults to the queue.
+    ///
+    /// # Panics
+    /// If a fault is earlier than now, or names a node that is not one of
+    /// this run's (H3).
+    pub fn add_schedule(&mut self, schedule: &Schedule) {
+        self.set_network(schedule.network);
+        for &(at, fault) in &schedule.faults {
+            self.inject(at, fault.into());
+        }
     }
 
     /// Crash a node: its host keeps its durable state and throws the rest
@@ -1037,6 +1073,80 @@ mod tests {
             [(Ms(20), 1), (Ms(120), 3)]
         );
         assert_eq!(sim.network().config(), NetworkConfig::fixed(Ms(50)));
+    }
+
+    #[test]
+    fn a_heal_restarts_every_crashed_node_opens_every_link_and_calms_the_network() {
+        let hosts = vec![restartable(1, 2, Some(10)), restartable(2, 1, None)];
+        let lossy = NetworkConfig {
+            loss: Permille::CERTAIN,
+            ..NetworkConfig::fixed(Ms(5))
+        };
+        let mut sim = Sim::with_hosts(Seeds::new(1), lossy, hosts);
+        sim.set_tracing(true);
+        sim.inject(Ms(1), Event::Crash { node: NodeId(2) });
+        sim.inject(Ms(2), block(1, 2));
+        sim.inject(Ms(3), block(2, 1));
+        sim.inject(Ms(20), Event::Heal);
+        sim.run_until(Ms(20)).unwrap();
+        assert_eq!(
+            lines(&sim)[3..],
+            [
+                "       10 ms  node 1 woken",
+                "       10 ms  node 1 -> node 2  sent number 0",
+                "       10 ms  node 1 -> node 2  dropped (lost) number 0",
+                "       20 ms  healed: every node up, every link open, network calm",
+                "       20 ms  node 2 restarted, life 1",
+                "       20 ms  link node 1 -> node 2 unblocked",
+                "       20 ms  link node 2 -> node 1 unblocked",
+            ]
+        );
+        assert!(sim.is_running(NodeId(2)));
+        assert_eq!(sim.network().blocked().count(), 0);
+        assert_eq!(sim.network().config(), NetworkConfig::calm());
+    }
+
+    #[test]
+    fn a_heal_with_nothing_to_mend_only_calms_the_network() {
+        let sim = on_network(NetworkConfig::fixed(Ms(5)), 1, vec![(0, Event::Heal)]);
+        assert_eq!(
+            lines(&sim)[0],
+            "        0 ms  healed: every node up, every link open, network calm"
+        );
+        assert!(
+            !lines(&sim)
+                .iter()
+                .any(|l| l.contains("restarted") || l.contains("unblocked"))
+        );
+        assert_eq!(sim.network().config(), NetworkConfig::calm());
+    }
+
+    #[test]
+    fn a_schedule_sets_the_network_and_queues_its_faults() {
+        use crate::faults::{Level, Schedule};
+        let hosts = vec![restartable(1, 2, Some(10)), restartable(2, 1, None)];
+        let mut sim = Sim::with_hosts(Seeds::new(4), NetworkConfig::fixed(Ms(5)), hosts);
+        let schedule = Schedule::generate(
+            &sim.seeds(),
+            Level::Hostile,
+            &[NodeId(1), NodeId(2)],
+            &[],
+            Ms(10_000),
+        );
+        sim.add_schedule(&schedule);
+        assert_eq!(sim.network().config(), Level::Hostile.network());
+        assert!(schedule.faults.len() > 3);
+        sim.set_tracing(true);
+        sim.run_until(Ms(10_000)).unwrap();
+        let healed = sim
+            .trace()
+            .records()
+            .iter()
+            .position(|r| r.event == TraceEvent::Healed)
+            .unwrap();
+        assert_eq!(sim.trace().records()[healed].at, Ms(10_000));
+        assert!(sim.is_running(NodeId(1)) && sim.is_running(NodeId(2)));
+        assert_eq!(sim.network().config(), NetworkConfig::calm());
     }
 
     #[test]

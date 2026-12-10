@@ -128,6 +128,10 @@ pub enum TraceEvent<V> {
         /// The receiving end.
         to: NodeId,
     },
+    /// The end of a fault schedule: every crashed node is restarted, every
+    /// link opened and the network made calm. Each restart and each link
+    /// opened follows as a record of its own.
+    Healed,
     /// After a step, a node's view differed from the one before: for a
     /// replica, its role or election term changed.
     Changed {
@@ -180,6 +184,9 @@ impl<V: fmt::Display> fmt::Display for TraceEvent<V> {
             }
             TraceEvent::Unblocked { from, to } => {
                 write!(f, "link node {from} -> node {to} unblocked")
+            }
+            TraceEvent::Healed => {
+                f.write_str("healed: every node up, every link open, network calm")
             }
             TraceEvent::Changed { node, view } => write!(f, "node {node} is now {view}"),
         }
@@ -400,6 +407,7 @@ mod tests {
                 why: DropReason::Blocked,
             },
         );
+        trace.push(Ms(5), TraceEvent::Healed);
         trace.push(Ms(5), TraceEvent::Unblocked { from: two, to: one });
         trace
     }
@@ -414,6 +422,7 @@ mod tests {
                 "        2 ms  node 1 -> node 2  duplicated hello",
                 "        3 ms  link node 2 -> node 1 blocked",
                 "        4 ms  node 2 -> node 1  dropped (link blocked) bye",
+                "        5 ms  healed: every node up, every link open, network calm",
                 "        5 ms  link node 2 -> node 1 unblocked",
             ]
         );
@@ -424,6 +433,7 @@ mod tests {
                 r#"{"at":2,"event":"duplicated","from":1,"to":2,"message":"hello"},"#,
                 r#"{"at":3,"event":"blocked","from":2,"to":1},"#,
                 r#"{"at":4,"event":"dropped","from":2,"to":1,"message":"bye","why":"blocked"},"#,
+                r#"{"at":5,"event":"healed"},"#,
                 r#"{"at":5,"event":"unblocked","from":2,"to":1}]"#,
             )
         );

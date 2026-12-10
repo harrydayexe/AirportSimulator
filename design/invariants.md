@@ -219,6 +219,12 @@ H1, H3 to H5, H7 to H9, H11, H13 and H16 to H20 are asserted or held by construc
 | N2 | `Network::block`, `Sim::inject` | PRE | A link joins two different nodes: a node never sends to itself (H4), so there is no link from a node to itself to block. |
 | N3 | `Sim` | INV | The network decides by address alone, never by the kind of node at either end or by what a message holds: `Network` is given no message and no node. Whether a link is blocked is decided when a message falls due, not when it is sent. Held by construction. |
 
+### `faults.rs` (spec ticket C5)
+
+| ID | Function | Kind | Invariant |
+|---|---|---|---|
+| F1 | `Schedule::generate` | POST | Every fault makes sense at its time: a schedule never crashes a crashed replica, restarts a running one, blocks a blocked link or opens an open one, and its faults are in time order. Only replicas crash. The last fault is the one `Heal`, at `heal_at`, and every other is earlier. At the rough level, never more than one replica is crashed or cut off at once. Asserted as each fault is added; the `Sim` itself still treats a crash of a crashed node or a restart of a running one as a bug (C3). |
+
 ### Checkers (spec piece E)
 
 These are not assertions in the code they check. They run in the `Sim` after every event, see each replica only through its read-only accessors, and stop the run with a `Failure` (seed, simulated time, rule) when broken. Each has a unit test that feeds it a broken state.
