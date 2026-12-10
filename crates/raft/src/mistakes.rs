@@ -1,4 +1,5 @@
-//! Deliberate mistakes, compiled only for tests (spec ticket E4).
+//! Deliberate mistakes, compiled only with the `mistakes` feature: the
+//! host's tests and builds made on purpose to show one (spec ticket E4).
 //!
 //! Each [`Mistake`] breaks the member in one well-known way. The host's
 //! tests switch them on one at a time and run seeds until a checker catches
