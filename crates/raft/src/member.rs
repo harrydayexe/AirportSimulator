@@ -854,6 +854,15 @@ impl<C: Clone + Eq> Member<C> {
         };
         // Spec 10.7: wait a full timeout before standing for election.
         member.reset_election_deadline(now);
+        // N18 POST: whatever the member was before a crash, it comes back a
+        // follower that knows of no leader and has committed nothing (B6).
+        assert!(
+            member.role == Role::Follower
+                && member.votes.is_empty()
+                && member.leader_hint.is_none()
+                && member.commit == Index(0),
+            "member {id}: N18"
+        );
         #[cfg(any(test, debug_assertions, feature = "paranoid"))]
         member.check_invariants();
         member
@@ -1198,14 +1207,70 @@ mod tests {
         fn crash(&mut self, id: u32) {
             let id = NodeId(id);
             let old = self.members.remove(&id).unwrap();
-            let peers = old.peers.clone();
+            let (peers, term, vote, log) =
+                (old.peers.clone(), old.term, old.voted_for, old.log.clone());
             let durable = old.into_durable();
+            // N37: exactly the durable state, and nothing else.
+            assert_eq!(durable, Durable::new(term, vote, log.clone()));
             let restarts = self.restarts.entry(id).or_default();
             *restarts += 1;
             let rng = Rng::new(self.seed * 100 + u64::from(id.0) + 10_000 * *restarts);
             let member = Member::new(id, peers, Config::default(), durable, rng, self.now);
+            // B6: a follower with nothing committed, that remembers its
+            // term, its vote in that term and its whole log.
+            assert_eq!(member.status(), status(Role::Follower, term.0, 0));
+            assert_eq!((member.voted_for, member.log()), (vote, log.as_slice()));
             self.members.insert(id, member);
             self.committed.remove(&id);
+        }
+
+        /// Moves time on to the earliest deadline of any member, and wakes
+        /// that member. Does nothing if no member has a deadline (a group of
+        /// one whose member leads).
+        fn wake_earliest(&mut self) {
+            let Some((at, id)) = self
+                .members
+                .iter()
+                .filter_map(|(&id, m)| Some((m.next_wake()?, id)))
+                .min()
+            else {
+                return;
+            };
+            self.now = self.now.max(at);
+            assert!(self.step(id, Input::Wake).is_empty());
+        }
+
+        /// Whether one leader, in the latest term, has a log that every
+        /// member holds, has committed and has handed over in its current
+        /// life.
+        fn settled(&self) -> bool {
+            let Some(leader) = self
+                .members
+                .values()
+                .filter(|m| m.role == Role::Leader)
+                .max_by_key(|m| m.term)
+            else {
+                return false;
+            };
+            self.members.iter().all(|(id, m)| {
+                m.term == leader.term
+                    && m.log() == leader.log()
+                    && to_len(m.commit) == m.log.len()
+                    && self.committed_by(id.0).len() == m.log.len()
+            })
+        }
+
+        /// With nothing lost from now on, delivers everything and wakes
+        /// whoever is due until the group has [`Self::settled`].
+        fn settle(&mut self) {
+            for _ in 0..1_000 {
+                self.deliver_all();
+                if self.settled() {
+                    return;
+                }
+                self.wake_earliest();
+            }
+            panic!("seed {}: the group never settled", self.seed);
         }
 
         /// Moves time on to `id`'s own deadline (if it is later than now)
@@ -2461,6 +2526,185 @@ mod tests {
                     assert_eq!(g.committed_by(id), full, "{size} {seed}: {id}");
                 }
             }
+        }
+    }
+
+    // B6: surviving a crash. A crash is `into_durable` then `Member::new`
+    // (see `Group::crash`, which also checks what a rebuilt member keeps).
+
+    #[test]
+    fn rebuilding_a_member_keeps_exactly_its_durable_state() {
+        let durable = || Durable::new(Term(4), Some(NodeId(3)), log(&[1, 2, 4]));
+        let n = Member::new(
+            NodeId(1),
+            vec![NodeId(2), NodeId(3)],
+            Config::default(),
+            durable(),
+            Rng::new(1),
+            Ms(5),
+        );
+        assert_eq!(n.status(), status(Role::Follower, 4, 0));
+        assert_eq!(n.into_durable(), durable());
+    }
+
+    #[test]
+    fn a_member_that_voted_and_restarted_refuses_another_candidate_in_that_term() {
+        let mut n = member(0, None);
+        assert_eq!(
+            n.step(Ms(1_001), message(2, 1, vote_request(0, 0))),
+            [send(2, 1, GRANTED)]
+        );
+        let peers = n.peers.clone();
+        let mut n = Member::new(
+            NodeId(1),
+            peers,
+            Config::default(),
+            n.into_durable(),
+            Rng::new(8),
+            Ms(1_002),
+        );
+        assert!(
+            n.step(Ms(1_003), message(3, 1, vote_request(0, 0)))
+                .is_empty()
+        );
+        assert_eq!(n.voted_for, Some(NodeId(2)));
+        // The candidate it voted for may ask again, and is answered again.
+        assert_eq!(
+            n.step(Ms(1_004), message(2, 1, vote_request(0, 0))),
+            [send(2, 1, GRANTED)]
+        );
+    }
+
+    #[test]
+    fn a_leader_that_restarts_does_not_believe_it_still_leads() {
+        for size in [1, 3, 5] {
+            let (mut g, leader) = Group::elected(size, 0);
+            let _ = g.step(NodeId(leader), Input::Propose(7));
+            g.deliver_all();
+            let before = g.get(leader).log().to_vec();
+            let heartbeat = g.get(leader).next_wake();
+            g.crash(leader);
+            let n = g.get(leader);
+            assert_eq!(n.status(), status(Role::Follower, 1, 0), "{size}");
+            assert_eq!(n.log(), before);
+            assert!(n.next_wake() > heartbeat, "{size}: no heartbeat to send");
+            // It answers proposals as a follower that knows of no leader.
+            assert_eq!(
+                g.step(NodeId(leader), Input::Propose(8)),
+                [Effect::NotLeader { hint: None }]
+            );
+            // Woken when its old heartbeat was due, it sends nothing.
+            if let Some(at) = heartbeat {
+                g.now = g.now.max(at);
+                assert!(g.step(NodeId(leader), Input::Wake).is_empty());
+                assert!(g.in_flight.is_empty(), "{size}");
+            }
+            g.settle();
+        }
+    }
+
+    #[test]
+    fn a_restarted_follower_hands_over_every_entry_again_from_position_1() {
+        for size in [3, 5] {
+            let (mut g, leader) = Group::elected(size, 0);
+            for command in 1..=3 {
+                let _ = g.step(NodeId(leader), Input::Propose(command));
+            }
+            g.deliver_all();
+            g.time_out(leader);
+            g.deliver_all();
+            let full = g.get(leader).log().to_vec();
+            assert_eq!(full.len(), 4);
+            let f = followers(size, leader)[0];
+            assert_eq!(g.committed_by(f), full, "{size}");
+
+            g.crash(f);
+            assert!(g.committed_by(f).is_empty());
+            // The group checks that it starts again from 1, in order.
+            g.time_out(leader);
+            g.deliver_all();
+            assert_eq!(g.committed_by(f), full, "{size}");
+            assert_eq!(g.get(f).status(), status(Role::Follower, 1, 4));
+        }
+    }
+
+    #[test]
+    fn a_group_of_one_that_restarts_commits_its_whole_log_again() {
+        let (mut g, _) = Group::elected(1, 0);
+        let _ = g.step(NodeId(1), Input::Propose(7));
+        g.crash(1);
+        assert!(g.committed_by(1).is_empty());
+        g.time_out(1);
+        assert_eq!(g.committed_by(1), [noop(1), entry(1, 7), noop(2)]);
+    }
+
+    /// A group of `size` through a few hundred events drawn from `seed`:
+    /// messages delivered in any order, lost, proposals to whoever leads,
+    /// timers, and crashes of any member at any point. Then nothing more is
+    /// lost and the group settles.
+    fn run_with_crashes(size: u32, seed: u64) -> Group {
+        let mut g = Group::new(size, seed);
+        let mut rng = Rng::new(seed + 1_000);
+        let mut command = 0;
+        for _ in 0..400 {
+            let in_flight = u64::try_from(g.in_flight.len()).unwrap();
+            match rng.below(20) {
+                0..=9 if in_flight > 0 => {
+                    let at = usize::try_from(rng.below(in_flight)).unwrap();
+                    let (from, to, message) = g.in_flight.remove(at).unwrap();
+                    assert!(g.step(to, Input::Message { from, message }).is_empty());
+                }
+                10 if in_flight > 0 => {
+                    let at = usize::try_from(rng.below(in_flight)).unwrap();
+                    let _ = g.in_flight.remove(at);
+                }
+                11..=13 => {
+                    let leader = g
+                        .members
+                        .iter()
+                        .filter(|(_, m)| m.role == Role::Leader)
+                        .max_by_key(|(_, m)| m.term)
+                        .map(|(&id, _)| id);
+                    if let Some(leader) = leader {
+                        command += 1;
+                        assert!(g.step(leader, Input::Propose(command)).is_empty());
+                    }
+                }
+                14 => {
+                    let id = u32::try_from(1 + rng.below(u64::from(size))).unwrap();
+                    g.crash(id);
+                }
+                _ => g.wake_earliest(),
+            }
+        }
+        g.settle();
+        g
+    }
+
+    #[test]
+    fn members_rebuilt_at_any_point_still_agree_and_catch_up() {
+        for size in [1, 3, 5] {
+            let mut crashes = 0;
+            let mut committed = 0;
+            for seed in 0..40 {
+                let g = run_with_crashes(size, seed);
+                crashes += g.restarts.values().sum::<u64>();
+                // Every member's log is the leader's, and every entry of it
+                // was handed over by every member in its current life.
+                let log = g.members.values().next().unwrap().log();
+                assert_eq!(g.agreed, log, "{size} {seed}");
+                committed += g
+                    .agreed
+                    .iter()
+                    .filter(|e| matches!(e.payload, Payload::Command(_)))
+                    .count();
+            }
+            assert!(crashes > 100, "{size}: only {crashes} crashes");
+            // Not a run that did nothing: commands got through the crashes.
+            assert!(
+                committed > 40,
+                "{size}: only {committed} commands committed"
+            );
         }
     }
 }
