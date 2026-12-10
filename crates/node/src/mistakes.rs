@@ -1,4 +1,5 @@
-//! Deliberate mistakes, compiled only for tests (spec ticket E4).
+//! Deliberate mistakes, compiled only with the `mistakes` feature: the
+//! host's tests and builds made on purpose to show one (spec ticket E4).
 //!
 //! Each [`Mistake`] breaks the replica or the group client in one
 //! well-known way; `raft::mistakes` holds those of the Raft member. The
