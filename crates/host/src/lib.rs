@@ -21,9 +21,11 @@ pub use raft;
 pub mod clock;
 pub mod event;
 pub mod host;
+pub mod observe;
 pub mod queue;
 pub mod seeds;
 pub mod sim;
+pub mod trace;
 
 use airport::scenario::{self, RunResult, Scenario};
 

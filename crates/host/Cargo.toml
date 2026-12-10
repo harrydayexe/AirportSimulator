@@ -12,6 +12,7 @@ airport.workspace = true
 raft.workspace = true
 node.workspace = true
 det.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]

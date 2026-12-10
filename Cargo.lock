@@ -55,6 +55,7 @@ dependencies = [
  "det",
  "node",
  "raft",
+ "serde",
  "serde_json",
 ]
 
