@@ -18,9 +18,7 @@ const RUN: Ms = Ms(1_000);
 fn run(seed: u64, tracing: bool) -> Sim<Replica> {
     let mut sim = group(seed, 3);
     sim.set_tracing(tracing);
-    while sim.next_event_at().is_some_and(|at| at <= RUN) {
-        assert!(sim.step());
-    }
+    sim.run_until(RUN).unwrap();
     sim
 }
 

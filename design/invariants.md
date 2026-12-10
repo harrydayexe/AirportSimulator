@@ -184,7 +184,7 @@ S2 is retired: `Seeds::child` was removed with the nested hosts. Every generator
 
 ### `sim.rs`, `host.rs` and the nodes (spec tickets A3, C2, C3, D1 to D4)
 
-H1, H3, H4, H5, H16 and H17 are asserted or held by construction today. The rest are for when the code lands.
+H1, H3, H4, H5 and H16 to H18 are asserted or held by construction today. The rest are for when the code lands.
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
@@ -205,6 +205,15 @@ H1, H3, H4, H5, H16 and H17 are asserted or held by construction today. The rest
 | H15 | `SimHost` | INV | A host holds no clock, no queue and no reference to another host. Anything involving order or more than one node is the `Sim`'s. |
 | H16 | `Sim` trace (C6) | INV | Recording the trace does not change the run. The `Sim` reads a node for the trace only through `Observe::view` and `Observe::describe`, which take shared references, and draws no random numbers for it. A run with the trace on ends in the same state as one with it off (test `the_trace_does_not_change_the_run`). |
 | H17 | `Trace::push` (C6) | PRE | Records are added in time order: `at` is not earlier than the last record's. |
+| H18 | `Sim::step` (E1a) | POST | Once a checker has failed the run, the `Sim` does nothing more: every later `step` returns the same `Failure` without popping an event or moving the clock. |
+
+### Checkers (spec piece E)
+
+These are not assertions in the code they check. They run in the `Sim` after every event, see each replica only through its read-only accessors, and stop the run with a `Failure` (seed, simulated time, rule) when broken. Each has a unit test that feeds it a broken state.
+
+| ID | Checker | Rule |
+|---|---|---|
+| CH1 | `OneLeaderPerTerm` (E1a) | No two members of one Raft group are ever leader in the same election term, across the whole run. A group is told apart by its members (a replica and its peers), so separate groups in one run keep separate terms. |
 
 ## 7. `airport` crate
 

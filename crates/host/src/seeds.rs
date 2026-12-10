@@ -53,6 +53,13 @@ impl Seeds {
         Self { root }
     }
 
+    /// The one number the run's generators all come from: the seed a failure
+    /// is reported with, and the one that replays the run.
+    #[must_use]
+    pub fn root(&self) -> u64 {
+        self.root
+    }
+
     /// A fresh generator for `stream`. The same root and stream always give
     /// the same generator, whatever else has been asked for before.
     #[must_use]

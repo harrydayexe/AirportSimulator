@@ -6,6 +6,7 @@ use det::{Ms, NodeId};
 use node::{Effect, Input};
 
 use crate::{
+    checker::{Checker, Failure, Violation},
     clock::Clock,
     event::Event,
     host::SimHost,
@@ -30,6 +31,10 @@ use crate::{
 /// The `Sim` can keep a [`Trace`] of everything it does. It reads its nodes
 /// for the trace only through [`Observe`], which cannot change them, so a run
 /// ends the same with the trace on or off (H16).
+///
+/// After every event it runs its [`Checker`]s, which see the whole run
+/// read-only. The first rule broken stops the run with a [`Failure`] naming
+/// the seed, the simulated time and the rule.
 pub struct Sim<N: Observe> {
     /// The one simulated time.
     clock: Clock,
@@ -46,6 +51,10 @@ pub struct Sim<N: Observe> {
     views: Option<BTreeMap<NodeId, N::View>>,
     /// What the run has done while tracing was on.
     trace: Trace<N::View>,
+    /// The rules checked after every event.
+    checkers: Vec<Box<dyn Checker<N>>>,
+    /// Set when a checker fails; the run does nothing more after that.
+    failure: Option<Failure>,
 }
 
 impl<N: Observe> Sim<N> {
@@ -65,6 +74,8 @@ impl<N: Observe> Sim<N> {
             delay,
             views: None,
             trace: Trace::default(),
+            checkers: Vec::new(),
+            failure: None,
         };
         for node in nodes {
             let host = SimHost::new(node);
@@ -123,9 +134,70 @@ impl<N: Observe> Sim<N> {
         self.queue.peek().map(|(at, _)| at)
     }
 
-    /// Move the clock to the earliest event and hand it to its host. Returns
-    /// `false` when nothing is pending.
-    pub fn step(&mut self) -> bool {
+    /// Add a checker, to be run after every event from now on.
+    pub fn add_checker(&mut self, checker: Box<dyn Checker<N>>) {
+        self.checkers.push(checker);
+    }
+
+    /// Why the run stopped, if a checker failed it.
+    #[must_use]
+    pub fn failure(&self) -> Option<&Failure> {
+        self.failure.as_ref()
+    }
+
+    /// Move the clock to the earliest event, hand it to its host, then run
+    /// every checker. Returns `Ok(false)` when nothing is pending.
+    ///
+    /// # Errors
+    /// The [`Failure`] if a checker finds its rule broken. The run stops
+    /// there: every later call returns the same failure and does nothing
+    /// (H18).
+    pub fn step(&mut self) -> Result<bool, Failure> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        if !self.handle_next_event() {
+            return Ok(false);
+        }
+        self.run_checkers()?;
+        Ok(true)
+    }
+
+    /// Step through every event due at or before `end`.
+    ///
+    /// # Errors
+    /// The [`Failure`] if a checker fails the run on the way.
+    pub fn run_until(&mut self, end: Ms) -> Result<(), Failure> {
+        while self.next_event_at().is_some_and(|at| at <= end) {
+            self.step()?;
+        }
+        Ok(())
+    }
+
+    /// Run every checker on the run as it is now, stopping the run at the
+    /// first that fails.
+    fn run_checkers(&mut self) -> Result<(), Failure> {
+        // Taken out so that each can be handed the whole `Sim` read-only.
+        let mut checkers = std::mem::take(&mut self.checkers);
+        let result = checkers
+            .iter_mut()
+            .try_for_each(|checker| checker.check(self));
+        self.checkers = checkers;
+        result.map_err(|Violation { rule, detail }| {
+            let failure = Failure {
+                seed: self.seeds.root(),
+                at: self.clock.now(),
+                rule,
+                detail,
+            };
+            self.failure = Some(failure.clone());
+            failure
+        })
+    }
+
+    /// Take the earliest event off the queue, move the clock to it and hand
+    /// it to its host. Returns `false` when nothing is pending.
+    fn handle_next_event(&mut self) -> bool {
         let Some((at, event)) = self.queue.pop() else {
             return false;
         };
@@ -324,7 +396,7 @@ mod tests {
         let nodes = vec![counter(1, 2, Some(10)), counter(2, 1, None)];
         let mut sim = Sim::new(Seeds::new(1), Ms(5), nodes);
         assert_eq!(sim.next_event_at(), Some(Ms(10)));
-        while sim.step() {}
+        while sim.step().unwrap() {}
         // Woken at 10; each hop takes the fixed 5 ms.
         assert_eq!(sim.now(), Ms(30));
         let seen = |id| sim.node(NodeId(id)).unwrap().seen.clone();
@@ -338,7 +410,7 @@ mod tests {
         let mut sim = Sim::new(Seeds::new(1), Ms(5), nodes);
         assert!(!sim.is_tracing());
         sim.set_tracing(true);
-        while sim.step() {}
+        while sim.step().unwrap() {}
         let lines: Vec<String> = sim
             .trace()
             .records()
@@ -369,7 +441,7 @@ mod tests {
             let nodes = vec![counter(1, 2, Some(10)), counter(2, 1, None)];
             let mut sim = Sim::new(Seeds::new(1), Ms(5), nodes);
             sim.set_tracing(trace);
-            while sim.step() {}
+            while sim.step().unwrap() {}
             let seen: Vec<_> = sim.nodes().map(|n| n.seen.clone()).collect();
             (sim.now(), seen, sim.trace().is_empty())
         };
@@ -383,9 +455,9 @@ mod tests {
         let nodes = vec![counter(1, 2, Some(10)), counter(2, 1, None)];
         let mut sim = Sim::new(Seeds::new(1), Ms(5), nodes);
         // The wake at 10 and the delivery at 15, untraced.
-        assert!(sim.step() && sim.step());
+        assert!(sim.step().unwrap() && sim.step().unwrap());
         sim.set_tracing(true);
-        while sim.step() {}
+        while sim.step().unwrap() {}
         let first = &sim.trace().records()[0..2];
         assert_eq!(first[0].at, Ms(20));
         assert_eq!(
@@ -398,6 +470,66 @@ mod tests {
         sim.set_tracing(false);
         assert!(!sim.is_tracing());
         assert!(!sim.trace().is_empty());
+    }
+
+    /// Fails once any counter has seen `most` numbers, and counts its calls.
+    struct AtMost {
+        most: usize,
+        calls: std::rc::Rc<std::cell::Cell<u32>>,
+    }
+
+    impl Checker<Counter> for AtMost {
+        fn check(&mut self, sim: &Sim<Counter>) -> Result<(), Violation> {
+            self.calls.set(self.calls.get() + 1);
+            match sim.nodes().find(|n| n.seen.len() >= self.most) {
+                Some(n) => Err(Violation {
+                    rule: "at most",
+                    detail: format!("node {} saw {} numbers", n.id, n.seen.len()),
+                }),
+                None => Ok(()),
+            }
+        }
+    }
+
+    /// The two counters of the first test, with an `AtMost` checker.
+    fn checked(most: usize) -> (Sim<Counter>, std::rc::Rc<std::cell::Cell<u32>>) {
+        let nodes = vec![counter(1, 2, Some(10)), counter(2, 1, None)];
+        let mut sim = Sim::new(Seeds::new(77), Ms(5), nodes);
+        let calls = std::rc::Rc::default();
+        sim.add_checker(Box::new(AtMost {
+            most,
+            calls: std::rc::Rc::clone(&calls),
+        }));
+        (sim, calls)
+    }
+
+    #[test]
+    fn checkers_run_after_every_event() {
+        let (mut sim, calls) = checked(9);
+        assert_eq!(sim.run_until(Ms(1_000)), Ok(()));
+        // One wake and four deliveries.
+        assert_eq!(calls.get(), 5);
+        assert_eq!(sim.failure(), None);
+    }
+
+    #[test]
+    fn a_broken_rule_stops_the_run_with_its_seed_time_and_rule() {
+        let (mut sim, calls) = checked(2);
+        let failure = sim.run_until(Ms(1_000)).unwrap_err();
+        // Node 2 sees its second number, 2, at 25 ms: the fourth event.
+        let expected = Failure {
+            seed: 77,
+            at: Ms(25),
+            rule: "at most",
+            detail: "node 2 saw 2 numbers".into(),
+        };
+        assert_eq!(failure, expected);
+        assert_eq!(sim.failure(), Some(&expected));
+        assert_eq!(calls.get(), 4);
+        // H18: stopped for good, with the 3 it answered still in flight.
+        assert_eq!(sim.step(), Err(expected));
+        assert_eq!((sim.now(), sim.next_event_at()), (Ms(25), Some(Ms(30))));
+        assert_eq!(calls.get(), 4);
     }
 
     #[test]

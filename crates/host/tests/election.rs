@@ -38,7 +38,7 @@ fn elect(seed: u64, size: u32) -> (Ms, NodeId, Term) {
     let mut leaders: Vec<(Term, NodeId)> = Vec::new();
     let mut settled: Option<(Ms, Vec<(NodeId, Status)>)> = None;
     while sim.next_event_at().is_some_and(|at| at <= RUN) {
-        assert!(sim.step());
+        assert_eq!(sim.step(), Ok(true));
         let now = statuses(&sim);
         for &(id, status) in &now {
             if status.role == Role::Leader && !leaders.contains(&(status.term, id)) {
