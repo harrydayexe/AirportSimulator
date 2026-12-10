@@ -2303,6 +2303,29 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_from_an_earlier_term_changes_nothing() {
+        // Member 1 leads term 3; replies from term 2 are old, whatever
+        // they say (switch 8 of spec ticket E4 lets them count).
+        let mut g = Group::standing(&[(2, vec![1, 2, 2]), (2, vec![1, 2]), (2, vec![1, 2, 2])]);
+        g.deliver(1, 2);
+        g.deliver(2, 1);
+        assert_eq!(g.get(1).status().role, Role::Leader);
+        assert_eq!(g.get(1).status().term, Term(3));
+        let tracked = |g: &Group| {
+            let l = g.get(1);
+            (l.matched[&NodeId(2)], l.next[&NodeId(2)], l.status().commit)
+        };
+        let was = tracked(&g);
+        assert!(g.step(NodeId(1), message(2, 2, accepted(3))).is_empty());
+        assert!(g.step(NodeId(1), message(2, 2, refused())).is_empty());
+        assert_eq!(
+            tracked(&g),
+            was,
+            "N20: a reply from term 2 counted in term 3"
+        );
+    }
+
+    #[test]
     fn a_refusal_steps_back_one_position_and_sends_again() {
         let mut g = Group::standing(&[(2, vec![1, 2, 2]), (2, vec![1, 2]), (2, vec![1, 2, 2])]);
         g.deliver(1, 2);
