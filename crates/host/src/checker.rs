@@ -1,7 +1,8 @@
 //! Checkers: rules that must hold after every event of every run.
 //!
 //! A [`Checker`] runs inside the [`Sim`] after every event and fails the run
-//! if its rule is broken. Checkers belong to the simulation, not to the
+//! if its rule is broken. It takes one last look when the run ends
+//! ([`Checker::at_end`]), for whatever it only samples as the run goes. Checkers belong to the simulation, not to the
 //! system: no node and no host knows they exist, and they are the one place
 //! allowed to look at several nodes at once. They see a replica only through
 //! its read-only accessors ([`AsReplica`] hands them a shared reference, and
@@ -66,7 +67,10 @@ pub struct Violation {
 pub struct Failure {
     /// The seed the run was started from.
     pub seed: u64,
-    /// The simulated time of the event after which the rule was broken.
+    /// The simulated time of the event after which the rule was found
+    /// broken, or of the end of the run for a rule judged there. A rule a
+    /// checker samples (CH2, CH3 and CH8, see [`Shadow`]) may have been
+    /// broken a little earlier.
     pub at: Ms,
     /// The rule that broke.
     pub rule: &'static str,
@@ -93,6 +97,17 @@ pub trait Checker<N: Observe> {
     /// # Errors
     /// The [`Violation`] if the rule is broken.
     fn check(&mut self, sim: &Sim<N>) -> Result<(), Violation>;
+
+    /// Look at the run one last time, once it has ended, for whatever
+    /// [`Checker::check`] only samples. The run is as it was after its last
+    /// event, already checked. Most checkers miss nothing, and do nothing.
+    ///
+    /// # Errors
+    /// The [`Violation`] if the rule is broken.
+    fn at_end(&mut self, sim: &Sim<N>) -> Result<(), Violation> {
+        let _ = sim;
+        Ok(())
+    }
 }
 
 /// How checkers find the replicas among a run's nodes. A run's nodes are all
@@ -210,7 +225,10 @@ const WHOLE_LOOK_EVERY: u32 = 128;
 /// else (an entry changed or removed at the end) and every
 /// [`WHOLE_LOOK_EVERY`]th look compare the two from position 1, so that a
 /// change further back is still found, at worst a little later than it was
-/// made.
+/// made: the [`Failure`] then gives the time it was found. So that a change
+/// is not lost with the run, the checkers that keep shadows compare every
+/// log whole at its end ([`Checker::at_end`]); [`LeadersOnlyAppend`] also
+/// compares a leader's whole log when its stretch of leadership ends.
 #[derive(Debug, Default)]
 struct Shadow {
     /// The log as last seen.
@@ -226,6 +244,11 @@ impl Shadow {
             log: log.to_vec(),
             looks: 0,
         }
+    }
+
+    /// Make the next look ([`Shadow::update`]) compare the whole log.
+    fn look_whole_next(&mut self) {
+        self.looks = WHOLE_LOOK_EVERY - 1;
     }
 
     /// Compare `log` with the copy, and return how many of its entries,
