@@ -49,8 +49,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just
-      # Plays 300 seeds at each level in a release build. The first seed that
-      # breaks a rule fails the job, printed with the rule and the command
+      # Plays 300 seeds at each level in a release build with the whole-state
+      # invariant scans on (the CLI's `paranoid` feature, which the recipe
+      # turns on). The first seed that breaks a rule or an invariant fails the job, printed with the rule and the command
       # that replays it with the trace on.
       - run: just seeds 300
       # E4: every deliberate mistake is caught. They also run in the Rust

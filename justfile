@@ -83,10 +83,12 @@ test-rust:
 test-web: wasm
     cd web && bun test
 
+# Every seed sweep has the whole-state invariant scans on (`paranoid`).
+
 # Play a few hundred seeds under faults at each level, stopping at the first failure
 [group("test")]
 seeds count="300" levels="calm rough hostile":
-    cargo build --release -p airport-sim
+    cargo build --release -p airport-sim --features paranoid
     for level in {{ levels }}; do \
         target/release/airport-sim seeds --level "$level" --seeds "0..{{ count }}"; \
     done
@@ -94,13 +96,19 @@ seeds count="300" levels="calm rough hostile":
 # Play seeds under faults until one fails or you stop it (Ctrl-C), e.g. overnight
 [group("test")]
 seeds-overnight level="hostile" from="0":
-    cargo run --release -p airport-sim -- seeds --level {{ level }} --seeds "{{ from }}.."
+    cargo run --release -p airport-sim --features paranoid -- seeds --level {{ level }} --seeds "{{ from }}.."
 
-# Play seeds with switch N of spec ticket E4 on, until one fails, e.g. `just seeds-mistake 2 rough`
+# With 3 replicas, the first few seeds catch switches 1, 2, 3, 5 and 9; an
+# assertion, not a checker, stops 10; 7 needs 5 replicas (`cargo run --release
+# -p airport-sim --features mistakes -- seeds --mistake 7 --replicas 5`); random
+# faults catch 4, 6 and 8 rarely or never, so for those this may run on until
+# stopped: `cargo test -p host --test mistakes switch_N` catches them in steered runs.
+
+# Play seeds with switch N of spec ticket E4 on until one fails or Ctrl-C, e.g. `just seeds-mistake 2 rough`
 [group("test")]
-seeds-mistake switch level="hostile" count="300":
-    cargo run --release -p airport-sim --features mistakes -- \
-        seeds --mistake {{ switch }} --level {{ level }} --seeds "0..{{ count }}"
+seeds-mistake switch level="hostile" from="0":
+    cargo run --release -p airport-sim --features mistakes,paranoid -- \
+        seeds --mistake {{ switch }} --level {{ level }} --seeds "{{ from }}.."
 
 # Formatting, lints (incl. the determinism ban) and type checks
 [group("check")]

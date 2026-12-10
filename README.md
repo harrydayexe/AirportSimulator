@@ -33,9 +33,16 @@ switches of ticket E4 (only these commands compile them in), then watch the fail
 the replica view by choosing the same seed, fault level and switch:
 
 ```sh
-just seeds-mistake 3 hostile  # seeds with switch 3 on, until a checker catches one
+just seeds-mistake 3 hostile  # seeds with switch 3 on, until a checker catches one or Ctrl-C
 just dev-mistakes             # the web app, with the switches offered on the replica view
 ```
+
+With three replicas, as on the replica view, the first few seeds catch switches 1, 2, 3, 5
+and 9. An assertion in the code stops switch 10 before any checker sees it, which the browser
+cannot show; switch 7 needs five replicas (`seeds --replicas 5`); and random faults catch
+4, 6 and 8 rarely or never, so `just seeds-mistake` may run on until stopped:
+`cargo test -p host --test mistakes switch_N` catches them in runs steered to the history
+that does harm.
 
 Requires Rust (via rustup), [Bun](https://bun.sh) and [just](https://just.systems).
 

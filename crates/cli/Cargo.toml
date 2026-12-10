@@ -24,3 +24,7 @@ workspace = true
 # `--mistake N`. For showing what a mistake does, never for a normal build
 # (`just seeds-mistake`).
 mistakes = ["host/mistakes"]
+# The whole-state invariant scans of `airport` and `raft` (`check_invariants`)
+# in a release build, after every command and every step. The seed sweeps
+# (`just seeds`, `seeds-overnight`, `seeds-mistake` and CI) turn it on.
+paranoid = ["host/paranoid"]

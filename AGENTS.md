@@ -91,9 +91,9 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just dev-mistakes` | Like `just dev`, with E4's switches compiled in and offered on the replica view (never for a release) |
 | `just wasm-mistakes` | Rebuild only the wasm bindings, with E4's switches; `just wasm` puts the normal ones back |
 | `just run ARGS` | Run the CLI, e.g. `just run demo --seed 7` (`just run` alone prints usage) |
-| `just seeds` | Play 300 seeds under faults at each level in a release build (`just seeds 1000 hostile` for others); stops at the first failure and prints the command that replays it |
+| `just seeds` | Play 300 seeds under faults at each level in a release build with the `paranoid` scans on (`just seeds 1000 hostile` for others); stops at the first failure and prints the command that replays it |
 | `just seeds-overnight` | Play hostile seeds until one fails or you press Ctrl-C |
-| `just seeds-mistake N` | Play seeds with E4's switch N on (`just seeds-mistake 3 rough 1000` for others); prints the failing seed, how to replay it, and what to type into `just dev-mistakes` |
+| `just seeds-mistake N` | Play seeds with E4's switch N on until one fails or Ctrl-C (`just seeds-mistake 3 rough 1000` starts at seed 1000); prints the failing seed, how to replay it, and what to type into `just dev-mistakes`. With 3 replicas the first few seeds catch 1, 2, 3, 5 and 9; an assertion stops 10; 7 needs `--replicas 5`; 4, 6 and 8 need the steered runs of `cargo test -p host --test mistakes switch_N` |
 | `just fmt` / `just clean` | Format Rust / remove build outputs |
 
 Run `just --list` for everything, grouped by setup, build, run, test and check.
