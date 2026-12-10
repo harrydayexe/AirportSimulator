@@ -5,7 +5,7 @@
 use crate::{Index, NodeId, Term};
 
 /// What a log entry carries.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Payload<C> {
     /// An empty entry a new leader adds in its own term so that entries left
     /// from earlier terms can be committed. Skipped when applying.
@@ -15,7 +15,7 @@ pub enum Payload<C> {
 }
 
 /// One position in the log.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Entry<C> {
     /// The election term of the leader that added the entry.
     pub term: Term,
@@ -148,7 +148,7 @@ pub enum Role {
 }
 
 /// A message between Raft members: the sender's term and what it says.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Message<C> {
     /// The term number of the sender.
     pub term: Term,
@@ -215,7 +215,7 @@ impl<C> Message<C> {
 }
 
 /// The type of message sent between two Raft members.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MessageCommand<C> {
     /// A candidate asks for a vote in the message's term. Granted only if the
     /// receiver has not voted for anyone else in that term and the
@@ -246,12 +246,15 @@ pub enum MessageCommand<C> {
         /// The list of entries from the leader.
         entries: Vec<Entry<C>>,
     },
-    /// Reply from a follower to a leader after appending messages to it's log
+    /// The answer to a [`MessageCommand::AppendEntries`]. A follower sends
+    /// one whether it accepted the entries or not.
     AppendReply {
-        /// Whether the append was successful or not
+        /// Whether the follower held the entry just before the ones sent, and
+        /// so took them. False also when the request came from an earlier
+        /// term; the reply's term then tells the sender it is out of date.
         success: bool,
         /// On success, how far its log is known to match the leader's, i.e. the position of the
-        /// last entry the message covered.
+        /// last entry the message covered. 0 on a refusal.
         last_match_index: Index,
     },
 }

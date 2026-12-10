@@ -111,7 +111,7 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | N7 | Not a candidate: `votes` is empty. | Clear it on every role change. |
 | N8 | Log shape: O1 holds for `log` and `term` at all times. | |
 | N9 | `commit <= log.len()`. (When `commit` is added.) | |
-| N10 | Leader, for each peer: `1 <= next[p] <= log.len() + 1`, `matched[p] <= log.len()`, `matched[p] < next[p]`. (When added.) | |
+| N10 | Leader: `next` and `matched` have exactly one entry per peer, and for each peer `1 <= next[p] <= log.len() + 1`, `matched[p] <= log.len()`, `matched[p] < next[p]`. Not a leader: both are empty. | Only a leader tracks its followers, and a new term starts them afresh. |
 | N11 | `leader_hint != Some(id)` unless this node is the leader. | |
 
 ### Step-level invariants (compare the state at the start and end of one `step`)
@@ -149,6 +149,7 @@ Written for the field types the spec's section 11.11 asks for (`prev_term: Term`
 | N35 | `step`, `Input::Wake` | — | Must be harmless at any time. **Fires today:** the arm is `todo!()`. |
 | N36 | `next_wake` | POST | Calling it twice gives the same answer and leaves `rng` untouched (it takes `&self`, so the compiler already guarantees this as long as `rng` is not put behind a `Cell`). |
 | N37 | `into_durable` | POST | Returns exactly `term`, `voted_for`, `log`. Nothing volatile leaks in. |
+| N38 | `AppendEntries`, on acceptance (`accept_entries`) | POST | The entry at `prev_index` still has `prev_term`, and the entry at `prev_index + entries.len()` has the term of the last entry sent. By Raft's log matching property the follower's log now equals the leader's up to that position, which is what the reply reports. Entries already held with the same term are left alone, so a repeated or late message never shortens the log (RF-17, RF-18). |
 
 ## 6. `host` crate
 
