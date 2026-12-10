@@ -18,7 +18,7 @@
 //!
 //! [`Sim::add_schedule`]: crate::sim::Sim::add_schedule
 
-use std::{collections::BTreeSet, fmt};
+use std::{collections::BTreeSet, fmt, str::FromStr};
 
 use det::{Ms, NodeId, Rng};
 use serde::Serialize;
@@ -81,6 +81,18 @@ impl fmt::Display for Level {
             Level::Rough => "rough",
             Level::Hostile => "hostile",
         })
+    }
+}
+
+impl FromStr for Level {
+    type Err = String;
+
+    /// A level by the name it prints as: `calm`, `rough` or `hostile`.
+    fn from_str(name: &str) -> Result<Self, String> {
+        Level::ALL
+            .into_iter()
+            .find(|level| level.to_string() == name)
+            .ok_or_else(|| format!("{name} is not a level: calm, rough or hostile"))
     }
 }
 
@@ -481,6 +493,17 @@ mod tests {
 
     fn schedule(seed: u64, level: Level, count: u32) -> Schedule {
         Schedule::generate(&Seeds::new(seed), level, &replicas(count), &[DRIVER], HEAL)
+    }
+
+    #[test]
+    fn a_level_is_read_by_the_name_it_prints_as() {
+        for level in Level::ALL {
+            assert_eq!(level.to_string().parse(), Ok(level));
+        }
+        assert_eq!(
+            "Hostile".parse::<Level>(),
+            Err("Hostile is not a level: calm, rough or hostile".to_owned())
+        );
     }
 
     /// What is down at each moment of a schedule, worked out again from

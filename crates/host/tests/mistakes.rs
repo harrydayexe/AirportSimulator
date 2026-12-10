@@ -41,7 +41,6 @@ use std::{
 
 use det::{Ms, NodeId, Rng, Role, Term};
 use host::{
-    airport::scenario::{self, Scenario},
     checker::{Failure, SameAnswer},
     event::Event,
     faults::Level,
@@ -54,10 +53,8 @@ use host::{
     run::{RunConfig, RunNode, build_with_faults},
     seeds::Stream,
     sim::Sim,
+    trial::{HEAL, short_scenario as short},
 };
-
-/// When each run heals: the adversaries stop well before.
-const HEAL: Ms = Ms(15_000);
 
 /// When an adversary stops meddling, leaving the group time to settle
 /// before the heal.
@@ -85,14 +82,6 @@ fn seeds_from(name: &str, default: u64) -> u64 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
-}
-
-/// The first 120 commands of a demo scenario from `seed`, as in the fault
-/// tests.
-fn short(seed: u64) -> Scenario {
-    let mut scenario = scenario::demo(seed, 1, 30, 30);
-    scenario.commands.truncate(120);
-    scenario
 }
 
 /// What a run goes through.

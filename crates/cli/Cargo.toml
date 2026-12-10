@@ -10,5 +10,10 @@ license.workspace = true
 [dependencies]
 host.workspace = true
 
+[dev-dependencies]
+# The deliberate mistakes of spec ticket E4, so that a test can break the
+# build on purpose and see `seeds` report it. A normal build has none.
+raft = { workspace = true, features = ["mistakes"] }
+
 [lints]
 workspace = true
