@@ -18,7 +18,9 @@
 //! crosses the [`network::Network`], which can delay, lose or repeat it, and
 //! drops it if its link is blocked ([`event::Event::Block`]). A seeded
 //! [`faults::Schedule`] at a chosen [`faults::Level`] does all of this to a
-//! run ([`run::build_with_faults`]), and ends in a heal.
+//! run ([`run::build_with_faults`]), and ends in a heal. A [`trial::Trial`]
+//! is one such run of a short scenario, fixed by a seed, a level and a
+//! number of replicas: what the command line sweeps seed after seed.
 //!
 //! The wrappers still run a single airport: they turn a scenario written as
 //! JSON into the outputs of that airport, also as JSON. Both go through the
@@ -42,6 +44,7 @@ pub mod run;
 pub mod seeds;
 pub mod sim;
 pub mod trace;
+pub mod trial;
 
 use airport::scenario::{self, RunResult, Scenario};
 

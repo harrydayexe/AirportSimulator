@@ -19,6 +19,15 @@ just run gen --seed 7 > s.json  # the same scenario as JSON: an airport and its 
 just run run s.json --json      # run any scenario file
 ```
 
+Phase 2 replicates the airport with Raft on a simulated network that loses, delays and
+repeats messages and crashes replicas, all decided by one seed:
+
+```sh
+just seeds                                       # 300 seeds at each fault level
+just seeds-overnight                             # hostile seeds until one fails or Ctrl-C
+just run replay --seed 19 --level rough --trace  # play one seed again, printing every event
+```
+
 Requires Rust (via rustup), [Bun](https://bun.sh) and [just](https://just.systems).
 
 Licensed under the [MIT License](LICENSE).

@@ -5,20 +5,18 @@
 //!
 //! A few seeds run in every `cargo test`. Set `FAULT_SEEDS=first..last` for
 //! more, best in release: `FAULT_SEEDS=0..500 cargo test --release -p host
-//! --test faults`.
+//! --test faults`. The runs are the trials of `host::trial`, the same that
+//! `airport-sim seeds` sweeps from the command line.
 use det::{Ms, NodeId};
 use host::{
-    airport::scenario::{self, Scenario},
     checker::{Progress, SameAnswer},
     event::Event,
     faults::{Fault, Level, Schedule},
     run::{RunConfig, RunNode, build_with_faults},
     sim::Sim,
     trace::TraceEvent,
+    trial::{HEAL, Trial, short_scenario as short},
 };
-
-/// When each schedule heals.
-const HEAL: Ms = Ms(15_000);
 
 /// The seeds to try: `FAULT_SEEDS=first..last` if set, otherwise `default`.
 #[expect(
@@ -33,25 +31,15 @@ fn seeds(default: std::ops::Range<u64>) -> std::ops::Range<u64> {
     range.unwrap_or(default)
 }
 
-/// The first 120 commands of a demo scenario from `seed`: traffic, a wind
-/// change and ticks of airport time, enough to keep the driver busy while
-/// the faults happen.
-fn short(seed: u64) -> Scenario {
-    let mut scenario = scenario::demo(seed, 1, 30, 30);
-    scenario.commands.truncate(120);
-    scenario
-}
-
-/// The run of `seed` at `level` with `replicas`, played to the end of its
-/// schedule. Fails, naming the seed, if any rule breaks.
+/// The trial of `seed` at `level` with `replicas`, played to the end of
+/// its schedule. Fails, naming the seed, if any rule breaks.
 fn passes(seed: u64, level: Level, replicas: u32) -> Sim<RunNode> {
-    let scenario = short(seed);
-    let answer = SameAnswer::new(&scenario).unwrap();
-    let config = RunConfig {
+    let (mut sim, schedule, answer) = Trial {
+        seed,
+        level,
         replicas,
-        ..RunConfig::default()
-    };
-    let (mut sim, schedule) = build_with_faults(seed, &scenario, config, level, HEAL).unwrap();
+    }
+    .build();
     let report = sim.finish(&schedule, &answer);
     assert!(report.passed(), "{level}, {replicas} replicas:\n{report}");
     sim

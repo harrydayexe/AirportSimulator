@@ -71,6 +71,19 @@ test-rust:
 test-web: wasm
     cd web && bun test
 
+# Play a few hundred seeds under faults at each level, stopping at the first failure
+[group("test")]
+seeds count="300" levels="calm rough hostile":
+    cargo build --release -p airport-sim
+    for level in {{ levels }}; do \
+        target/release/airport-sim seeds --level "$level" --seeds "0..{{ count }}"; \
+    done
+
+# Play seeds under faults until one fails or you stop it (Ctrl-C), e.g. overnight
+[group("test")]
+seeds-overnight level="hostile" from="0":
+    cargo run --release -p airport-sim -- seeds --level {{ level }} --seeds "{{ from }}.."
+
 # Formatting, lints (incl. the determinism ban) and type checks
 [group("check")]
 check: wasm check-ban check-layers
