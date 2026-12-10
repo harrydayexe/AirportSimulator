@@ -223,7 +223,7 @@ H1, H3 to H5, H7 to H9, H11, H13 and H16 to H20 are asserted or held by construc
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
-| F1 | `Schedule::generate` | POST | Every fault makes sense at its time: a schedule never crashes a crashed replica, restarts a running one, blocks a blocked link or opens an open one, and its faults are in time order. Only replicas crash. The last fault is the one `Heal`, at `heal_at`, and every other is earlier. At the rough level, never more than one replica is crashed or cut off at once. Asserted as each fault is added; the `Sim` itself still treats a crash of a crashed node or a restart of a running one as a bug (C3). |
+| F1 | `Schedule::generate` | POST | Every fault makes sense at its time: a schedule never crashes a crashed replica, restarts a running one, blocks a blocked link or opens an open one, and its faults are in time order. Only replicas crash. The last fault is the one `Heal`, at `heal_at`, and every other is earlier. At the rough level, never more than one replica is crashed or cut off at once. Asserted as each fault is added, before the heal is added, and as each rough episode starts; the `Sim` itself still treats a crash of a crashed node or a restart of a running one as a bug (C3). |
 
 ### Checkers (spec piece E)
 

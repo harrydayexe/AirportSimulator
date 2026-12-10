@@ -206,6 +206,12 @@ impl Schedule {
             Level::Hostile => maker.hostile(heal_at),
         }
         let mut faults = maker.faults;
+        if let Some(&(last, fault)) = faults.last() {
+            assert!(
+                last < heal_at,
+                "F1: {fault:?} at {last} ms, not before the heal at {heal_at} ms"
+            );
+        }
         faults.push((heal_at, Fault::Heal));
         Self {
             level,
@@ -317,6 +323,12 @@ impl Maker {
             if t >= heal_at.0 {
                 return;
             }
+            assert!(
+                self.crashed.is_empty() && self.blocked.is_empty(),
+                "F1: a rough episode starts at {t} ms while {:?} are crashed and {:?} blocked",
+                self.crashed,
+                self.blocked
+            );
             let replica = self.pick(&self.replicas.clone());
             let episode = self.pick(&[
                 Episode::Crashed,
