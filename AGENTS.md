@@ -78,7 +78,8 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just check` | `rustfmt --check`, clippy (native + wasm32), TypeScript typecheck, `check-ban`, `check-layers` |
 | `just check-ban` | Clippy on `tests/ban-canary/`, which must report every banned item |
 | `just check-layers` | Fails if `det`, `airport`, `raft` or `node` depends on `host` |
-| `just ci` | Everything CI runs: `check`, `test`, `web-build` |
+| `just seeds` | Play 300 seeds under faults at each level (release build); stops at the first that breaks a rule and prints its seed |
+| `just ci` | Everything CI runs: `check`, `test`, `web-build`, `seeds` |
 | `just dev` | Rebuild wasm, then serve the web app at http://localhost:3000 |
 | `just wasm` | Rebuild only the wasm bindings (rerun after Rust changes) |
 | `just run ARGS` | Run the CLI, e.g. `just run demo --seed 7` (`just run` alone prints usage) |

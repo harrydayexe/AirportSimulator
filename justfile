@@ -134,4 +134,4 @@ fmt:
 
 # Run what CI runs
 [group("check")]
-ci: check test web-build
+ci: check test web-build seeds
