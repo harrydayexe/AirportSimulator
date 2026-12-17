@@ -283,14 +283,14 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 |---|---|
 | A1 | `runways.len() == config.runways.len() == crossing.len()`, between 1 and `MAX_RUNWAYS`. |
 | A2 | Queue and index agree: for every `(key, flight)` in `queue`, `flights[flight.id] == Queued(key)`; and the number of `Queued` entries in `flights` equals `queue.len()`. |
-| A3 | For every queued flight: `key.priority == priority(flight.emergency)`, `key.ready_ms == flight.ready_ms`, `key.seq < next_seq`, and no two keys share a `seq`. |
+| A3 | For every queued flight: `key.priority == priority(flight.emergency)`, `key.asked_ms == flight.asked_ms`, `key.seq == flight.seq < next_seq`, no two keys share a `seq`, and `filed_ms <= asked_ms <= ready_ms`. |
 | A4 | `stats.accepted == flights.len()`, and the counts of `Landed`, `Departed`, `Diverted` and `Queued` statuses equal `stats.landed`, `stats.departed`, `stats.diverted` and `queue.len()`. So `accepted == landed + departed + diverted + queue.len()`. |
 | A5 | Every queued flight's `aircraft` index is in the table, and some runway is long enough for it. Otherwise it would wait for ever. |
 | A6 | `wind.direction_deg < 360`. |
 | A7 | The active set is legal: every active runway has no closures and a crosswind within its limit; no two active runways cross; and if any runway is a candidate, the active set is non-empty and contains one of the longest candidates. |
 | A8 | `last_arrival.at_ms <= now_ms` and `last_departure.at_ms <= now_ms` on every runway. Movements are never performed in the future. |
 | A9 | Every flight with status `Diverted` was an ordinary arrival when it left the queue. Emergencies and departures never divert. |
-| A10 | After `advance_time` returns: no ordinary arrival is still queued with `ready_ms + hold <= now_ms`. |
+| A10 | After `advance_time` returns: no ordinary arrival is still queued with `asked_ms + hold <= now_ms`. |
 | A11 | Across one `apply`: `now_ms` never decreases, and changes only for `AdvanceTime`. `next_seq`, every stats counter and every `inspection_until_ms` never decrease. |
 | A12 | `now_ms <= MAX_TIME_MS` (after X1). |
 

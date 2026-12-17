@@ -75,7 +75,7 @@ fn priority(emergency: Option<Emergency>) -> u8 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct QueueKey {
     priority: u8,
-    ready_ms: Ms,
+    asked_ms: Ms,
     seq: u64,
 }
 
@@ -85,8 +85,16 @@ struct Flight {
     kind: Kind,
     /// Position in the aircraft type table.
     aircraft: u16,
-    /// The flight cannot move before this.
+    /// The clock when the request arrived.
+    filed_ms: Ms,
+    /// The time it asked for, or the time it asked if that was later. Orders
+    /// the queue and starts the delay and the hold limit. Never changes.
+    asked_ms: Ms,
+    /// The flight cannot move before this. Starts equal to `asked_ms`.
     ready_ms: Ms,
+    /// Its tie-breaker in the queue. Changes only when an emergency is
+    /// declared.
+    seq: u64,
     emergency: Option<Emergency>,
 }
 
@@ -368,11 +376,15 @@ impl Airport {
         if !self.config.runways.iter().any(|r| r.length_m >= needs_m) {
             return self.reject(id, RejectReason::NoSuitableRunway, out);
         }
+        let asked_ms = earliest_ms.max(self.now_ms);
         let flight = Flight {
             id: id.to_owned(),
             kind,
             aircraft: index,
-            ready_ms: earliest_ms.max(self.now_ms),
+            filed_ms: self.now_ms,
+            asked_ms,
+            ready_ms: asked_ms,
+            seq: 0,
             emergency: None,
         };
         let sizes = (self.queue.len(), self.flights.len(), self.stats.accepted);
@@ -390,13 +402,14 @@ impl Airport {
         });
     }
 
-    fn enqueue(&mut self, flight: Flight) {
+    fn enqueue(&mut self, mut flight: Flight) {
+        flight.seq = self.next_seq;
+        self.next_seq += 1;
         let key = QueueKey {
             priority: priority(flight.emergency),
-            ready_ms: flight.ready_ms,
-            seq: self.next_seq,
+            asked_ms: flight.asked_ms,
+            seq: flight.seq,
         };
-        self.next_seq += 1;
         self.flights
             .insert(flight.id.clone(), FlightStatus::Queued(key));
         // A16: a key collision would silently drop a flight.
@@ -723,7 +736,7 @@ impl Airport {
             };
             let Some((&key, flight)) = next else { break };
             cursor = Some(key);
-            if key.priority == PRIORITY_NORMAL && key.ready_ms > self.now_ms {
+            if key.priority == PRIORITY_NORMAL && key.asked_ms > self.now_ms {
                 // Everything from here on is not ready yet either.
                 break;
             }
@@ -815,7 +828,7 @@ impl Airport {
         if flight.kind == Kind::Arrival && flight.emergency.is_none() {
             self.config.max_arrival_hold_ms.map(|hold| {
                 flight
-                    .ready_ms
+                    .asked_ms
                     .checked_add(hold)
                     .expect("hold deadline overflow")
             })
@@ -850,7 +863,7 @@ impl Airport {
         if let Some(deadline) = self.hold_deadline(flight) {
             assert!(at_ms <= deadline, "perform: {id} after its hold limit");
         }
-        let delay_ms = at_ms - flight.ready_ms;
+        let delay_ms = at_ms - flight.asked_ms;
         let last = Some(Last {
             at_ms,
             aircraft: flight.aircraft,
@@ -925,13 +938,13 @@ impl Airport {
         };
         let first_normal = QueueKey {
             priority: PRIORITY_NORMAL,
-            ready_ms: 0,
+            asked_ms: 0,
             seq: 0,
         };
         let overdue: Vec<QueueKey> = self
             .queue
             .range(first_normal..)
-            .take_while(|(key, _)| key.ready_ms + hold <= self.now_ms)
+            .take_while(|(key, _)| key.asked_ms + hold <= self.now_ms)
             .filter(|(_, flight)| flight.kind == Kind::Arrival)
             .map(|(key, _)| *key)
             .collect();
@@ -941,7 +954,7 @@ impl Airport {
                 .queue
                 .remove(&key)
                 .expect("divert_overdue: key just read is missing");
-            let at_ms = flight.ready_ms + hold;
+            let at_ms = flight.asked_ms + hold;
             assert!(
                 flight.kind == Kind::Arrival && flight.emergency.is_none(),
                 "divert_overdue: {} is not an ordinary arrival",
@@ -991,7 +1004,7 @@ impl Airport {
                     flight: flight.id.clone(),
                     kind: flight.kind,
                     aircraft: aircraft(flight.aircraft).icao.to_owned(),
-                    ready_ms: flight.ready_ms,
+                    ready_ms: flight.asked_ms,
                     emergency: flight.emergency,
                 })
                 .collect(),
@@ -1026,8 +1039,13 @@ impl Airport {
                 "A2: {id} queued at {key:?} but listed otherwise"
             );
             assert_eq!(key.priority, priority(flight.emergency), "A3: {id}");
-            assert_eq!(key.ready_ms, flight.ready_ms, "A3: {id}");
+            assert_eq!(key.asked_ms, flight.asked_ms, "A3: {id}");
+            assert_eq!(key.seq, flight.seq, "A3: {id}");
             assert!(key.seq < self.next_seq, "A3: {id} has a future seq");
+            assert!(
+                flight.filed_ms <= flight.asked_ms && flight.asked_ms <= flight.ready_ms,
+                "A3: {id} filed, asked and ready out of order"
+            );
             seqs.push(key.seq);
             assert!(
                 usize::from(flight.aircraft) < AIRCRAFT_TYPES.len(),
@@ -1132,13 +1150,13 @@ impl Airport {
         if let Some(hold) = self.config.max_arrival_hold_ms {
             let first_normal = QueueKey {
                 priority: PRIORITY_NORMAL,
-                ready_ms: 0,
+                asked_ms: 0,
                 seq: 0,
             };
             for flight in self.queue.range(first_normal..).map(|(_, f)| f) {
                 if flight.kind == Kind::Arrival {
                     assert!(
-                        flight.ready_ms + hold > self.now_ms,
+                        flight.asked_ms + hold > self.now_ms,
                         "A10: {} overdue but still queued",
                         flight.id
                     );
@@ -1258,7 +1276,8 @@ pub struct QueuedFlight {
     pub kind: Kind,
     /// ICAO type designator, e.g. `A320`.
     pub aircraft: String,
-    /// The flight cannot move before this.
+    /// The time the flight asked for, or the time it asked if that was
+    /// later. It cannot move before this.
     pub ready_ms: Ms,
     /// The emergency it has declared, if any.
     pub emergency: Option<Emergency>,
