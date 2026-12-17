@@ -58,6 +58,13 @@ output, so anything added to `Airport` must derive `Hash` to stay in the fingerp
 overflow checks on. Whole-state scans (`Airport::check_invariants`, `Member::check_invariants`)
 run after every `apply`/`step` in debug builds and tests, or in release with the `paranoid` feature.
 
+In the deterministic crates (`det`, `airport`, `raft`, `node`), trap illegal states as close to
+where they arise as possible: aim for an average of at least two assertions per function. An
+assertion checks a condition that should never happen in a real execution, is a side-effect-free
+Boolean test, and is neither provably always true nor provably always false (a static checker
+must not be able to discharge it). A failing check takes an explicit action: return an error to
+the caller where the function has one, otherwise `assert!` stops the node.
+
 The deliberate mistakes of spec ticket E4 (`raft::mistakes`, `node::mistakes`, numbered as
 switches in `host::mistakes`) exist only with the `mistakes` feature: the host's tests, and
 builds made on purpose to show one (`just seeds-mistake N`, `just dev-mistakes`). A normal
