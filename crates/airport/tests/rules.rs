@@ -334,8 +334,10 @@ fn an_aircraft_waits_for_a_runway_long_enough() {
     let out = advance(&mut a, 10 * MS_PER_MINUTE, 1_000);
     assert_eq!(movements(&out), [("SMALL", "18", 0)]);
     send(&mut a, &[open("09L", Reason::Storm)]);
+    // It starts its approach when the runway opens: 6 nm at 138 kt is
+    // 156 521.7 ms, rounded up.
     let out = advance(&mut a, 20 * MS_PER_MINUTE, 1_000);
-    assert_eq!(movements(&out), [("BIG", "09L", 10 * MS_PER_MINUTE)]);
+    assert_eq!(movements(&out), [("BIG", "09L", 600_000 + 156_522)]);
 }
 
 // ---------------------------------------------------------------------------
@@ -349,8 +351,9 @@ fn a_departure_waits_for_the_arrival_to_turn_off() {
     send(&mut a, &[land("A", "A320", 0), depart("D", "A320", 0)]);
     let out = advance(&mut a, MS_PER_HOUR, 1_000);
     assert_eq!(times(&out), [0, 50_000]);
+    assert!(matches!(out[0], Output::ApproachStarted { at_ms: 0, .. }));
     assert!(matches!(
-        out[0],
+        out[1],
         Output::Landed {
             vacated_ms: 50_000,
             ..
@@ -474,7 +477,7 @@ fn a_pan_pan_can_be_upgraded_but_a_mayday_cannot_be_downgraded() {
     assert_eq!(send(&mut a, &[emergency("F", Emergency::PanPan)]).len(), 0);
     let out = advance(&mut a, MS_PER_MINUTE, 1_000);
     assert!(matches!(
-        out[0],
+        out[1],
         Output::Landed {
             emergency: Some(Emergency::Mayday),
             ..
@@ -659,9 +662,11 @@ fn the_longest_usable_runway_is_always_in_use() {
 
 #[test]
 fn a_new_runway_waits_for_the_crossing_one_to_clear() {
-    // An A320 lands on 09L at 0 and is on the runway until 50 s. At 10 s a
-    // gale leaves only the crossing runway. The next arrival may not land
-    // on it until the first has turned off.
+    // An A320 lands on 09L at 0 and is on the runway until 50 s. The next
+    // starts its approach to 09L at once. At 10 s a gale leaves only the
+    // crossing runway, so it goes around and flies a new approach to 18:
+    // 6 nm at 137 kt is 157 664.2 ms, rounded up, so it lands at
+    // 10 000 + 157 665 ms, long after the first has turned off.
     let mut a = demo();
     send(&mut a, &[land("A", "A320", 0), land("B", "A320", 0)]);
     send(&mut a, &[close("09R", Reason::Maintenance)]);
@@ -669,7 +674,7 @@ fn a_new_runway_waits_for_the_crossing_one_to_clear() {
     assert_eq!(movements(&out), [("A", "09L", 0)]);
     send(&mut a, &[wind(180, 30)]);
     let out = advance(&mut a, MS_PER_HOUR, 1_000);
-    assert_eq!(movements(&out), [("B", "18", 50_000)]);
+    assert_eq!(movements(&out), [("B", "18", 167_665)]);
 }
 
 #[test]
@@ -689,8 +694,10 @@ fn nothing_moves_on_a_closed_runway() {
             open: true
         }
     );
+    // The departure goes when the runway opens. The arrival flies its
+    // approach first: 6 nm at 137 kt is 157 665 ms.
     let out = advance(&mut a, MS_PER_HOUR, 1_000);
-    assert_eq!(times(&out), [1_200_000, 1_250_000]);
+    assert_eq!(times(&out), [1_200_000, 1_200_000 + 157_665]);
 }
 
 #[test]
@@ -714,7 +721,10 @@ fn overlapping_closures_are_lifted_separately() {
     ));
     assert_eq!(advance(&mut a, 2 * MS_PER_MINUTE, 1_000), []);
     send(&mut a, &[open("09", Reason::Maintenance)]);
-    assert_eq!(times(&advance(&mut a, 3 * MS_PER_MINUTE, 1_000)), [120_000]);
+    assert_eq!(
+        times(&advance(&mut a, 5 * MS_PER_MINUTE, 1_000)),
+        [120_000 + 157_665]
+    );
 }
 
 #[test]
@@ -732,10 +742,10 @@ fn nothing_moves_during_a_ground_stop() {
     ));
     assert_eq!(advance(&mut a, 10 * MS_PER_MINUTE, 1_000), []);
     send(&mut a, &[lift(Reason::Curfew)]);
-    let out = advance(&mut a, 11 * MS_PER_MINUTE, 1_000);
+    let out = advance(&mut a, 13 * MS_PER_MINUTE, 1_000);
     assert_eq!(
         movements(&out),
-        [("A", "09L", 600_000), ("B", "09R", 600_000)]
+        [("A", "09L", 757_665), ("B", "09R", 757_665)]
     );
 }
 
@@ -792,11 +802,14 @@ fn a_flight_cannot_move_before_it_asked() {
     let out = advance(&mut a, 2 * MS_PER_MINUTE, 1_000);
     assert!(matches!(
         out[..],
-        [Output::Landed {
-            at_ms: 60_000,
-            delay_ms: 0,
-            ..
-        }]
+        [
+            Output::ApproachStarted { .. },
+            Output::Landed {
+                at_ms: 60_000,
+                delay_ms: 0,
+                ..
+            }
+        ]
     ));
 }
 
@@ -1136,14 +1149,14 @@ fn no_inspection_when_the_airport_sets_none() {
         ],
     );
     let out = advance(&mut a, MS_PER_HOUR, 1_000);
-    assert!(matches!(
-        out[0],
+    assert!(out.iter().any(|o| matches!(
+        o,
         Output::Landed {
             at_ms: 0,
             emergency: Some(Emergency::Mayday),
             ..
         }
-    ));
+    )));
     assert!(
         !out.iter()
             .any(|o| matches!(o, Output::RunwayInspection { .. }))
@@ -1263,11 +1276,14 @@ fn a_request_for_the_past_is_ready_now() {
     let out = advance(&mut a, 200_000, 1_000);
     assert!(matches!(
         out[..],
-        [Output::Landed {
-            at_ms: 100_000,
-            delay_ms: 0,
-            ..
-        }]
+        [
+            Output::ApproachStarted { .. },
+            Output::Landed {
+                at_ms: 100_000,
+                delay_ms: 0,
+                ..
+            }
+        ]
     ));
 }
 
@@ -1290,8 +1306,8 @@ fn every_runway_out_of_limits_stops_the_airport_until_the_wind_drops() {
         at_ms: 600_000,
         runways: vec!["09".into()]
     }));
-    let out = advance(&mut a, 700_000, 1_000);
-    assert_eq!(movements(&out), [("A", "09", 600_000)]);
+    let out = advance(&mut a, 800_000, 1_000);
+    assert_eq!(movements(&out), [("A", "09", 600_000 + 157_665)]);
 }
 
 #[test]
@@ -1315,8 +1331,10 @@ fn turning_the_runway_round_does_not_reset_separation() {
         at_ms: 1_000,
         runways: vec!["09".into()]
     }));
+    // B was on approach to 27 and goes around. Its new approach to 09
+    // takes 157 665 ms, so it lands at 158 665 ms, well clear of A.
     let out = advance(&mut a, MS_PER_HOUR, 1_000);
-    assert_eq!(movements(&out), [("B", "09", 78_833)]);
+    assert_eq!(movements(&out), [("B", "09", 158_665)]);
 }
 
 #[test]
@@ -1370,14 +1388,18 @@ fn movements_resume_only_when_every_ground_stop_is_lifted() {
         out[..],
         [Output::GroundStopLifted { clear: true, .. }]
     ));
-    let out = advance(&mut a, 30_000, 1_000);
+    // Its approach starts when the last stop is lifted and takes 157 665 ms.
+    let out = advance(&mut a, 200_000, 1_000);
     assert!(matches!(
         out[..],
-        [Output::Landed {
-            at_ms: 20_000,
-            delay_ms: 20_000,
-            ..
-        }]
+        [
+            Output::ApproachStarted { at_ms: 20_000, .. },
+            Output::Landed {
+                at_ms: 177_665,
+                delay_ms: 177_665,
+                ..
+            }
+        ]
     ));
 }
 
@@ -1415,7 +1437,7 @@ fn nothing_moves_during_a_curfew() {
 }
 
 // ---------------------------------------------------------------------------
-// The tick is part of the run (decision D-2).
+// The tick is not part of the run.
 // ---------------------------------------------------------------------------
 
 /// A heavy lands at 0; a light arrival must then wait 363 269 ms behind it;
@@ -1434,23 +1456,115 @@ fn tick_example() -> Airport {
 }
 
 #[test]
-fn the_tick_is_part_of_the_run() {
-    // With fine ticks the departure slips into the gap ahead of F's claim
-    // (40 s on the runway, long before 363 269 ms). With one coarse step,
-    // F's moment has already passed when the queue is walked, so F goes
-    // first and G follows once the light has turned off (40 s). Replicas
-    // all apply the same `AdvanceTime` commands, so they still agree; the
-    // controller's tick is part of what defines a run.
+fn the_tick_does_not_change_the_run() {
+    // The departure slips into the gap ahead of F (40 s on the runway, long
+    // before 363 269 ms). The clock steps from one decision to the next, so
+    // one coarse step reaches 100 000 ms before F's approach starts at
+    // 363 269 - 254 118 = 109 151 ms (6 nm at 85 kt is 254 117.6 ms), and
+    // decides the same as fine ticks.
     let fine = advance(&mut tick_example(), 500_000, 1_000);
-    assert_eq!(
-        movements(&fine),
-        [("L", "09", 0), ("G", "09", 100_000), ("F", "09", 363_269)]
-    );
+    let expected = [("L", "09", 0), ("G", "09", 100_000), ("F", "09", 363_269)];
+    assert_eq!(movements(&fine), expected);
     let coarse = tick_example().apply(&at(500_000));
-    assert_eq!(
-        movements(&coarse),
-        [("L", "09", 0), ("F", "09", 363_269), ("G", "09", 403_269)]
+    assert_eq!(movements(&coarse), expected);
+    assert!(coarse.contains(&Output::ApproachStarted {
+        flight: "F".into(),
+        runway: "09".into(),
+        at_ms: 109_151,
+        lands_ms: 363_269
+    }));
+}
+
+#[test]
+fn the_worked_examples_of_the_approach_design() {
+    // One runway, A320s filed at 0. An approach is 6 nm at 137 kt:
+    // 157 664.2 ms, rounded up to 157 665 ms.
+    let approach = |out: &[Output], flight: &str| {
+        out.iter()
+            .find_map(|o| match o {
+                Output::ApproachStarted {
+                    flight: f,
+                    at_ms,
+                    lands_ms,
+                    ..
+                } if f == flight => Some((*at_ms, *lands_ms)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    // A lands from 600 000: its approach starts 157 665 ms before.
+    let mut a = single();
+    send(&mut a, &[land("A", "A320", 600_000)]);
+    let out = a.apply(&at(MS_PER_HOUR));
+    assert_eq!(approach(&out, "A"), (442_335, 600_000));
+
+    // D departs from 590 000 and is airborne 40 s later, at 630 000. A
+    // lands behind it then, so its approach starts at 472 335.
+    let mut a = single();
+    send(
+        &mut a,
+        &[depart("D", "A320", 590_000), land("A", "A320", 600_000)],
     );
+    let out = a.apply(&at(MS_PER_HOUR));
+    assert_eq!(times(&out), [590_000, 630_000]);
+    assert_eq!(approach(&out, "A"), (472_335, 630_000));
+
+    // A ground stop until 300 000: the approach starts then.
+    let mut a = single();
+    send(&mut a, &[stop(Reason::Storm), land("A", "A320", 100_000)]);
+    a.apply(&at(300_000));
+    send(&mut a, &[lift(Reason::Storm)]);
+    let out = a.apply(&at(MS_PER_HOUR));
+    assert_eq!(approach(&out, "A"), (300_000, 457_665));
+}
+
+#[test]
+fn a_mayday_makes_a_plane_on_approach_go_around() {
+    // A is due at 300 000 and starts its approach at 142 335. E is due at
+    // 330 000 and declares a mayday at 200 000. E starts its approach at
+    // once and lands at 200 000 + 157 665 = 357 665, which is too close
+    // behind A (78 833 ms), so A goes around. E turns off 50 s later and
+    // the runway is inspected for 15 minutes, until 1 307 665, when A
+    // lands.
+    let mut a = single();
+    send(
+        &mut a,
+        &[land("A", "A320", 300_000), land("E", "A320", 330_000)],
+    );
+    let out = advance(&mut a, 200_000, 1_000);
+    assert!(out.contains(&Output::ApproachStarted {
+        flight: "A".into(),
+        runway: "09".into(),
+        at_ms: 142_335,
+        lands_ms: 300_000
+    }));
+    send(&mut a, &[emergency("E", Emergency::Mayday)]);
+    let out = advance(&mut a, 2 * MS_PER_HOUR, 1_000);
+    assert_eq!(
+        out[..2],
+        [
+            Output::ApproachStarted {
+                flight: "E".into(),
+                runway: "09".into(),
+                at_ms: 200_000,
+                lands_ms: 357_665
+            },
+            Output::WentAround {
+                flight: "A".into(),
+                runway: "09".into(),
+                at_ms: 200_000
+            }
+        ]
+    );
+    assert_eq!(
+        movements(&out),
+        [("E", "09", 357_665), ("A", "09", 1_307_665)]
+    );
+    assert!(out.contains(&Output::RunwayInspection {
+        runway: "09/27".into(),
+        from_ms: 407_665,
+        until_ms: 1_307_665
+    }));
 }
 
 // ---------------------------------------------------------------------------

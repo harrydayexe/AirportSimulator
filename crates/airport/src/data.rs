@@ -223,7 +223,7 @@ const _: () = {
         i += 1;
     }
 
-    // D3: `sealed` is only sound if no movement is shorter than this.
+    // D3: no gap on one runway is zero (A22).
     let mut smallest = Ms::MAX;
     let mut found = false;
     let mut c = 0;

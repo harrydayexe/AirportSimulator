@@ -517,6 +517,10 @@ fn report(result: &RunResult, quiet: bool) -> String {
     text
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one line per kind of output reads best in one place"
+)]
 fn describe(output: &Output) -> Option<String> {
     let tag = |emergency: &Option<_>| match emergency {
         Some(kind) => format!(" [{kind:?}]").to_lowercase(),
@@ -557,6 +561,21 @@ fn describe(output: &Output) -> Option<String> {
             delay_ms / 1_000,
             tag(emergency)
         ),
+        Output::ApproachStarted {
+            flight,
+            runway,
+            at_ms,
+            lands_ms,
+        } => format!(
+            "{} {flight} on final for {runway}, landing at {}",
+            clock(*at_ms),
+            clock(*lands_ms)
+        ),
+        Output::WentAround {
+            flight,
+            runway,
+            at_ms,
+        } => format!("{} {flight} went around from {runway}", clock(*at_ms)),
         Output::Diverted { flight, at_ms, .. } => {
             format!("{} {flight} diverted after holding too long", clock(*at_ms))
         }
@@ -1119,6 +1138,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one check per kind of output reads best in one place"
+    )]
     fn every_output_has_its_line() {
         let line = |output: Output| describe(&output).unwrap();
         assert_eq!(
@@ -1186,6 +1209,23 @@ mod tests {
                 until_ms: 960_000
             }),
             "00:01:00 runway 09/27 shut for inspection until 00:16:00"
+        );
+        assert_eq!(
+            line(Output::ApproachStarted {
+                flight: "A".into(),
+                runway: "27L".into(),
+                at_ms: 0,
+                lands_ms: 157_665
+            }),
+            "00:00:00 A on final for 27L, landing at 00:02:37"
+        );
+        assert_eq!(
+            line(Output::WentAround {
+                flight: "A".into(),
+                runway: "27L".into(),
+                at_ms: 60_000
+            }),
+            "00:01:00 A went around from 27L"
         );
         assert_eq!(
             line(Output::ActiveRunways {

@@ -254,7 +254,7 @@ CH2, CH3 and CH8 compare logs with the checker's copy of each as last seen (`Sha
 |---|---|---|
 | D1 | CONST | Every `AIRCRAFT_TYPES[i].approach_speed_kt > 0`. `approach_gap_ms` divides by it. |
 | D2 | CONST | Every `runway_m > 0`, and `AIRCRAFT_TYPES.len() <= u16::MAX`. |
-| D3 | CONST | `MIN_OCCUPANCY_MS` is the smallest entry of both occupancy tables. Today this is a unit test; `sealed` depends on it, so make it a build failure. |
+| D3 | CONST | `MIN_OCCUPANCY_MS` is the smallest entry of both occupancy tables. A22 relies on it: no gap on one runway is zero, so the scheduler always moves the clock on. |
 | D4 | CONST | `SIN_E4[0] == 0`, `SIN_E4[90] == 10_000`, and the table never decreases. |
 | D5 | CONST | In both wake tables each row never increases from left to right: a heavier follower never needs more room than a lighter one behind the same leader. |
 | D6 | CONST | `PRIORITY_MAYDAY < PRIORITY_PAN_PAN < PRIORITY_NORMAL` (in `state.rs`). `divert_overdue` relies on normal being the largest. Also `(Emergency::PanPan as u8) < (Emergency::Mayday as u8)`: the "upgrade only" rule uses the derived order. |
@@ -282,45 +282,47 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | ID | Invariant |
 |---|---|
 | A1 | `runways.len() == config.runways.len() == crossing.len()`, between 1 and `MAX_RUNWAYS`. |
-| A2 | Queue and index agree: for every `(key, flight)` in `queue`, `flights[flight.id] == Queued(key)`; and the number of `Queued` entries in `flights` equals `queue.len()`. |
+| A2 | Queue, approaches and index agree: for every `(key, flight)` in `queue`, `flights[flight.id] == Queued(key)`; for every approach on runway `r`, `flights[id] == Approach(r)`; and the number of `Queued` entries in `flights` equals `queue.len()`. A flight is in the queue or in one approach list, never both. |
 | A3 | For every queued flight: `key.priority == priority(flight.emergency)`, `key.asked_ms == flight.asked_ms`, `key.seq == flight.seq < next_seq`, no two keys share a `seq`, and `filed_ms <= asked_ms <= ready_ms`. |
-| A4 | `stats.accepted == flights.len()`, and the counts of `Landed`, `Departed`, `Diverted` and `Queued` statuses equal `stats.landed`, `stats.departed`, `stats.diverted` and `queue.len()`. So `accepted == landed + departed + diverted + queue.len()`. |
+| A4 | `stats.accepted == flights.len()`, and the counts of `Landed`, `Departed`, `Diverted`, `Queued` and `Approach` statuses equal `stats.landed`, `stats.departed`, `stats.diverted`, `queue.len()` and the number of approaches. |
 | A5 | Every queued flight's `aircraft` index is in the table, and some runway is long enough for it. Otherwise it would wait for ever. |
 | A6 | `wind.direction_deg < 360`. |
 | A7 | The active set is legal: every active runway has no closures and a crosswind within its limit; no two active runways cross; and if any runway is a candidate, the active set is non-empty and contains one of the longest candidates. |
-| A8 | `last_arrival.at_ms <= now_ms` and `last_departure.at_ms <= now_ms` on every runway. Movements are never performed in the future. |
+| A8 | `last_arrival.at_ms <= now_ms` and `last_departure.at_ms <= now_ms` on every runway. Movements are never performed in the future. Landings are performed in time order, so these are always the latest. |
 | A9 | Every flight with status `Diverted` was an ordinary arrival when it left the queue. Emergencies and departures never divert. |
 | A10 | After `advance_time` returns: no ordinary arrival is still queued with `asked_ms + hold <= now_ms`. |
 | A11 | Across one `apply`: `now_ms` never decreases, and changes only for `AdvanceTime`. `next_seq`, every stats counter and every `inspection_until_ms` never decrease. |
 | A12 | `now_ms <= MAX_TIME_MS` (after X1). |
+| A37 | Committed landings on a runway are in time order and far enough apart: each is at least `gap_after` (the gap, plus the inspection behind a mayday) behind every earlier one. |
+| A38 | Every approach is by an arrival, to the runway end in use on an active runway, outside any ground stop, no earlier than the flight's `ready_ms`, and due after the clock. |
 
 ### `state.rs`: per function
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
-| A13 | `apply` | POST | Every output's `at_ms <= now_ms`. For `Landed` and `Departed`: `vacated_ms > at_ms`, and `at_ms >=` the clock time before this command. |
+| A13 | `apply` | POST | Every output's `at_ms <= now_ms`. For `Landed` and `Departed`: `vacated_ms > at_ms`, and `at_ms >=` the clock time before this command. For `ApproachStarted`: `at_ms >=` the clock before the command and `lands_ms >= at_ms`. |
 | A14 | `reject` | POST | Exactly one output is pushed and only `stats.rejected` changed. (Whole-state comparison is a test, AP-R1, not an assertion.) |
 | A15 | `request`, accept path | POST | `queue.len()`, `flights.len()` and `stats.accepted` each rose by one; `flight.ready_ms >= now_ms`. |
 | A16 | `enqueue` | POST | `queue.insert(key, flight)` returned `None`. A key collision would silently drop a flight. |
 | A17 | `declare_emergency` | — | `queue.remove(&key)` returning `None` contradicts A2. Replace `else { return; }` with `expect`. |
 | A18 | `declare_emergency` | POST | `queue.len()` unchanged, and the flight's emergency did not go down. |
-| A19 | `set_closure` | POST | After `reconfigure`: a runway with any closure is not active. |
+| A19 | `set_closure` | POST | After `reconfigure`: a runway with any closure is not active, and so has no approaches (A38). |
 | A20 | `reconfigure` | PRE | `count <= MAX_RUNWAYS`, so `1u16 << count` cannot overflow. |
 | A21 | `reconfigure` | POST | A7. Also `best_set & !candidates == 0`, and `candidates != 0` implies `best_set != 0`. |
-| A22 | `gap` | POST | `result >= MIN_OCCUPANCY_MS`. `sealed` is only sound if no gap can be shorter. |
-| A23 | `runway_time` | POST | `Some(t)` implies `t >= flight.ready_ms`, `t >= floor_ms`, `t >= busy_until(r)`, and `t >= busy_until(c)` for every crossing runway `c`. This is "one at a time" and "layout respected", checked at the point of decision. |
-| A24 | `schedule` | PRE | `floor_ms <= now_ms`. |
-| A25 | `schedule` | LOOP | `open` never underflows: `open = open.checked_sub(1).expect(..)`. A runway already counted as sealed never has a movement performed on it later in the same walk (keep a `sealed: Vec<bool>` and assert before `perform`). |
-| A26 | `schedule` | LOOP | A claim is only recorded with `claim.at_ms > now_ms`. |
-| A27 | `schedule`, just before `perform` | PRE | `floor_ms <= t <= now_ms`; `ground_stops` is empty; runway `r` is active and long enough; and if `claims[r]` is `Some(claim)`, then `t + gap_behind(r, flight, claim) <= claim.at_ms`. The last clause is "emergencies first": nobody is performed who would delay a flight ahead of them in the queue. |
-| A28 | `schedule` | — | `queue.remove(&key)` returning `None` is impossible (the key was just read from the queue). Replace `else { break }` with `expect`. |
+| A22 | `gap` | POST | `result >= MIN_OCCUPANCY_MS`, so the longest gap is never zero and the scheduler's next decision is always after the clock. |
+| A23 | `earliest` | POST | `Some(t)` implies `t >= flight.ready_ms`, `t >= now_ms`, `t >= busy_until(r)`, and `t >= busy_until(c)` for every crossing runway `c`. This is "one at a time" and "layout respected", checked at the point of decision. |
+| A24 | `advance_time` | LOOP | Each step of the clock is to a moment after the current one, so the loop ends. |
+| A25 | `schedule`, before a commit or a take-off | PRE | `now_ms <= t`; no ground stop; runway `r` active and long enough. A take-off is performed only at `t == now_ms`. |
+| A26 | `schedule` | POST | The next moment it returns is after the clock. |
+| A27 | `schedule` | — | Nobody is committed or performed into a slot that clashes with a slot of a flight walked before them (`earliest` checks every slot in the plan, not just the neighbours). This is "emergencies first". |
+| A28 | `schedule` | — | `queue.remove(&key)` returning `None` is impossible (the key was just read from the queue). |
 | A29 | `perform` | PRE | `at_ms >= flight.ready_ms`. The subtraction for `delay_ms` underflows otherwise (panic in debug, wrap in release). |
 | A30 | `perform` | PRE | `at_ms >= inspection_until_ms` on `r`; `at_ms >= last.at_ms + gap(..)` for both last movements on `r`; and for an ordinary arrival with a hold limit, `at_ms <= ready_ms + hold`. Nobody lands after the moment they would have diverted. |
-| A31 | `perform` | POST | The flight's status went from `Queued` to exactly one of `Landed` or `Departed`. For a mayday arrival the new `inspection_until_ms` is greater than the old one and greater than `vacated_ms`. |
-| A32 | `gap_behind` | POST | `result >= gap(r, flight, claim)`. |
+| A31 | `perform`, `commit` | POST | A landing's status went from `Approach` to `Landed`, a take-off's from `Queued` to `Departed`, and a commit's from `Queued` to `Approach`. For a mayday arrival the new `inspection_until_ms` is greater than the old one and greater than `vacated_ms`. |
+| A32 | `gap_after` | POST | `result >= gap(..)` for the same pair. |
 | A33 | `hold_deadline` | POST | `Some` only for an ordinary arrival, and the addition does not overflow. |
 | A34 | `divert_overdue` | LOOP | Every removed flight is an ordinary arrival with `ready_ms + hold <= now_ms`; `queue.remove` returning `None` is impossible (replace `else { continue }` with `expect`); the `Diverted.at_ms` is `<= now_ms`. |
-| A35 | `end_name`, `busy_until`, `sealed` | PRE | `r < runways.len()`. Already enforced by indexing; no change needed. |
+| A35 | `end_name`, `busy_until` | PRE | `r < runways.len()`. Already enforced by indexing; no change needed. |
 | A36 | `snapshot` | POST | `fingerprint.len() == 16`. |
 
 ### `scenario.rs`, `traffic.rs`, `policy.rs`

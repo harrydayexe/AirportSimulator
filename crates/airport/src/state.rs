@@ -4,28 +4,25 @@
 //! # How slots are handed out
 //!
 //! Waiting flights sit in one queue, ordered by emergency level, then by the
-//! time they asked for, then by the order their requests arrived. Nothing is
-//! decided ahead of time. Each time the clock advances, the queue is walked
-//! from the front and every flight is offered the earliest moment it could
-//! use a runway under the separation rules:
+//! time they asked for, then by the order their requests arrived. An arrival
+//! is committed to a landing when it starts its final approach; a departure
+//! when it starts its take-off roll. Nothing else is promised in advance.
 //!
-//! - If that moment has been reached, the movement happens then, exactly,
-//!   however coarse the clock steps are.
-//! - If not, the flight keeps its claim on that runway. A flight further
-//!   back may still use the runway first, but only if doing so does not
-//!   delay the flight holding the claim.
+//! Each time something may be decided, the queue is walked from the front
+//! and a plan is built for every runway: the movements already made, the
+//! landings already on approach, and then the slot each walked flight would
+//! take. A flight takes the earliest moment on any runway that keeps it far
+//! enough behind every slot already planned, or far enough ahead of it not
+//! to delay it. Flights further forward in the queue are never delayed by
+//! those behind them. If a landing's approach should start now, it is
+//! committed; if a take-off's moment has come, it is performed. Otherwise the
+//! walk notes when it should look again.
 //!
-//! So the outcome depends on how often the clock ticks. With fine ticks a
-//! later flight can slip into a gap ahead of a claim that is still in the
-//! future; with one coarse step the claim's moment has already been reached
-//! when the queue is walked, so it is performed first and the later flight
-//! queues behind it. Every replica applies the same `AdvanceTime` commands,
-//! so this never splits replicas, but the tick is part of what defines a
-//! run.
-//!
-//! Because nothing is promised in advance, a closure, wind change or
-//! emergency can arrive at any point and simply changes what the next walk
-//! of the queue decides.
+//! `AdvanceTime` steps from one such moment to the next, so the same
+//! commands at the same times give the same outputs however often the clock
+//! ticks. A closure, wind change, ground stop or emergency can arrive at any
+//! point: it may make a plane on approach go around, and the next walk of the
+//! queue decides again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
@@ -41,11 +38,11 @@ use crate::data::{
     arrival_occupancy_ms, departure_occupancy_ms, departure_separation_ms,
 };
 use crate::fingerprint::fingerprint;
-use crate::separation::approach_gap_ms;
+use crate::separation::{approach_gap_ms, gap_ms};
 use crate::wind::{Wind, components};
 
 /// Whether a flight is landing or taking off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// Landing.
@@ -62,6 +59,11 @@ const PRIORITY_NORMAL: u8 = 2;
 // rule for emergencies on the derived order of `Emergency`.
 const _: () = assert!(PRIORITY_MAYDAY < PRIORITY_PAN_PAN && PRIORITY_PAN_PAN < PRIORITY_NORMAL);
 const _: () = assert!((Emergency::PanPan as u8) < (Emergency::Mayday as u8));
+
+/// A position in [`AIRCRAFT_TYPES`] as saved state holds it.
+fn index_of(i: usize) -> u16 {
+    u16::try_from(i).expect("D2: the type table fits a u16")
+}
 
 fn priority(emergency: Option<Emergency>) -> u8 {
     match emergency {
@@ -101,6 +103,8 @@ struct Flight {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum FlightStatus {
     Queued(QueueKey),
+    /// On final approach to the runway at this position.
+    Approach(u8),
     Landed,
     Departed,
     Diverted,
@@ -111,6 +115,15 @@ enum FlightStatus {
 struct Last {
     at_ms: Ms,
     aircraft: u16,
+}
+
+/// A landing the airport has committed to: the flight is on final approach.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Approach {
+    flight: Flight,
+    lands_ms: Ms,
+    /// Landing on the `high` end rather than the `low` end.
+    high_end: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -124,6 +137,8 @@ struct RunwayState {
     inspection_until_ms: Ms,
     last_arrival: Option<Last>,
     last_departure: Option<Last>,
+    /// Landings committed to this runway, in time order.
+    approaches: Vec<Approach>,
 }
 
 /// Running totals.
@@ -145,12 +160,17 @@ pub struct Stats {
     pub departure_delay_ms: Ms,
 }
 
-/// A claim on a runway by a flight near the front of the queue.
-#[derive(Clone, Copy)]
-struct Claim {
+/// One movement in the plan `schedule` builds for a runway: made,
+/// committed, or only proposed for a flight walked earlier.
+#[derive(Clone, Copy, Debug)]
+struct Slot {
     at_ms: Ms,
     kind: Kind,
     aircraft: u16,
+    /// A mayday landing not yet made, so an inspection follows it.
+    inspected: bool,
+    /// An ordinary landing on approach, which an emergency may displace.
+    breakable: bool,
 }
 
 /// What one `apply` is compared against (A11, A13).
@@ -168,6 +188,10 @@ pub struct Airport {
     config: AirportConfig,
     /// For each runway, a bit mask of the runways that cross it.
     crossing: Vec<u16>,
+    /// The longest final approach of any aircraft type.
+    longest_approach_ms: Ms,
+    /// The longest gap any movement can need behind another.
+    longest_gap_ms: Ms,
     now_ms: Ms,
     wind: Wind,
     ground_stops: BTreeSet<Reason>,
@@ -196,11 +220,14 @@ impl Airport {
                 inspection_until_ms: 0,
                 last_arrival: None,
                 last_departure: None,
+                approaches: Vec::new(),
             })
             .collect();
         let mut airport = Self {
             config,
             crossing,
+            longest_approach_ms: 0,
+            longest_gap_ms: 0,
             now_ms: 0,
             wind: Wind::default(),
             ground_stops: BTreeSet::new(),
@@ -210,8 +237,48 @@ impl Airport {
             next_seq: 0,
             stats: Stats::default(),
         };
+        airport.longest_approach_ms = (0..AIRCRAFT_TYPES.len())
+            .map(|i| airport.approach_ms(index_of(i)))
+            .max()
+            .unwrap_or(0);
+        airport.longest_gap_ms = airport.longest_gap();
         airport.reconfigure(&mut Vec::new());
         Ok(airport)
+    }
+
+    /// How long aircraft type `index` takes to fly the final approach.
+    fn approach_ms(&self, index: u16) -> Ms {
+        gap_ms(
+            self.config.final_approach_nm,
+            aircraft(index).approach_speed_kt,
+        )
+        .expect("D1: every approach speed is above zero")
+    }
+
+    /// The longest gap any slot can need behind another on one runway,
+    /// inspections included.
+    fn longest_gap(&self) -> Ms {
+        let mut longest = 0;
+        for r in 0..self.runways.len() {
+            for lead in 0..AIRCRAFT_TYPES.len() {
+                for follow in 0..AIRCRAFT_TYPES.len() {
+                    for kind in [Kind::Arrival, Kind::Departure] {
+                        for next in [Kind::Arrival, Kind::Departure] {
+                            let slot = Slot {
+                                at_ms: 0,
+                                kind,
+                                aircraft: index_of(lead),
+                                inspected: kind == Kind::Arrival,
+                                breakable: false,
+                            };
+                            longest = longest.max(self.gap_after(r, &slot, next, index_of(follow)));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(longest >= MIN_OCCUPANCY_MS, "longest gap of {longest} ms");
+        longest
     }
 
     /// The configuration the airport was built from.
@@ -236,6 +303,12 @@ impl Airport {
     #[must_use]
     pub fn queue_len(&self) -> usize {
         self.queue.len()
+    }
+
+    /// Number of planes on final approach.
+    #[must_use]
+    pub fn approach_count(&self) -> usize {
+        self.runways.iter().map(|r| r.approaches.len()).sum()
     }
 
     /// The runway directions currently in use, e.g. `["27R", "27L"]`.
@@ -317,6 +390,9 @@ impl Airport {
                         at_ms: self.now_ms,
                         reason: *reason,
                     });
+                    for r in 0..self.runways.len() {
+                        self.abandon_approaches(r, &mut out);
+                    }
                 }
             }
             Command::LiftGroundStop { reason } => {
@@ -349,10 +425,43 @@ impl Airport {
         if now_ms < self.now_ms {
             return;
         }
-        let previous = self.now_ms;
+        loop {
+            self.land_due(out);
+            let next = self.schedule(out);
+            self.divert_overdue(out);
+            match next {
+                Some(next) if next <= now_ms => {
+                    // A24: each step moves the clock on.
+                    assert!(next > self.now_ms, "advance_time: stepped to {next} ms");
+                    self.now_ms = next;
+                }
+                _ => break,
+            }
+        }
         self.now_ms = now_ms;
-        self.schedule(previous, out);
+        self.land_due(out);
         self.divert_overdue(out);
+    }
+
+    /// Performs every committed landing due by now, in time order.
+    fn land_due(&mut self, out: &mut Vec<Output>) {
+        loop {
+            let due = (0..self.runways.len())
+                .filter_map(|r| {
+                    let first = self.runways[r].approaches.first()?;
+                    (first.lands_ms <= self.now_ms).then_some((first.lands_ms, r))
+                })
+                .min();
+            let Some((_, r)) = due else { break };
+            let approach = self.runways[r].approaches.remove(0);
+            self.perform(
+                &approach.flight,
+                r,
+                approach.high_end,
+                approach.lands_ms,
+                out,
+            );
+        }
     }
 
     fn request(
@@ -405,6 +514,11 @@ impl Airport {
     fn enqueue(&mut self, mut flight: Flight) {
         flight.seq = self.next_seq;
         self.next_seq += 1;
+        self.requeue(flight);
+    }
+
+    /// Puts `flight` in the queue under its own `asked_ms` and `seq`.
+    fn requeue(&mut self, flight: Flight) {
         let key = QueueKey {
             priority: priority(flight.emergency),
             asked_ms: flight.asked_ms,
@@ -421,9 +535,16 @@ impl Airport {
     }
 
     fn declare_emergency(&mut self, id: &str, kind: Emergency, out: &mut Vec<Output>) {
-        let Some(FlightStatus::Queued(key)) = self.flights.get(id).copied() else {
-            return self.reject(id, RejectReason::UnknownFlight, out);
-        };
+        match self.flights.get(id).copied() {
+            Some(FlightStatus::Queued(key)) => self.declare_queued(id, key, kind, out),
+            Some(FlightStatus::Approach(r)) => {
+                self.declare_on_approach(id, usize::from(r), kind, out);
+            }
+            _ => self.reject(id, RejectReason::UnknownFlight, out),
+        }
+    }
+
+    fn declare_queued(&mut self, id: &str, key: QueueKey, kind: Emergency, out: &mut Vec<Output>) {
         // A17: `flights` and `queue` always agree (A2).
         let queued = self.queue.len();
         let previous = self
@@ -458,6 +579,48 @@ impl Airport {
             at_ms: self.now_ms,
             kind,
         });
+    }
+
+    /// A flight on approach keeps its slot. A mayday is followed by an
+    /// inspection, so any landing behind it that the inspection would cover
+    /// goes around.
+    fn declare_on_approach(&mut self, id: &str, r: usize, kind: Emergency, out: &mut Vec<Output>) {
+        let i = self.runways[r]
+            .approaches
+            .iter()
+            .position(|a| a.flight.id == id)
+            .unwrap_or_else(|| panic!("declare_emergency: {id} listed on approach but not found"));
+        let previous = self.runways[r].approaches[i].flight.emergency;
+        if previous.is_some_and(|current| kind <= current) {
+            return;
+        }
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let approach = &mut self.runways[r].approaches[i];
+        approach.flight.emergency = Some(kind);
+        approach.flight.seq = seq;
+        let leader = Self::approach_slot(&self.runways[r].approaches[i]);
+        out.push(Output::EmergencyDeclared {
+            flight: id.to_owned(),
+            at_ms: self.now_ms,
+            kind,
+        });
+        if kind == Emergency::Mayday {
+            let covered: Vec<String> = self.runways[r]
+                .approaches
+                .iter()
+                .filter(|a| {
+                    a.lands_ms > leader.at_ms
+                        && a.lands_ms
+                            < leader.at_ms
+                                + self.gap_after(r, &leader, Kind::Arrival, a.flight.aircraft)
+                })
+                .map(|a| a.flight.id.clone())
+                .collect();
+            for flight in covered {
+                self.go_around(r, &flight, out);
+            }
+        }
     }
 
     fn set_closure(&mut self, name: &str, reason: Reason, closed: bool, out: &mut Vec<Output>) {
@@ -519,12 +682,12 @@ impl Airport {
     }
 
     fn end_name(&self, r: usize) -> &str {
+        self.end_name_of(r, self.runways[r].high_end)
+    }
+
+    fn end_name_of(&self, r: usize, high_end: bool) -> &str {
         let config = &self.config.runways[r];
-        if self.runways[r].high_end {
-            &config.high
-        } else {
-            &config.low
-        }
+        if high_end { &config.high } else { &config.low }
     }
 
     /// Chooses which runways operate together, and in which direction, for
@@ -611,6 +774,48 @@ impl Airport {
                 runways: after,
             });
         }
+        for r in 0..count {
+            let runway = &self.runways[r];
+            if !runway.active
+                || runway
+                    .approaches
+                    .iter()
+                    .any(|a| a.high_end != runway.high_end)
+            {
+                self.abandon_approaches(r, out);
+            }
+        }
+    }
+
+    /// Every plane on approach to runway `r` goes around.
+    fn abandon_approaches(&mut self, r: usize, out: &mut Vec<Output>) {
+        let ids: Vec<String> = self.runways[r]
+            .approaches
+            .iter()
+            .map(|a| a.flight.id.clone())
+            .collect();
+        for id in ids {
+            self.go_around(r, &id, out);
+        }
+    }
+
+    /// The plane on approach to runway `r` as `id` goes around and rejoins
+    /// the queue in the place it had.
+    fn go_around(&mut self, r: usize, id: &str, out: &mut Vec<Output>) {
+        let runway = &mut self.runways[r];
+        let i = runway
+            .approaches
+            .iter()
+            .position(|a| a.flight.id == id)
+            .unwrap_or_else(|| panic!("go_around: {id} is not on approach to runway {r}"));
+        let approach = runway.approaches.remove(i);
+        let end = self.end_name_of(r, approach.high_end).to_owned();
+        self.requeue(approach.flight);
+        out.push(Output::WentAround {
+            flight: id.to_owned(),
+            runway: end,
+            at_ms: self.now_ms,
+        });
     }
 
     /// Minimum time from one movement on runway `r` to the next: runway
@@ -641,7 +846,7 @@ impl Airport {
                 }
             }
         };
-        // A22: `sealed` is only sound if no gap is shorter.
+        // A22
         assert!(gap >= MIN_OCCUPANCY_MS, "gap of {gap} ms on runway {r}");
         gap
     }
@@ -660,34 +865,107 @@ impl Airport {
         t
     }
 
-    /// The earliest time `flight` could use runway `r` given everything that
-    /// has already happened, or `None` if it cannot use that runway at all.
-    fn runway_time(&self, r: usize, flight: &Flight, floor_ms: Ms) -> Option<Ms> {
+    /// The minimum time from `lead` on runway `r` to a `kind` movement of
+    /// type `index`. A mayday landing still to be made also needs the
+    /// inspection behind it.
+    fn gap_after(&self, r: usize, lead: &Slot, kind: Kind, index: u16) -> Ms {
+        let gap = self.gap(r, lead.kind, lead.aircraft, kind, index);
+        if lead.inspected {
+            // A32 holds by `max`.
+            let occupancy = arrival_occupancy_ms(aircraft(lead.aircraft).wake)
+                + self.config.runways[r].exit_extra_ms;
+            gap.max(occupancy + self.config.mayday_inspection_ms)
+        } else {
+            gap
+        }
+    }
+
+    /// The slot `flight` would take at `at_ms`.
+    fn slot_of(flight: &Flight, at_ms: Ms) -> Slot {
+        Slot {
+            at_ms,
+            kind: flight.kind,
+            aircraft: flight.aircraft,
+            inspected: flight.kind == Kind::Arrival && flight.emergency == Some(Emergency::Mayday),
+            breakable: false,
+        }
+    }
+
+    fn approach_slot(approach: &Approach) -> Slot {
+        Slot {
+            breakable: approach.flight.emergency.is_none(),
+            ..Self::slot_of(&approach.flight, approach.lands_ms)
+        }
+    }
+
+    /// What runway `r` has done and is committed to: its last arrival and
+    /// departure and the landings on approach to it.
+    fn committed_plan(&self, r: usize) -> Vec<Slot> {
+        let runway = &self.runways[r];
+        let last = |kind, last: Option<Last>| {
+            last.map(|l| Slot {
+                at_ms: l.at_ms,
+                kind,
+                aircraft: l.aircraft,
+                inspected: false,
+                breakable: false,
+            })
+        };
+        last(Kind::Arrival, runway.last_arrival)
+            .into_iter()
+            .chain(last(Kind::Departure, runway.last_departure))
+            .chain(runway.approaches.iter().map(Self::approach_slot))
+            .collect()
+    }
+
+    /// Whether `slot` and `flight` at `at_ms` on runway `r` are too close in
+    /// either order.
+    fn clash(&self, r: usize, slot: &Slot, flight: &Flight, at_ms: Ms) -> bool {
+        let behind = slot.at_ms + self.gap_after(r, slot, flight.kind, flight.aircraft);
+        let ahead =
+            at_ms + self.gap_after(r, &Self::slot_of(flight, at_ms), slot.kind, slot.aircraft);
+        at_ms < behind && ahead > slot.at_ms
+    }
+
+    /// The earliest time `flight` could use runway `r` given its `plan`, or
+    /// `None` if it cannot use that runway at all.
+    fn earliest(&self, r: usize, flight: &Flight, plan: &[Slot]) -> Option<Ms> {
         let runway = &self.runways[r];
         if !runway.active || self.config.runways[r].length_m < aircraft(flight.aircraft).runway_m {
             return None;
         }
-        // The floor also covers every change made by a command, since all
-        // of them happened at or before the previous clock time.
+        let floor_ms = self.now_ms;
         let mut t = flight
             .ready_ms
             .max(floor_ms)
             .max(runway.inspection_until_ms);
-        if let Some(a) = runway.last_arrival {
-            let gap = self.gap(r, Kind::Arrival, a.aircraft, flight.kind, flight.aircraft);
-            t = t.max(a.at_ms + gap);
-        }
-        if let Some(d) = runway.last_departure {
-            let gap = self.gap(r, Kind::Departure, d.aircraft, flight.kind, flight.aircraft);
-            t = t.max(d.at_ms + gap);
-        }
-        // A crossing runway is never active at the same time, but its last
-        // aircraft may still be on it just after a change of runways. Its
-        // mayday inspection holds this runway too: the inspection covers the
-        // pavement the two runways share.
         for c in 0..self.runways.len() {
             if self.crossing[r] & (1 << c) != 0 {
                 t = t.max(self.busy_until(c));
+            }
+        }
+        let approach_ms = match flight.kind {
+            Kind::Arrival => self.approach_ms(flight.aircraft),
+            Kind::Departure => 0,
+        };
+        if flight.kind == Kind::Arrival && floor_ms != flight.filed_ms {
+            t = t.max(floor_ms + approach_ms);
+        }
+        let emergency_landing = flight.kind == Kind::Arrival && flight.emergency.is_some();
+        loop {
+            let mut moved = false;
+            for slot in plan {
+                let landed_first = slot.at_ms <= t.saturating_sub(approach_ms);
+                if emergency_landing && slot.breakable && !landed_first {
+                    continue;
+                }
+                if self.clash(r, slot, flight, t) {
+                    t = slot.at_ms + self.gap_after(r, slot, flight.kind, flight.aircraft);
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
             }
         }
         // A23: one at a time, and the layout respected, at the point of
@@ -696,129 +974,145 @@ impl Airport {
         Some(t)
     }
 
-    /// Whether no flight could fit on runway `r` ahead of a claim at `claim_ms`.
-    fn sealed(&self, r: usize, claim_ms: Ms, floor_ms: Ms) -> bool {
-        self.busy_until(r).max(floor_ms) + MIN_OCCUPANCY_MS > claim_ms
-    }
-
-    /// Walks the queue and performs every movement whose time has come.
-    /// `floor_ms` is the previous clock time: nothing is decided now for a
-    /// moment before it.
-    fn schedule(&mut self, floor_ms: Ms, out: &mut Vec<Output>) {
-        /// Counts runway `r` out of `open`, once only (A25).
-        fn seal(sealed: &mut [bool], r: usize, open: &mut usize) {
-            assert!(!sealed[r], "schedule: runway {r} sealed twice");
-            sealed[r] = true;
-            *open = open
-                .checked_sub(1)
-                .expect("schedule: open runways underflow");
-        }
-
-        // A24
-        assert!(floor_ms <= self.now_ms, "schedule: floor after now");
+    /// Walks the queue at the current time, commits every landing whose
+    /// approach starts now and performs every take-off due now. Returns the
+    /// next moment anything could be decided.
+    fn schedule(&mut self, out: &mut Vec<Output>) -> Option<Ms> {
         if !self.ground_stops.is_empty() {
-            return;
+            return None;
         }
+        let floor_ms = self.now_ms;
+        let limit_ms = floor_ms + self.longest_approach_ms + self.longest_gap_ms;
+        let later_ms = floor_ms + self.longest_gap_ms;
         let count = self.runways.len();
-        let mut claims: Vec<Option<Claim>> = vec![None; count];
-        // Runways already counted out of `open`.
-        let mut sealed = vec![false; count];
-        // Runways on which a flight further back might still fit.
-        let mut open = self.runways.iter().filter(|r| r.active).count();
+        let mut plan: Vec<Vec<Slot>> = (0..count).map(|r| self.committed_plan(r)).collect();
+        let mut closed: BTreeSet<(Kind, u16)> = BTreeSet::new();
+        let mut next: Option<Ms> = None;
+        let mut note = |at_ms: Ms| next = Some(next.map_or(at_ms, |n: Ms| n.min(at_ms)));
         let mut cursor: Option<QueueKey> = None;
-        while open > 0 {
-            let next = match cursor {
+        loop {
+            let entry = match cursor {
                 None => self.queue.iter().next(),
                 Some(key) => self
                     .queue
                     .range((Bound::Excluded(key), Bound::Unbounded))
                     .next(),
             };
-            let Some((&key, flight)) = next else { break };
+            let Some((&key, flight)) = entry else { break };
             cursor = Some(key);
-            if key.priority == PRIORITY_NORMAL && key.asked_ms > self.now_ms {
-                // Everything from here on is not ready yet either.
+            let ordinary = flight.emergency.is_none();
+            if ordinary && key.asked_ms > limit_ms {
+                note(later_ms);
                 break;
             }
-
-            let mut best: Option<(usize, Ms)> = None;
-            for (r, claim) in claims.iter().enumerate() {
-                let Some(mut t) = self.runway_time(r, flight, floor_ms) else {
-                    continue;
-                };
-                if let Some(claim) = *claim {
-                    // Going first is allowed only if the claim is not delayed.
-                    if t + self.gap_behind(r, flight, claim) > claim.at_ms {
-                        let gap =
-                            self.gap(r, claim.kind, claim.aircraft, flight.kind, flight.aircraft);
-                        t = t.max(claim.at_ms + gap);
-                    }
-                }
-                if best.is_none_or(|(_, best_t)| t < best_t) {
-                    best = Some((r, t));
-                }
+            let class = (flight.kind, flight.aircraft);
+            if ordinary && floor_ms != flight.filed_ms && closed.contains(&class) {
+                note(later_ms);
+                continue;
             }
-            let Some((r, t)) = best else { continue };
+            let best = (0..count)
+                .filter_map(|r| Some((self.earliest(r, flight, &plan[r])?, r)))
+                .min();
+            let Some((t, r)) = best else { continue };
             if self.hold_deadline(flight).is_some_and(|d| t > d) {
-                // It will divert before it could land: it claims nothing.
                 continue;
             }
-            if t > self.now_ms {
-                if claims[r].is_none() {
-                    // A26 holds by the branch above.
-                    claims[r] = Some(Claim {
-                        at_ms: t,
-                        kind: flight.kind,
-                        aircraft: flight.aircraft,
-                    });
-                    if self.sealed(r, t, floor_ms) {
-                        seal(&mut sealed, r, &mut open);
-                    }
-                }
+            if ordinary && t > limit_ms {
+                closed.insert(class);
+                note(later_ms);
                 continue;
             }
-
-            // A25, A27: nobody is performed who would delay a flight ahead
-            // of them, or on a runway that could not take them.
-            assert!(!sealed[r], "schedule: movement on sealed runway {r}");
-            assert!(floor_ms <= t && t <= self.now_ms);
-            assert!(self.ground_stops.is_empty());
+            let start_ms = match flight.kind {
+                Kind::Arrival => t.saturating_sub(self.approach_ms(flight.aircraft)),
+                Kind::Departure => t,
+            };
+            let slot = Self::slot_of(flight, t);
+            if start_ms > floor_ms {
+                note(start_ms);
+                plan[r].push(slot);
+                continue;
+            }
+            // A25, A27: nobody moves on a runway that cannot take them, or
+            // into a slot that delays a flight ahead of them.
+            assert!(floor_ms <= t && self.ground_stops.is_empty());
             assert!(
                 self.runways[r].active
                     && self.config.runways[r].length_m >= aircraft(flight.aircraft).runway_m
             );
-            if let Some(claim) = claims[r] {
-                assert!(
-                    t + self.gap_behind(r, flight, claim) <= claim.at_ms,
-                    "schedule: {} at {t} ms delays the claim at {} ms",
-                    flight.id,
-                    claim.at_ms
-                );
-            }
             // A28: the key was just read from the queue.
             let flight = self
                 .queue
                 .remove(&key)
                 .expect("schedule: key just read is missing");
-            self.perform(&flight, r, t, out);
-            if let Some(claim) = claims[r]
-                && self.sealed(r, claim.at_ms, floor_ms)
-            {
-                seal(&mut sealed, r, &mut open);
+            match flight.kind {
+                Kind::Arrival => {
+                    self.commit(flight, r, t, start_ms.max(floor_ms), out);
+                    if !ordinary {
+                        self.make_way(r, &slot, &mut plan[r], out);
+                    }
+                    plan[r].push(Slot {
+                        breakable: ordinary,
+                        ..slot
+                    });
+                }
+                Kind::Departure => {
+                    assert_eq!(t, floor_ms, "schedule: take-off decided for later");
+                    let high_end = self.runways[r].high_end;
+                    self.perform(&flight, r, high_end, t, out);
+                    plan[r].push(slot);
+                }
             }
         }
+        // A26
+        assert!(
+            next.is_none_or(|n| n > floor_ms),
+            "schedule: next decision not later"
+        );
+        next
     }
 
-    /// Minimum time from `flight` using runway `r` to the claimed movement.
-    fn gap_behind(&self, r: usize, flight: &Flight, claim: Claim) -> Ms {
-        let gap = self.gap(r, flight.kind, flight.aircraft, claim.kind, claim.aircraft);
-        // A32 holds by `max`.
-        if flight.kind == Kind::Arrival && flight.emergency == Some(Emergency::Mayday) {
-            let occupancy = arrival_occupancy_ms(aircraft(flight.aircraft).wake)
-                + self.config.runways[r].exit_extra_ms;
-            gap.max(occupancy + self.config.mayday_inspection_ms)
-        } else {
-            gap
+    /// Puts `flight` on approach to runway `r`, landing at `lands_ms`.
+    fn commit(&mut self, flight: Flight, r: usize, lands_ms: Ms, at_ms: Ms, out: &mut Vec<Output>) {
+        let runway = &mut self.runways[r];
+        let high_end = runway.high_end;
+        let i = runway.approaches.partition_point(|a| a.lands_ms < lands_ms);
+        let id = flight.id.clone();
+        runway.approaches.insert(
+            i,
+            Approach {
+                flight,
+                lands_ms,
+                high_end,
+            },
+        );
+        let index = u8::try_from(r).expect("A1: a runway position fits a u8");
+        let previous = self
+            .flights
+            .insert(id.clone(), FlightStatus::Approach(index));
+        assert!(
+            matches!(previous, Some(FlightStatus::Queued(_))),
+            "commit: {id} started an approach from {previous:?}"
+        );
+        out.push(Output::ApproachStarted {
+            flight: id,
+            runway: self.end_name(r).to_owned(),
+            at_ms,
+            lands_ms,
+        });
+    }
+
+    /// Every ordinary landing too close to the emergency landing `slot` on
+    /// runway `r` goes around and leaves the plan.
+    fn make_way(&mut self, r: usize, slot: &Slot, plan: &mut Vec<Slot>, out: &mut Vec<Output>) {
+        let displaced: Vec<(String, Ms)> = self.runways[r]
+            .approaches
+            .iter()
+            .filter(|a| a.flight.emergency.is_none() && self.clash(r, slot, &a.flight, a.lands_ms))
+            .map(|a| (a.flight.id.clone(), a.lands_ms))
+            .collect();
+        for (id, lands_ms) in displaced {
+            plan.retain(|s| !(s.breakable && s.at_ms == lands_ms));
+            self.go_around(r, &id, out);
         }
     }
 
@@ -838,9 +1132,16 @@ impl Airport {
     }
 
     /// Records the movement of `flight` on runway `r` at `at_ms`.
-    fn perform(&mut self, flight: &Flight, r: usize, at_ms: Ms, out: &mut Vec<Output>) {
+    fn perform(
+        &mut self,
+        flight: &Flight,
+        r: usize,
+        high_end: bool,
+        at_ms: Ms,
+        out: &mut Vec<Output>,
+    ) {
         let ty = aircraft(flight.aircraft);
-        let runway = self.end_name(r).to_owned();
+        let runway = self.end_name_of(r, high_end).to_owned();
         // A29, A30: never before the flight is ready, during an inspection,
         // too close behind the last movements, or after it would have
         // diverted.
@@ -876,7 +1177,7 @@ impl Airport {
                 let previous = self.flights.insert(flight.id.clone(), FlightStatus::Landed);
                 // A31
                 assert!(
-                    matches!(previous, Some(FlightStatus::Queued(_))),
+                    matches!(previous, Some(FlightStatus::Approach(_))),
                     "perform: {id} landed from {previous:?}"
                 );
                 self.stats.landed += 1;
@@ -994,6 +1295,17 @@ impl Airport {
                         closures: runway.closures.iter().copied().collect(),
                         inspection_until_ms: (runway.inspection_until_ms > self.now_ms)
                             .then_some(runway.inspection_until_ms),
+                        approaches: runway
+                            .approaches
+                            .iter()
+                            .map(|a| ApproachSnapshot {
+                                flight: a.flight.id.clone(),
+                                aircraft: aircraft(a.flight.aircraft).icao.to_owned(),
+                                runway: self.end_name_of(r, a.high_end).to_owned(),
+                                lands_ms: a.lands_ms,
+                                emergency: a.flight.emergency,
+                            })
+                            .collect(),
                     }
                 })
                 .collect(),
@@ -1063,14 +1375,17 @@ impl Airport {
             "A3: a seq is used twice"
         );
 
+        let on_approach = self.check_approaches();
+
         // A2, A4
-        let mut counts = [0u64; 4];
+        let mut counts = [0u64; 5];
         for status in self.flights.values() {
             let i = match status {
                 FlightStatus::Queued(_) => 0,
-                FlightStatus::Landed => 1,
-                FlightStatus::Departed => 2,
-                FlightStatus::Diverted => 3,
+                FlightStatus::Approach(_) => 1,
+                FlightStatus::Landed => 2,
+                FlightStatus::Departed => 3,
+                FlightStatus::Diverted => 4,
             };
             counts[i] += 1;
         }
@@ -1080,6 +1395,7 @@ impl Airport {
             counts,
             [
                 self.queue.len() as u64,
+                on_approach,
                 stats.landed,
                 stats.departed,
                 stats.diverted
@@ -1129,11 +1445,58 @@ impl Airport {
         self.check_clock_rules();
     }
 
+    /// A2, A37, A38 for the planes on approach; returns how many there are.
+    fn check_approaches(&self) -> u64 {
+        let mut on_approach = 0u64;
+        for (r, runway) in self.runways.iter().enumerate() {
+            for (i, approach) in runway.approaches.iter().enumerate() {
+                let id = &approach.flight.id;
+                on_approach += 1;
+                assert_eq!(
+                    self.flights.get(id),
+                    Some(&FlightStatus::Approach(u8::try_from(r).expect("A1"))),
+                    "A2: {id} on approach to runway {r} but listed otherwise"
+                );
+                assert_eq!(approach.flight.kind, Kind::Arrival, "A38: {id}");
+                assert!(
+                    runway.active && approach.high_end == runway.high_end,
+                    "A38: {id} on approach to a runway end not in use"
+                );
+                assert!(
+                    self.ground_stops.is_empty(),
+                    "A38: {id} on approach during a stop"
+                );
+                assert!(
+                    approach.lands_ms >= approach.flight.ready_ms,
+                    "A38: {id} lands before it is ready"
+                );
+                let lead = Self::approach_slot(approach);
+                for later in &runway.approaches[i + 1..] {
+                    assert!(
+                        later.lands_ms
+                            >= lead.at_ms
+                                + self.gap_after(r, &lead, Kind::Arrival, later.flight.aircraft),
+                        "A37: {} too close behind {id} on runway {r}",
+                        later.flight.id
+                    );
+                }
+            }
+        }
+        on_approach
+    }
+
     /// The part of [`Airport::check_invariants`] that the passing of time
     /// alone could break (A8, A10, A12).
     fn check_clock_rules(&self) {
-        // A8
+        // A8, A38
         for (r, runway) in self.runways.iter().enumerate() {
+            if let Some(first) = runway.approaches.first() {
+                assert!(
+                    first.lands_ms > self.now_ms,
+                    "A38: {} due on runway {r} but not landed",
+                    first.flight.id
+                );
+            }
             for last in [runway.last_arrival, runway.last_departure]
                 .into_iter()
                 .flatten()
@@ -1216,6 +1579,7 @@ impl Airport {
                 Output::Accepted { at_ms, .. }
                 | Output::Rejected { at_ms, .. }
                 | Output::Diverted { at_ms, .. }
+                | Output::WentAround { at_ms, .. }
                 | Output::EmergencyDeclared { at_ms, .. }
                 | Output::RunwayClosed { at_ms, .. }
                 | Output::RunwayOpened { at_ms, .. }
@@ -1224,6 +1588,15 @@ impl Airport {
                 | Output::GroundStopStarted { at_ms, .. }
                 | Output::GroundStopLifted { at_ms, .. } => *at_ms,
                 Output::RunwayInspection { from_ms, .. } => *from_ms,
+                Output::ApproachStarted {
+                    at_ms, lands_ms, ..
+                } => {
+                    assert!(
+                        lands_ms >= at_ms && *at_ms >= before.now_ms,
+                        "A13: {output:?}"
+                    );
+                    *at_ms
+                }
             };
             if !matches!(output, Output::RunwayInspection { .. }) {
                 assert!(
@@ -1265,6 +1638,23 @@ pub struct RunwaySnapshot {
     pub closures: Vec<Reason>,
     /// End of a mayday inspection still under way, if any.
     pub inspection_until_ms: Option<Ms>,
+    /// Planes on final approach to this runway, first to land first.
+    pub approaches: Vec<ApproachSnapshot>,
+}
+
+/// One plane on final approach in a [`Snapshot`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproachSnapshot {
+    /// The flight identifier.
+    pub flight: String,
+    /// ICAO type designator, e.g. `A320`.
+    pub aircraft: String,
+    /// The runway direction it is landing on, e.g. `27L`.
+    pub runway: String,
+    /// When it will cross the threshold.
+    pub lands_ms: Ms,
+    /// The emergency it has declared, if any.
+    pub emergency: Option<Emergency>,
 }
 
 /// One waiting flight in a [`Snapshot`].

@@ -110,11 +110,30 @@ fn unknown_name(rng: &mut Rng) -> String {
     }
 }
 
+fn random_scenario(seed: u64) -> Scenario {
+    let (airport, timed, end_ms, mut rng) = random_timed(seed);
+    let clear_ms = end_ms - 30 * MS_PER_HOUR;
+    let tick_ms = [1_000, 5_000, 30_000, 4 * MS_PER_MINUTE][index(&mut rng, 4)];
+    let mut commands = script(timed, tick_ms, end_ms);
+
+    // `script` only ever moves time forward. Drop in a few clocks that go
+    // backwards, which the airport must ignore.
+    for _ in 0..rng.below(5) {
+        let at = index(&mut rng, commands.len() + 1);
+        let now_ms = rng.below(clear_ms);
+        commands.insert(at, Command::AdvanceTime { now_ms });
+    }
+
+    Scenario { airport, commands }
+}
+
+/// A random airport, the commands to send it and when, and when the run
+/// ends, with the generator ready for any further choices.
 #[expect(
     clippy::too_many_lines,
     reason = "one generator with every kind of input is easier to follow in one place"
 )]
-fn random_scenario(seed: u64) -> Scenario {
+fn random_timed(seed: u64) -> (AirportConfig, Vec<Timed>, Ms, Rng) {
     let mut rng = Rng::new(seed);
     let airport = random_airport(&mut rng);
     let duration = (1 + rng.below(6)) * MS_PER_HOUR;
@@ -268,18 +287,7 @@ fn random_scenario(seed: u64) -> Scenario {
         },
     });
 
-    let tick_ms = [1_000, 5_000, 30_000, 4 * MS_PER_MINUTE][index(&mut rng, 4)];
-    let mut commands = script(timed, tick_ms, clear_ms + 30 * MS_PER_HOUR);
-
-    // `script` only ever moves time forward. Drop in a few clocks that go
-    // backwards, which the airport must ignore.
-    for _ in 0..rng.below(5) {
-        let at = index(&mut rng, commands.len() + 1);
-        let now_ms = rng.below(clear_ms);
-        commands.insert(at, Command::AdvanceTime { now_ms });
-    }
-
-    Scenario { airport, commands }
+    (airport, timed, clear_ms + 30 * MS_PER_HOUR, rng)
 }
 
 #[derive(Clone, Copy)]
@@ -292,6 +300,8 @@ struct Moved {
     ordinary: bool,
     /// Position of the command that produced the movement.
     step: usize,
+    /// For a landing, the position of the command that started its approach.
+    approach_step: Option<usize>,
 }
 
 #[derive(Default)]
@@ -315,6 +325,14 @@ impl RunwayRecord {
 
 struct FlightRecord {
     landing: bool,
+    ty: &'static AircraftType,
+    /// The clock when the request was accepted.
+    filed_ms: Ms,
+    /// The runway end, start and promised landing time of its approach,
+    /// while it is on one.
+    approach: Option<(String, Ms, Ms, usize)>,
+    /// Whether it was already on approach when it first declared.
+    declared_on_approach: bool,
     /// The earliest the flight may move: the time it asked for, or the
     /// time it asked if that was later.
     ready_ms: Ms,
@@ -342,6 +360,12 @@ fn arrival_gap(leader: &AircraftType, follower: &AircraftType, final_nm: u64) ->
         let leader_scaled = ms(final_nm) * vf;
         (follower_scaled - leader_scaled).div_ceil(vl * vf)
     }
+}
+
+/// Time to fly the final approach at the type's approach speed, worked out
+/// without the airport's own code.
+fn approach_time(ty: &AircraftType, final_nm: u64) -> Ms {
+    (final_nm * MS_PER_HOUR).div_ceil(u64::from(ty.approach_speed_kt))
 }
 
 /// Minimum time from `leader` using runway `r` to the next movement.
@@ -435,6 +459,8 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                 | Output::Landed { at_ms, .. }
                 | Output::Departed { at_ms, .. }
                 | Output::Diverted { at_ms, .. }
+                | Output::ApproachStarted { at_ms, .. }
+                | Output::WentAround { at_ms, .. }
                 | Output::EmergencyDeclared { at_ms, .. }
                 | Output::RunwayClosed { at_ms, .. }
                 | Output::RunwayOpened { at_ms, .. }
@@ -449,13 +475,25 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
 
             match output {
                 Output::Accepted { flight, .. } => {
-                    let (landing, earliest_ms) = match command {
-                        Command::RequestLanding { earliest_ms, .. } => (true, *earliest_ms),
-                        Command::RequestDeparture { earliest_ms, .. } => (false, *earliest_ms),
+                    let (landing, earliest_ms, code) = match command {
+                        Command::RequestLanding {
+                            earliest_ms,
+                            aircraft,
+                            ..
+                        } => (true, *earliest_ms, aircraft),
+                        Command::RequestDeparture {
+                            earliest_ms,
+                            aircraft,
+                            ..
+                        } => (false, *earliest_ms, aircraft),
                         _ => fail("accepted something that is not a request", output),
                     };
                     let record = FlightRecord {
                         landing,
+                        ty: aircraft(aircraft_index(code).unwrap()),
+                        filed_ms: clock,
+                        approach: None,
+                        declared_on_approach: false,
                         ready_ms: earliest_ms.max(clock),
                         declared: None,
                         emergency: None,
@@ -481,7 +519,50 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         fail("emergency repeated or downgraded", output);
                     }
                     record.emergency = Some(*kind);
-                    record.declared.get_or_insert((*at_ms, step));
+                    if record.declared.is_none() {
+                        record.declared = Some((*at_ms, step));
+                        record.declared_on_approach = record.approach.is_some();
+                    }
+                }
+                Output::ApproachStarted {
+                    flight,
+                    runway,
+                    at_ms,
+                    lands_ms,
+                } => {
+                    let Some(record) = flights.get_mut(flight.as_str()) else {
+                        fail("unknown flight on approach", output)
+                    };
+                    if !record.landing || record.ended != 0 || record.approach.is_some() {
+                        fail("approach by a flight that cannot start one", output);
+                    }
+                    if !active.contains(runway) || ground_stopped {
+                        fail("approach to a runway not in use", output);
+                    }
+                    if *at_ms < clock_before || *lands_ms < record.ready_ms {
+                        fail("approach started in the past or lands too early", output);
+                    }
+                    // Full length, unless the flight gave less notice than
+                    // an approach takes and is starting it as it files.
+                    let full = approach_time(record.ty, final_nm);
+                    let length = lands_ms - at_ms;
+                    if length != full && !(length < full && *at_ms == record.filed_ms) {
+                        fail("approach of the wrong length", &(output, full));
+                    }
+                    record.approach = Some((runway.clone(), *at_ms, *lands_ms, step));
+                }
+                Output::WentAround {
+                    flight,
+                    runway,
+                    at_ms,
+                } => {
+                    let Some(record) = flights.get_mut(flight.as_str()) else {
+                        fail("unknown flight went around", output)
+                    };
+                    match record.approach.take() {
+                        Some((end, _, _, _)) if end == *runway && *at_ms == clock => {}
+                        _ => fail("went around from no approach", output),
+                    }
                 }
                 Output::Diverted {
                     flight,
@@ -496,6 +577,9 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         fail("unknown flight diverted", output)
                     };
                     record.ended += 1;
+                    if record.approach.is_some() {
+                        fail("diverted while on approach", output);
+                    }
                     if !record.landing {
                         fail("a departure diverted", output);
                     }
@@ -570,6 +654,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         ty,
                         ordinary: emergency.is_none(),
                         step,
+                        approach_step: None,
                     };
 
                     let Some(flight_record) = flights.get_mut(flight.as_str()) else {
@@ -578,6 +663,19 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     flight_record.ended += 1;
                     if flight_record.landing != landing {
                         fail("moved the wrong way", output);
+                    }
+                    // Every landing follows its own approach, to the same
+                    // runway end and at the promised time.
+                    let approach = flight_record.approach.take();
+                    let movement = Moved {
+                        approach_step: approach.as_ref().map(|a| a.3),
+                        ..movement
+                    };
+                    if landing {
+                        match &approach {
+                            Some((end, _, lands_ms, _)) if end == runway && lands_ms == at_ms => {}
+                            _ => fail("landed without its approach", &(output, approach)),
+                        }
                     }
                     if *emergency != flight_record.emergency {
                         fail("wrong emergency reported", output);
@@ -681,22 +779,35 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
 
                     // Emergencies first. If the movement just before this
                     // emergency was an ordinary flight that went after the
-                    // emergency was declared, it must not have delayed it:
+                    // emergency was declared, and was not already on
+                    // approach then, it must not have delayed it:
                     // the emergency must go no later than it could have
                     // without that flight. Only checked when nothing else
                     // about the runways changed in between, so that the
                     // bound below is all that could have held it back.
                     if !movement.ordinary
+                        && !flight_record.declared_on_approach
                         && let Some((declared_ms, declared_step)) = flight_record.declared
                         && let Some((previous, before)) = record.history.split_last()
                         && previous.ordinary
                         && previous.step > declared_step
+                        && previous.approach_step.is_none_or(|s| s > declared_step)
                         && last_disruption.is_none_or(|d| d < declared_step)
                     {
+                        // A landing must also fly its approach from when it
+                        // could first start it, unless it gave short notice.
+                        let flying = match &approach {
+                            Some((_, start, lands_ms, _))
+                                if landing && lands_ms - start == approach_time(ty, final_nm) =>
+                            {
+                                lands_ms - start
+                            }
+                            _ => 0,
+                        };
                         let mut earliest = ready_ms
-                            .max(declared_ms)
-                            .max(ground_clear_since)
-                            .max(record.open_since.unwrap_or(0))
+                            .max(declared_ms + flying)
+                            .max(ground_clear_since + flying)
+                            .max(record.open_since.unwrap_or(0) + flying)
                             .max(record.inspection_until)
                             .max(crossing_busy);
                         for leader in [
@@ -769,7 +880,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         }
     }
     if complete {
-        if end.queue_len() != 0 {
+        if end.queue_len() != 0 || end.approach_count() != 0 {
             fail("flights left in the queue", &end.snapshot().queue);
         }
         assert_eq!(
@@ -826,16 +937,21 @@ fn run_and_check(seed: u64) {
 }
 
 /// The seeds to try: `AIRPORT_SEEDS=first..last` if set, otherwise `0..100`.
+fn seeds() -> std::ops::Range<u64> {
+    seeds_or(0..100)
+}
+
+/// The seeds to try: `AIRPORT_SEEDS=first..last` if set, otherwise `default`.
 #[expect(
     clippy::disallowed_methods,
     reason = "the seed range is test configuration, not simulation input"
 )]
-fn seeds() -> std::ops::Range<u64> {
+fn seeds_or(default: std::ops::Range<u64>) -> std::ops::Range<u64> {
     let range = std::env::var("AIRPORT_SEEDS").ok().and_then(|v| {
         let (a, b) = v.split_once("..")?;
         Some(a.parse().ok()?..b.parse().ok()?)
     });
-    range.unwrap_or(0..100)
+    range.unwrap_or(default)
 }
 
 #[test]
@@ -1000,5 +1116,64 @@ fn no_command_can_crash_the_airport() {
             }
         }
         airport.check_invariants();
+    }
+}
+
+/// Every output of a run, in an order that does not depend on how the
+/// clock ticked: by the time it happened, then by what it says.
+fn in_time_order(outputs: Vec<Output>) -> Vec<Output> {
+    let mut keyed: Vec<(Ms, String, Output)> = outputs
+        .into_iter()
+        .map(|o| {
+            let at_ms = match &o {
+                Output::RunwayInspection { from_ms, .. } => *from_ms,
+                Output::Accepted { at_ms, .. }
+                | Output::Rejected { at_ms, .. }
+                | Output::Landed { at_ms, .. }
+                | Output::Departed { at_ms, .. }
+                | Output::Diverted { at_ms, .. }
+                | Output::ApproachStarted { at_ms, .. }
+                | Output::WentAround { at_ms, .. }
+                | Output::EmergencyDeclared { at_ms, .. }
+                | Output::RunwayClosed { at_ms, .. }
+                | Output::RunwayOpened { at_ms, .. }
+                | Output::ActiveRunways { at_ms, .. }
+                | Output::WindChanged { at_ms, .. }
+                | Output::GroundStopStarted { at_ms, .. }
+                | Output::GroundStopLifted { at_ms, .. } => *at_ms,
+            };
+            (at_ms, format!("{o:?}"), o)
+        })
+        .collect();
+    keyed.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    keyed.into_iter().map(|(_, _, o)| o).collect()
+}
+
+#[test]
+fn the_tick_never_changes_the_outcome() {
+    // The same commands at the same times, with the clock ticking every
+    // second, every 7 s, every minute, or only when a command is due. Each
+    // seed plays its run four times with fine ticks, so fewer by default.
+    for seed in seeds_or(0..25) {
+        let (config, timed, end_ms, _) = random_timed(seed);
+        let mut runs = [1_000, 7_000, MS_PER_MINUTE, end_ms].map(|tick_ms| {
+            let scenario = Scenario {
+                airport: config.clone(),
+                commands: script(timed.clone(), tick_ms, end_ms),
+            };
+            let result = run(&scenario).unwrap();
+            let mut end = result.end;
+            end.fingerprint.clear();
+            (in_time_order(result.outputs), end)
+        });
+        let first = runs[0].clone();
+        for (i, other) in runs.iter_mut().enumerate().skip(1) {
+            assert!(
+                first.0 == other.0,
+                "seed {seed}: outputs differ with tick {i}"
+            );
+            assert_eq!(first.1.queue, other.1.queue, "seed {seed}: tick {i}");
+            assert_eq!(first.1.stats, other.1.stats, "seed {seed}: tick {i}");
+        }
     }
 }

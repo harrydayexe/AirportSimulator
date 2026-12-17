@@ -200,6 +200,27 @@ pub enum Output {
         /// The emergency it had declared, if any.
         emergency: Option<Emergency>,
     },
+    /// The arrival started its final approach to `runway` at `at_ms` and
+    /// will cross the threshold at `lands_ms`, unless it has to go around.
+    ApproachStarted {
+        /// The flight on approach.
+        flight: String,
+        /// The runway direction it is landing on, e.g. `27L`.
+        runway: String,
+        /// When it started its final approach.
+        at_ms: Ms,
+        /// When it will cross the threshold.
+        lands_ms: Ms,
+    },
+    /// The arrival broke off its approach to `runway` and rejoined the queue.
+    WentAround {
+        /// The flight that went around.
+        flight: String,
+        /// The runway direction it was landing on.
+        runway: String,
+        /// When it went around.
+        at_ms: Ms,
+    },
     /// The arrival could not be accepted and must go elsewhere.
     Diverted {
         /// The flight that diverted.
