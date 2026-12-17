@@ -27,10 +27,11 @@
 
 use std::collections::BTreeMap;
 
-use airport::command::DivertReason;
+use airport::command::{DivertReason, GoAroundReason};
 use airport::data::{
-    AIRCRAFT_TYPES, AircraftType, MAX_TIME_MS, aircraft, aircraft_index, approach_separation_nm,
-    arrival_occupancy_ms, departure_occupancy_ms, departure_separation_ms,
+    AIRCRAFT_TYPES, AircraftType, GO_AROUND_MS, MAX_CLOSURE_MS, MAX_TIME_MS, aircraft,
+    aircraft_index, approach_separation_nm, arrival_occupancy_ms, departure_occupancy_ms,
+    departure_separation_ms,
 };
 use airport::rng::Rng;
 use airport::scenario::{Scenario, Timed, run, script};
@@ -110,6 +111,97 @@ fn unknown_name(rng: &mut Rng) -> String {
     }
 }
 
+/// One random command that disrupts the airport at `at_ms`, or one it must
+/// refuse: a closure, a reopening, wind, a ground stop or its end, or an
+/// emergency for one of `flights` (with sometimes a second declaration).
+fn disruption(
+    rng: &mut Rng,
+    airport: &AirportConfig,
+    at_ms: Ms,
+    flights: &[(String, Ms)],
+) -> Vec<Timed> {
+    let mut timed = Vec::new();
+    let runway = &airport.runways[index(rng, airport.runways.len())];
+    let reason = REASONS[index(rng, REASONS.len())];
+    let command = match rng.below(10) {
+        0 | 1 => Command::CloseRunway {
+            runway: runway.low.clone(),
+            reason,
+            reopens_ms: at_ms + 1 + rng.below(4 * MS_PER_HOUR),
+        },
+        2 | 3 => Command::OpenRunway {
+            runway: runway.name(),
+            reason,
+        },
+        4 | 5 => Command::SetWind {
+            direction_deg: below(rng, 361),
+            speed_kt: below(rng, 45),
+        },
+        6 => Command::GroundStop { reason },
+        7 => Command::LiftGroundStop { reason },
+        8 if !flights.is_empty() => {
+            let (flight, filed_ms) = &flights[index(rng, flights.len())];
+            let declared_ms = filed_ms + rng.below(40 * MS_PER_MINUTE);
+            let kinds = [Emergency::PanPan, Emergency::Mayday];
+            timed.push(Timed {
+                at_ms: declared_ms,
+                command: Command::DeclareEmergency {
+                    flight: flight.clone(),
+                    kind: kinds[index(rng, 2)],
+                },
+            });
+            // Sometimes declared again: a repeat, an upgrade or a
+            // downgrade.
+            if rng.below(3) == 0 {
+                timed.push(Timed {
+                    at_ms: declared_ms + rng.below(10 * MS_PER_MINUTE),
+                    command: Command::DeclareEmergency {
+                        flight: flight.clone(),
+                        kind: kinds[index(rng, 2)],
+                    },
+                });
+            }
+            return timed;
+        }
+        // Commands the airport must refuse.
+        _ => match rng.below(6) {
+            0 => Command::RequestLanding {
+                flight: format!("X{}", rng.below(1_000)),
+                aircraft: unknown_name(rng),
+                earliest_ms: at_ms,
+            },
+            1 => Command::DeclareEmergency {
+                flight: unknown_name(rng),
+                kind: Emergency::Mayday,
+            },
+            2 => Command::CloseRunway {
+                runway: unknown_name(rng),
+                reason,
+                reopens_ms: at_ms + 1,
+            },
+            5 => Command::CloseRunway {
+                runway: runway.high.clone(),
+                reason,
+                reopens_ms: if rng.below(2) == 0 {
+                    at_ms - rng.below(at_ms + 1)
+                } else {
+                    at_ms + MAX_CLOSURE_MS + 1 + rng.below(MS_PER_HOUR)
+                },
+            },
+            3 => Command::OpenRunway {
+                runway: unknown_name(rng),
+                reason,
+            },
+            _ => Command::SetWind {
+                direction_deg: 361 + below::<u16>(rng, u64::from(u16::MAX - 361)),
+                speed_kt: below(rng, 45),
+            },
+        },
+    };
+    timed.push(Timed { at_ms, command });
+    timed
+}
+
 fn random_scenario(seed: u64) -> Scenario {
     let (airport, timed, end_ms, mut rng) = random_timed(seed);
     let clear_ms = end_ms - 30 * MS_PER_HOUR;
@@ -129,10 +221,6 @@ fn random_scenario(seed: u64) -> Scenario {
 
 /// A random airport, the commands to send it and when, and when the run
 /// ends, with the generator ready for any further choices.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one generator with every kind of input is easier to follow in one place"
-)]
 fn random_timed(seed: u64) -> (AirportConfig, Vec<Timed>, Ms, Rng) {
     let mut rng = Rng::new(seed);
     let airport = random_airport(&mut rng);
@@ -173,73 +261,7 @@ fn random_timed(seed: u64) -> (AirportConfig, Vec<Timed>, Ms, Rng) {
 
     for _ in 0..rng.below(40) {
         let at_ms = rng.below(duration);
-        let runway = &airport.runways[index(&mut rng, airport.runways.len())];
-        let reason = REASONS[index(&mut rng, REASONS.len())];
-        let command = match rng.below(10) {
-            0 | 1 => Command::CloseRunway {
-                runway: runway.low.clone(),
-                reason,
-            },
-            2 | 3 => Command::OpenRunway {
-                runway: runway.name(),
-                reason,
-            },
-            4 | 5 => Command::SetWind {
-                direction_deg: below(&mut rng, 361),
-                speed_kt: below(&mut rng, 45),
-            },
-            6 => Command::GroundStop { reason },
-            7 => Command::LiftGroundStop { reason },
-            8 if !flights.is_empty() => {
-                let (flight, filed_ms) = &flights[index(&mut rng, flights.len())];
-                let declared_ms = filed_ms + rng.below(40 * MS_PER_MINUTE);
-                let kinds = [Emergency::PanPan, Emergency::Mayday];
-                timed.push(Timed {
-                    at_ms: declared_ms,
-                    command: Command::DeclareEmergency {
-                        flight: flight.clone(),
-                        kind: kinds[index(&mut rng, 2)],
-                    },
-                });
-                // Sometimes declared again: a repeat, an upgrade or a
-                // downgrade.
-                if rng.below(3) == 0 {
-                    timed.push(Timed {
-                        at_ms: declared_ms + rng.below(10 * MS_PER_MINUTE),
-                        command: Command::DeclareEmergency {
-                            flight: flight.clone(),
-                            kind: kinds[index(&mut rng, 2)],
-                        },
-                    });
-                }
-                continue;
-            }
-            // Commands the airport must refuse.
-            _ => match rng.below(5) {
-                0 => Command::RequestLanding {
-                    flight: format!("X{}", rng.below(1_000)),
-                    aircraft: unknown_name(&mut rng),
-                    earliest_ms: at_ms,
-                },
-                1 => Command::DeclareEmergency {
-                    flight: unknown_name(&mut rng),
-                    kind: Emergency::Mayday,
-                },
-                2 => Command::CloseRunway {
-                    runway: unknown_name(&mut rng),
-                    reason,
-                },
-                3 => Command::OpenRunway {
-                    runway: unknown_name(&mut rng),
-                    reason,
-                },
-                _ => Command::SetWind {
-                    direction_deg: 361 + below::<u16>(&mut rng, u64::from(u16::MAX - 361)),
-                    speed_kt: below(&mut rng, 45),
-                },
-            },
-        };
-        timed.push(Timed { at_ms, command });
+        timed.extend(disruption(&mut rng, &airport, at_ms, &flights));
     }
 
     // The schedule generators from `policy`, now and then.
@@ -310,6 +332,8 @@ struct RunwayRecord {
     history: Vec<Moved>,
     /// When the runway last became usable, or `None` while it is closed.
     open_since: Option<Ms>,
+    /// Why the runway is closed, and when each closure ends.
+    closures: BTreeMap<Reason, Ms>,
     inspection_until: Ms,
 }
 
@@ -333,6 +357,8 @@ struct FlightRecord {
     approach: Option<(String, Ms, Ms, usize)>,
     /// Whether it was already on approach when it first declared.
     declared_on_approach: bool,
+    /// When it last went around, if it has.
+    went_around_ms: Option<Ms>,
     /// The earliest the flight may move: the time it asked for, or the
     /// time it asked if that was later.
     ready_ms: Ms,
@@ -422,6 +448,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
     // The last step that changed which runways may be used, or how.
     let mut last_disruption: Option<usize> = None;
     let mut rejected = 0u64;
+    let mut diverted = 0u64;
     let (mut arrival_delay, mut departure_delay) = (0, 0);
 
     for (step, (command, outputs)) in steps.iter().enumerate() {
@@ -494,6 +521,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         filed_ms: clock,
                         approach: None,
                         declared_on_approach: false,
+                        went_around_ms: None,
                         ready_ms: earliest_ms.max(clock),
                         declared: None,
                         emergency: None,
@@ -542,6 +570,12 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     if *at_ms < clock_before || *lands_ms < record.ready_ms {
                         fail("approach started in the past or lands too early", output);
                     }
+                    if record
+                        .went_around_ms
+                        .is_some_and(|t| *lands_ms < t + GO_AROUND_MS)
+                    {
+                        fail("lands before it could fly round", output);
+                    }
                     // Full length, unless the flight gave less notice than
                     // an approach takes and is starting it as it files.
                     let full = approach_time(record.ty, final_nm);
@@ -555,53 +589,125 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     flight,
                     runway,
                     at_ms,
+                    reason,
                 } => {
                     let Some(record) = flights.get_mut(flight.as_str()) else {
                         fail("unknown flight went around", output)
                     };
-                    match record.approach.take() {
-                        Some((end, _, _, _)) if end == *runway && *at_ms == clock => {}
-                        _ => fail("went around from no approach", output),
+                    let Some((end, ..)) = record.approach.take() else {
+                        fail("went around from no approach", output)
+                    };
+                    if end != *runway || *at_ms < clock_before {
+                        fail("went around from another runway, or in the past", output);
+                    }
+                    record.went_around_ms = Some(*at_ms);
+                    let r = config.runway_index(runway).unwrap();
+                    let emergency_waiting = flights
+                        .values()
+                        .any(|f| f.emergency.is_some() && f.ended == 0);
+                    let why = match reason {
+                        GoAroundReason::RunwayClosed => runways[r].open_since.is_none(),
+                        GoAroundReason::RunwayChanged => {
+                            last_disruption == Some(step) && runways[r].open_since.is_some()
+                        }
+                        GoAroundReason::Stopped => ground_stopped,
+                        GoAroundReason::Emergency => emergency_waiting,
+                        GoAroundReason::Inspection => {
+                            matches!(command, Command::DeclareEmergency { .. })
+                        }
+                    };
+                    if !why {
+                        fail("went around for no such reason", output);
                     }
                 }
                 Output::Diverted {
                     flight,
                     reason,
                     at_ms,
+                    delay_ms,
                 } => {
-                    let DivertReason::HoldLimit = reason;
-                    let Some(hold) = config.max_arrival_hold_ms else {
-                        fail("diverted with no hold limit", output)
-                    };
+                    diverted += 1;
                     let Some(record) = flights.get_mut(flight.as_str()) else {
                         fail("unknown flight diverted", output)
                     };
-                    record.ended += 1;
-                    if record.approach.is_some() {
-                        fail("diverted while on approach", output);
+                    if *delay_ms != at_ms.saturating_sub(record.ready_ms) {
+                        fail("diverted with the wrong delay", output);
                     }
+                    record.ended += 1;
                     if !record.landing {
                         fail("a departure diverted", output);
                     }
-                    if record.emergency.is_some() {
-                        fail("an emergency diverted", output);
+                    if *at_ms < clock_before {
+                        fail("diverted in the past", output);
                     }
-                    if *at_ms != record.ready_ms + hold {
-                        fail("diverted at the wrong time", output);
+                    let approach = record.approach.take();
+                    match reason {
+                        DivertReason::HoldLimit => {
+                            let Some(hold) = config.max_arrival_hold_ms else {
+                                fail("diverted with no hold limit", output)
+                            };
+                            if approach.is_some() {
+                                fail("diverted at the hold limit while on approach", output);
+                            }
+                            if record.emergency.is_some() {
+                                fail("an emergency diverted at the hold limit", output);
+                            }
+                            let deadline = record.ready_ms + hold;
+                            let after_going_around = record.went_around_ms == Some(*at_ms)
+                                && *at_ms + GO_AROUND_MS > deadline;
+                            if *at_ms != deadline && !after_going_around {
+                                fail("diverted at the wrong time", output);
+                            }
+                        }
+                        DivertReason::NoRunway => {
+                            if approach.is_none() && *at_ms < record.ready_ms {
+                                fail("diverted before it asked to land", output);
+                            }
+                            let ty = record.ty;
+                            if let Some(r) = (0..config.runways.len()).find(|&r| {
+                                runways[r].open_since.is_some()
+                                    && config.runways[r].length_m >= ty.runway_m
+                                    && active.iter().any(|end| config.runway_index(end) == Some(r))
+                            }) {
+                                fail("diverted with a runway to use", &(output, r));
+                            }
+                        }
                     }
                 }
-                Output::RunwayClosed { runway, .. } => {
+                Output::RunwayClosed {
+                    runway,
+                    at_ms,
+                    reason,
+                    reopens_ms,
+                } => {
                     let r = config.runway_index(runway).unwrap();
+                    if *reopens_ms <= *at_ms || *reopens_ms > at_ms + MAX_CLOSURE_MS {
+                        fail("closed until a time out of range", output);
+                    }
+                    runways[r].closures.insert(*reason, *reopens_ms);
                     runways[r].open_since = None;
                     last_disruption = Some(step);
                 }
                 Output::RunwayOpened {
                     runway,
                     at_ms,
+                    reason,
                     open,
-                    ..
                 } => {
                     let r = config.runway_index(runway).unwrap();
+                    let Some(reopens_ms) = runways[r].closures.remove(reason) else {
+                        fail("opened for a reason it was not closed for", output)
+                    };
+                    let asked = matches!(
+                        command,
+                        Command::OpenRunway { reason: asked, .. } if asked == reason
+                    );
+                    if !asked && *at_ms != reopens_ms {
+                        fail("reopened at the wrong time", &(output, reopens_ms));
+                    }
+                    if *open != runways[r].closures.is_empty() {
+                        fail("open while closed for another reason", output);
+                    }
                     if *open {
                         runways[r].open_since = Some(*at_ms);
                     }
@@ -804,7 +910,9 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                             }
                             _ => 0,
                         };
+                        let back_ms = flight_record.went_around_ms.map_or(0, |t| t + GO_AROUND_MS);
                         let mut earliest = ready_ms
+                            .max(back_ms)
                             .max(declared_ms + flying)
                             .max(ground_clear_since + flying)
                             .max(record.open_since.unwrap_or(0) + flying)
@@ -844,6 +952,12 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         if pending_inspection.is_some() {
             fail("mayday landing without its inspection", command);
         }
+        // A closure ends while its reopening time is still ahead.
+        for record in &runways {
+            if record.closures.values().any(|&t| t <= clock) {
+                fail("closure outlived its reopening time", &record.closures);
+            }
+        }
     }
 
     // Totals, at whatever point the run stopped.
@@ -866,6 +980,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         "seed {seed}: departure delay"
     );
     assert_eq!(stats.rejected, rejected, "seed {seed}: rejected");
+    assert_eq!(stats.diverted, diverted, "seed {seed}: diverted");
     assert_eq!(
         stats.accepted,
         flights.len() as u64,
@@ -974,6 +1089,45 @@ fn no_rule_is_broken_at_any_point_in_a_run() {
         let steps = run_steps(&mut airport, &scenario.commands[..cut]);
         airport.check_invariants();
         check(seed, &scenario.airport, &steps, &airport, false);
+    }
+}
+
+/// A random run with a storm of disruptions on top: every kind of
+/// disruptive command, many times over, while the flights are due. The
+/// run's own clearing step then undoes them all.
+fn storm(seed: u64) -> Scenario {
+    let (airport, mut timed, end_ms, mut rng) = random_timed(seed);
+    let clear_ms = end_ms - 30 * MS_PER_HOUR;
+    let flights: Vec<(String, Ms)> = timed
+        .iter()
+        .filter_map(|t| match &t.command {
+            Command::RequestLanding { flight, .. } | Command::RequestDeparture { flight, .. } => {
+                Some((flight.clone(), t.at_ms))
+            }
+            _ => None,
+        })
+        .collect();
+    for _ in 0..200 {
+        let at_ms = rng.below(clear_ms);
+        timed.extend(disruption(&mut rng, &airport, at_ms, &flights));
+    }
+    timed.retain(|t| t.at_ms <= clear_ms);
+    let tick_ms = [1_000, 30_000, 4 * MS_PER_MINUTE][index(&mut rng, 3)];
+    Scenario {
+        commands: script(timed, tick_ms, end_ms),
+        airport,
+    }
+}
+
+#[test]
+fn the_airport_recovers_from_any_storm() {
+    // Once every disruption is undone, every flight finishes and nothing is
+    // left waiting: not in the queue and not on approach.
+    for seed in seeds() {
+        let scenario = storm(seed);
+        let mut airport = Airport::new(scenario.airport.clone()).unwrap();
+        let steps = run_steps(&mut airport, &scenario.commands);
+        check(seed, &scenario.airport, &steps, &airport, true);
     }
 }
 
@@ -1090,6 +1244,7 @@ fn no_command_can_crash_the_airport() {
                 4 => Command::CloseRunway {
                     runway: some_name(&mut rng, &runway_names),
                     reason,
+                    reopens_ms: extreme(&mut rng),
                 },
                 5 => Command::OpenRunway {
                     runway: some_name(&mut rng, &runway_names),

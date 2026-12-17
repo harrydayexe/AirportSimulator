@@ -70,7 +70,6 @@ export function buildTimeline(airport: AirportConfig, result: RunResult): Timeli
   const diversions: Timeline["diversions"] = [];
   const notes: Note[] = [];
   const changes: [number, number][] = [];
-  const hold = airport.max_arrival_hold_ms;
 
   const lane = (runway: string): number => {
     const i = laneOf.get(runway);
@@ -107,10 +106,8 @@ export function buildTimeline(airport: AirportConfig, result: RunResult): Timeli
         changes.push([o.at_ms - o.delay_ms, 1], [o.at_ms, -1]);
         break;
       case "diverted":
-        // Only a hold limit makes a flight divert.
-        if (hold === null) throw new Error(`${o.flight} diverted at an airport with no hold limit`);
         diversions.push({ flight: o.flight, atMs: o.at_ms });
-        changes.push([o.at_ms - hold, 1], [o.at_ms, -1]);
+        changes.push([o.at_ms - o.delay_ms, 1], [o.at_ms, -1]);
         break;
       case "runway_closed": {
         const i = lane(o.runway);

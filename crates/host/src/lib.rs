@@ -169,7 +169,7 @@ mod tests {
         let count = |f: fn(&Command) -> bool| parsed.commands.iter().filter(|c| f(c)).count();
         assert_eq!(count(|c| matches!(c, Command::SetWind { .. })), 3);
         assert_eq!(count(|c| matches!(c, Command::CloseRunway { .. })), 1);
-        assert_eq!(count(|c| matches!(c, Command::OpenRunway { .. })), 1);
+        assert_eq!(count(|c| matches!(c, Command::OpenRunway { .. })), 0);
         assert_eq!(count(|c| matches!(c, Command::DeclareEmergency { .. })), 1);
         assert_eq!(
             count(|c| matches!(

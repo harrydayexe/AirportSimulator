@@ -75,13 +75,17 @@ pub enum Command {
         /// How serious the emergency is.
         kind: Emergency,
     },
-    /// A runway is unusable until opened again. `runway` is either end's
-    /// name (`27L`) or the full name (`09R/27L`).
+    /// A runway is unusable until `reopens_ms`, or until opened again.
+    /// `runway` is either end's name (`27L`) or the full name (`09R/27L`).
+    /// Closing again for the same reason replaces the reopening time.
     CloseRunway {
         /// The runway to close.
         runway: String,
         /// Why it is closed; opening it again names the same reason.
         reason: Reason,
+        /// When this closure ends: after the clock, and at most
+        /// [`MAX_CLOSURE_MS`](crate::data::MAX_CLOSURE_MS) ahead.
+        reopens_ms: Ms,
     },
     /// Lifts the closure made for `reason`. The runway is usable again once
     /// no closure remains.
@@ -127,9 +131,11 @@ pub enum RejectReason {
     UnknownRunway,
     /// The wind direction is above 360 degrees.
     InvalidWind,
-    /// The time is past [`MAX_TIME_MS`](crate::data::MAX_TIME_MS), or a
+    /// The time is past [`MAX_TIME_MS`](crate::data::MAX_TIME_MS), a
     /// request asks for a slot more than
-    /// [`MAX_FILING_AHEAD_MS`](crate::data::MAX_FILING_AHEAD_MS) ahead.
+    /// [`MAX_FILING_AHEAD_MS`](crate::data::MAX_FILING_AHEAD_MS) ahead, or a
+    /// closure would not end after the clock or would last more than
+    /// [`MAX_CLOSURE_MS`](crate::data::MAX_CLOSURE_MS).
     InvalidTime,
 }
 
@@ -137,8 +143,28 @@ pub enum RejectReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DivertReason {
-    /// It held for as long as the airport allows without getting a slot.
+    /// It held for as long as the airport allows without getting a slot,
+    /// or went around and could not be back in time.
     HoldLimit,
+    /// No runway it could use was open and within its wind limits.
+    NoRunway,
+}
+
+/// Why a plane on approach went around.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoAroundReason {
+    /// Its runway was closed.
+    RunwayClosed,
+    /// Its runway turned round or went out of use for another reason.
+    RunwayChanged,
+    /// A ground stop started.
+    Stopped,
+    /// An emergency needed its slot.
+    Emergency,
+    /// A landing ahead declared a mayday, and the inspection after it
+    /// would cover this one.
+    Inspection,
 }
 
 /// What the airport decided as a result of a command.
@@ -220,6 +246,8 @@ pub enum Output {
         runway: String,
         /// When it went around.
         at_ms: Ms,
+        /// Why it went around.
+        reason: GoAroundReason,
     },
     /// The arrival could not be accepted and must go elsewhere.
     Diverted {
@@ -227,6 +255,9 @@ pub enum Output {
         flight: String,
         /// When it diverted.
         at_ms: Ms,
+        /// How long it waited past the time it asked to land, or 0 if it
+        /// diverted before then.
+        delay_ms: Ms,
         /// Why it diverted.
         reason: DivertReason,
     },
@@ -248,8 +279,11 @@ pub enum Output {
         at_ms: Ms,
         /// Why it closed.
         reason: Reason,
+        /// When this closure ends, unless opened earlier.
+        reopens_ms: Ms,
     },
-    /// A closure was lifted. `open` says whether the runway is now usable or
+    /// A closure was lifted, by `OpenRunway` or at its reopening time.
+    /// `open` says whether the runway is now usable or
     /// is still closed for another reason.
     RunwayOpened {
         /// The full runway name.

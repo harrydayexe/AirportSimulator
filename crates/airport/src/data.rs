@@ -105,6 +105,14 @@ pub const DEFAULT_MAYDAY_INSPECTION_MS: Ms = 15 * 60_000;
 /// How long an arrival can hold before it gives up and diverts.
 pub const DEFAULT_MAX_ARRIVAL_HOLD_MS: Ms = 45 * 60_000;
 
+/// How long a plane that goes around takes before it can land again. A
+/// study of large European airports found medians of 11.5 to 16.5 minutes.
+pub const GO_AROUND_MS: Ms = 12 * 60_000;
+
+/// The longest a runway may be closed for at once. A choice: every closure
+/// has a reopening time.
+pub const MAX_CLOSURE_MS: Ms = 24 * 3_600_000;
+
 /// Length of the common final approach path, in nautical miles: where a 3
 /// degree glide path meets 2 000 ft.
 pub const DEFAULT_FINAL_APPROACH_NM: u32 = 6;
@@ -265,6 +273,8 @@ const _: () = {
                 - MAX_ARRIVAL_HOLD_MS
                 - MAX_MAYDAY_INSPECTION_MS
                 - MAX_EXIT_EXTRA_MS
+                - MAX_CLOSURE_MS
+                - GO_AROUND_MS
     );
 };
 

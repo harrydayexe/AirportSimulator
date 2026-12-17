@@ -47,14 +47,20 @@ interface Movement {
   emergency: Emergency | null;
 }
 
+export type DivertReason = "hold_limit" | "no_runway";
+
+export type GoAroundReason = "runway_closed" | "runway_changed" | "stopped" | "emergency" | "inspection";
+
 export type Output =
   | { type: "accepted"; flight: string; at_ms: number }
   | { type: "rejected"; subject: string; at_ms: number; reason: string }
   | ({ type: "landed" } & Movement)
   | ({ type: "departed" } & Movement)
-  | { type: "diverted"; flight: string; at_ms: number; reason: string }
+  | { type: "approach_started"; flight: string; runway: string; at_ms: number; lands_ms: number }
+  | { type: "went_around"; flight: string; runway: string; at_ms: number; reason: GoAroundReason }
+  | { type: "diverted"; flight: string; at_ms: number; delay_ms: number; reason: DivertReason }
   | { type: "emergency_declared"; flight: string; at_ms: number; kind: Emergency }
-  | { type: "runway_closed"; runway: string; at_ms: number; reason: Reason }
+  | { type: "runway_closed"; runway: string; at_ms: number; reason: Reason; reopens_ms: number }
   | { type: "runway_opened"; runway: string; at_ms: number; reason: Reason; open: boolean }
   | { type: "runway_inspection"; runway: string; from_ms: number; until_ms: number }
   | { type: "active_runways"; at_ms: number; runways: string[] }
@@ -80,7 +86,15 @@ export interface Snapshot {
     name: string;
     active_end: string | null;
     closures: Reason[];
+    reopens_ms: number | null;
     inspection_until_ms: number | null;
+    approaches: {
+      flight: string;
+      aircraft: string;
+      runway: string;
+      lands_ms: number;
+      emergency: Emergency | null;
+    }[];
   }[];
   queue: unknown[];
   stats: Stats;

@@ -43,12 +43,15 @@ pub fn curfew(start_of_day_ms: Ms, end_of_day_ms: Ms, until_ms: Ms) -> Vec<Timed
 
 /// Regular maintenance: `runway` closes for `duration_ms` starting at
 /// `first_ms` and then every `every_ms`, for closures starting before
-/// `until_ms`. An `every_ms` of zero means once only.
+/// `until_ms`. An `every_ms` of zero means once only. Each closure is one
+/// command that says when the runway reopens.
 ///
 /// # Panics
-/// If `duration_ms` is zero, or closures would overlap (`every_ms` shorter
-/// than `duration_ms`): they share one [`Reason`], so the first reopening
-/// would end the second closure early (P2).
+/// If `duration_ms` is zero or longer than
+/// [`MAX_CLOSURE_MS`](crate::data::MAX_CLOSURE_MS), or closures would
+/// overlap (`every_ms` shorter than `duration_ms`): they share one
+/// [`Reason`], so the second would only move the first one's reopening time
+/// (P2).
 #[must_use]
 pub fn maintenance(
     runway: &str,
@@ -58,6 +61,10 @@ pub fn maintenance(
     until_ms: Ms,
 ) -> Vec<Timed> {
     assert!(duration_ms > 0, "maintenance: zero-length closure");
+    assert!(
+        duration_ms <= crate::data::MAX_CLOSURE_MS,
+        "maintenance: a closure of {duration_ms} ms is too long"
+    );
     assert!(
         every_ms == 0 || every_ms >= duration_ms,
         "maintenance: closures every {every_ms} ms overlap at {duration_ms} ms long"
@@ -71,13 +78,7 @@ pub fn maintenance(
             command: Command::CloseRunway {
                 runway: runway.to_owned(),
                 reason,
-            },
-        });
-        commands.push(Timed {
-            at_ms: start + duration_ms,
-            command: Command::OpenRunway {
-                runway: runway.to_owned(),
-                reason,
+                reopens_ms: start + duration_ms,
             },
         });
         if every_ms == 0 {
@@ -137,10 +138,15 @@ mod tests {
             MS_PER_DAY,
             2 * MS_PER_DAY,
         );
-        assert_eq!(commands.len(), 4);
-        assert_eq!(commands[1].at_ms, MS_PER_HOUR + MS_PER_HOUR / 2);
-        assert_eq!(commands[2].at_ms, MS_PER_DAY + MS_PER_HOUR);
-        assert_eq!(maintenance("09L", 0, 10, 0, 100).len(), 2);
+        assert_eq!(times(&commands), [MS_PER_HOUR, MS_PER_DAY + MS_PER_HOUR]);
+        assert!(matches!(
+            commands[0].command,
+            Command::CloseRunway {
+                reopens_ms,
+                ..
+            } if reopens_ms == MS_PER_HOUR + MS_PER_HOUR / 2
+        ));
+        assert_eq!(maintenance("09L", 0, 10, 0, 100).len(), 1);
     }
 
     #[test]
@@ -188,6 +194,12 @@ mod tests {
     #[test]
     fn maintenance_that_would_start_at_the_limit_is_left_out() {
         assert_eq!(maintenance("09", 100, 10, 0, 100), []);
+    }
+
+    #[test]
+    #[should_panic(expected = "too long")]
+    fn maintenance_lasts_at_most_a_day() {
+        let _ = maintenance("09", 0, MS_PER_DAY + 1, 0, 100);
     }
 
     #[test]

@@ -289,12 +289,14 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A6 | `wind.direction_deg < 360`. |
 | A7 | The active set is legal: every active runway has no closures and a crosswind within its limit; no two active runways cross; and if any runway is a candidate, the active set is non-empty and contains one of the longest candidates. |
 | A8 | `last_arrival.at_ms <= now_ms` and `last_departure.at_ms <= now_ms` on every runway. Movements are never performed in the future. Landings are performed in time order, so these are always the latest. |
-| A9 | Every flight with status `Diverted` was an ordinary arrival when it left the queue. Emergencies and departures never divert. |
+| A9 | Every flight with status `Diverted` was an arrival. Departures never divert. An ordinary arrival diverts at its hold limit (`HoldLimit`), or at once after a go-around that would bring it back past that limit; any arrival, emergencies included, diverts when no runway is usable for it (`NoRunway`). |
 | A10 | After `advance_time` returns: no ordinary arrival is still queued with `asked_ms + hold <= now_ms`. |
 | A11 | Across one `apply`: `now_ms` never decreases, and changes only for `AdvanceTime`. `next_seq`, every stats counter and every `inspection_until_ms` never decrease. |
 | A12 | `now_ms <= MAX_TIME_MS` (after X1). |
 | A37 | Committed landings on a runway are in time order and far enough apart: each is at least `gap_after` (the gap, plus the inspection behind a mayday) behind every earlier one. |
 | A38 | Every approach is by an arrival, to the runway end in use on an active runway, outside any ground stop, no earlier than the flight's `ready_ms`, and due after the clock. |
+| A41 | No arrival holds past the time it asked for, or flies an approach, without a usable runway: one with no closures, a crosswind within its limit and long enough for it. An inspection does not make a runway unusable. |
+| A42 | Every closure ends after the clock: `reopens_ms > now_ms` for every entry of every runway's `closures`. A closure due now has already ended. |
 
 ### `state.rs`: per function
 
@@ -306,7 +308,10 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A16 | `enqueue` | POST | `queue.insert(key, flight)` returned `None`. A key collision would silently drop a flight. |
 | A17 | `declare_emergency` | — | `queue.remove(&key)` returning `None` contradicts A2. Replace `else { return; }` with `expect`. |
 | A18 | `declare_emergency` | POST | `queue.len()` unchanged, and the flight's emergency did not go down. |
-| A19 | `set_closure` | POST | After `reconfigure`: a runway with any closure is not active, and so has no approaches (A38). |
+| A19 | `close_runway` | POST | After `reconfigure`: a runway with any closure is not active, and so has no approaches (A38). |
+| A19a | `close_runway` | PRE | A reopening time at or before the clock, or more than `MAX_CLOSURE_MS` after it, is rejected with `InvalidTime`. The same reason with the same time again is a no-op; a new time replaces the old. |
+| A19b | `reopen_due` | PRE | Every closure it ends is due exactly now: the clock never steps past a reopening time (A42). |
+| A19c | `go_around` | POST | The flight has left its approach and is back in the queue with `ready_ms = now_ms + GO_AROUND_MS` and its old `seq`, or has diverted with `HoldLimit` because that is past its hold limit. |
 | A20 | `reconfigure` | PRE | `count <= MAX_RUNWAYS`, so `1u16 << count` cannot overflow. |
 | A21 | `reconfigure` | POST | A7. Also `best_set & !candidates == 0`, and `candidates != 0` implies `best_set != 0`. |
 | A22 | `gap` | POST | `result >= MIN_OCCUPANCY_MS`, so the longest gap is never zero and the scheduler's next decision is always after the clock. |
@@ -321,7 +326,7 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A31 | `perform`, `commit` | POST | A landing's status went from `Approach` to `Landed`, a take-off's from `Queued` to `Departed`, and a commit's from `Queued` to `Approach`. For a mayday arrival the new `inspection_until_ms` is greater than the old one and greater than `vacated_ms`. |
 | A32 | `gap_after` | POST | `result >= gap(..)` for the same pair. |
 | A33 | `hold_deadline` | POST | `Some` only for an ordinary arrival, and the addition does not overflow. |
-| A34 | `divert_overdue` | LOOP | Every removed flight is an ordinary arrival with `ready_ms + hold <= now_ms`; `queue.remove` returning `None` is impossible (replace `else { continue }` with `expect`); the `Diverted.at_ms` is `<= now_ms`. |
+| A34 | `divert_overdue`, `divert_stranded` | LOOP | `divert_overdue` removes only ordinary arrivals with `asked_ms + hold <= now_ms`; `divert_stranded` only arrivals with no usable runway (A41). `queue.remove` returning `None` is impossible; the `Diverted.at_ms` is `<= now_ms`. |
 | A35 | `end_name`, `busy_until` | PRE | `r < runways.len()`. Already enforced by indexing; no change needed. |
 | A36 | `snapshot` | POST | `fingerprint.len() == 16`. |
 
@@ -336,7 +341,7 @@ These are built by code, not by users, so assertions on their arguments are appr
 | T2 | `pick` | PRE | `roll < total weight`. The final line becomes `unreachable!`. |
 | T3 | `traffic::generate` | POST | The result is sorted by `at_ms`, every `at_ms <= earliest_ms`, and flight identifiers are unique. |
 | P1 | `policy::curfew` | PRE | `start_of_day_ms < MS_PER_DAY` and `end_of_day_ms <= MS_PER_DAY`. POST: `0 < length <= MS_PER_DAY`. |
-| P2 | `policy::maintenance` | PRE | `duration_ms > 0`, and `every_ms == 0 \|\| every_ms >= duration_ms`. **Today** overlapping closures share one `Reason`, so the first `OpenRunway` reopens the runway in the middle of the second closure (probe: first 0, duration 100, every 60 leaves the runway open from 100 to 120). |
+| P2 | `policy::maintenance` | PRE | `0 < duration_ms <= MAX_CLOSURE_MS`, and `every_ms == 0 \|\| every_ms >= duration_ms`. Each closure carries its own reopening time, so no `OpenRunway` is sent. |
 | P3 | `policy::wind_schedule` | PRE | Every direction `<= 360`. Otherwise the schedule is rejected at run time, one command at a time. |
 
 ## 8. `cli`, `wasm`, `web`

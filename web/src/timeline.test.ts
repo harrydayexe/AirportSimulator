@@ -31,7 +31,9 @@ function snapshot(nowMs: number, activeEnds: (string | null)[]): Snapshot {
       name: `${r.low}/${r.high}`,
       active_end: activeEnds[i] ?? null,
       closures: [],
+      reopens_ms: null,
       inspection_until_ms: null,
+      approaches: [],
     })),
     queue: [],
     stats: {
@@ -123,8 +125,8 @@ test("a flight that never waited is never counted as waiting", () => {
 
 test("a closure lasts until the last reason is lifted", () => {
   const t = timeline([
-    { type: "runway_closed", runway: "09L/27R", at_ms: 10, reason: "storm" },
-    { type: "runway_closed", runway: "09L/27R", at_ms: 20, reason: "maintenance" },
+    { type: "runway_closed", runway: "09L/27R", at_ms: 10, reason: "storm", reopens_ms: 1_000 },
+    { type: "runway_closed", runway: "09L/27R", at_ms: 20, reason: "maintenance", reopens_ms: 1_000 },
     { type: "runway_opened", runway: "09L/27R", at_ms: 30, reason: "storm", open: false },
     { type: "runway_opened", runway: "09L/27R", at_ms: 40, reason: "maintenance", open: true },
   ]);
@@ -132,7 +134,7 @@ test("a closure lasts until the last reason is lifted", () => {
 });
 
 test("a closure still in force runs to the end", () => {
-  const t = timeline([{ type: "runway_closed", runway: "09L/27R", at_ms: 10, reason: "storm" }]);
+  const t = timeline([{ type: "runway_closed", runway: "09L/27R", at_ms: 10, reason: "storm", reopens_ms: 1_000 }]);
   expect(t.lanes[0]!.bands.map(span)).toEqual([["closed", 10, 100]]);
 });
 
@@ -145,7 +147,7 @@ test("a runway unused at the start is shaded from zero", () => {
 test('a closed runway shows the closure, not "not in use"', () => {
   const t = timeline(
     [
-      { type: "runway_closed", runway: "09R/27L", at_ms: 20, reason: "storm" },
+      { type: "runway_closed", runway: "09R/27L", at_ms: 20, reason: "storm", reopens_ms: 1_000 },
       { type: "runway_opened", runway: "09R/27L", at_ms: 40, reason: "storm", open: true },
     ],
     100,
@@ -160,7 +162,7 @@ test('a closed runway shows the closure, not "not in use"', () => {
 
 test("a zero-length band is dropped", () => {
   const t = timeline([
-    { type: "runway_closed", runway: "09L/27R", at_ms: 10, reason: "storm" },
+    { type: "runway_closed", runway: "09L/27R", at_ms: 10, reason: "storm", reopens_ms: 1_000 },
     { type: "runway_opened", runway: "09L/27R", at_ms: 10, reason: "storm", open: true },
   ]);
   expect(t.lanes[0]!.bands).toEqual([]);
@@ -190,4 +192,21 @@ test("an output for an unknown runway is an error", () => {
 test("wind notes are padded to three digits", () => {
   const t = timeline([{ type: "wind_changed", at_ms: 0, direction_deg: 5, speed_kt: 10 }]);
   expect(t.notes).toEqual([{ atMs: 0, text: "wind 005°/10 kt" }]);
+});
+
+test("a diverted flight waits from the time it asked for, whatever the reason", () => {
+  const t = timeline([
+    { type: "diverted", flight: "A", at_ms: 50, delay_ms: 30, reason: "no_runway" },
+    { type: "diverted", flight: "B", at_ms: 60, delay_ms: 0, reason: "hold_limit" },
+  ]);
+  expect(t.diversions).toEqual([
+    { flight: "A", atMs: 50 },
+    { flight: "B", atMs: 60 },
+  ]);
+  expect(t.waiting).toEqual([
+    { atMs: 20, waiting: 1 },
+    { atMs: 50, waiting: 0 },
+    { atMs: 60, waiting: 0 },
+  ]);
+  expect(t.maxWaiting).toBe(1);
 });

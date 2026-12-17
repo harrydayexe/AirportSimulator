@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use host::DemoOptions;
 use host::airport::Output;
+use host::airport::command::DivertReason;
 use host::airport::scenario::RunResult;
 use host::faults::Level;
 use host::mistakes::Switches;
@@ -575,10 +576,25 @@ fn describe(output: &Output) -> Option<String> {
             flight,
             runway,
             at_ms,
-        } => format!("{} {flight} went around from {runway}", clock(*at_ms)),
-        Output::Diverted { flight, at_ms, .. } => {
-            format!("{} {flight} diverted after holding too long", clock(*at_ms))
-        }
+            reason,
+        } => format!(
+            "{} {flight} went around from {runway}: {reason:?}",
+            clock(*at_ms)
+        ),
+        Output::Diverted {
+            flight,
+            at_ms,
+            delay_ms,
+            reason,
+        } => format!(
+            "{} {flight} diverted after {} s: {}",
+            clock(*at_ms),
+            delay_ms / 1_000,
+            match reason {
+                DivertReason::HoldLimit => "held too long",
+                DivertReason::NoRunway => "no runway it can use",
+            }
+        ),
         Output::EmergencyDeclared {
             flight,
             at_ms,
@@ -588,7 +604,12 @@ fn describe(output: &Output) -> Option<String> {
             runway,
             at_ms,
             reason,
-        } => format!("{} runway {runway} closed: {reason:?}", clock(*at_ms)),
+            reopens_ms,
+        } => format!(
+            "{} runway {runway} closed until {}: {reason:?}",
+            clock(*at_ms),
+            clock(*reopens_ms)
+        ),
         Output::RunwayOpened {
             runway,
             at_ms,
@@ -635,6 +656,7 @@ fn describe(output: &Output) -> Option<String> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use host::airport::command::GoAroundReason;
     use host::airport::{Emergency, Reason, RejectReason};
 
     use super::*;
@@ -1223,9 +1245,28 @@ mod tests {
             line(Output::WentAround {
                 flight: "A".into(),
                 runway: "27L".into(),
-                at_ms: 60_000
+                at_ms: 60_000,
+                reason: GoAroundReason::RunwayClosed
             }),
-            "00:01:00 A went around from 27L"
+            "00:01:00 A went around from 27L: RunwayClosed"
+        );
+        assert_eq!(
+            line(Output::Diverted {
+                flight: "A".into(),
+                at_ms: 60_000,
+                delay_ms: 30_000,
+                reason: DivertReason::NoRunway
+            }),
+            "00:01:00 A diverted after 30 s: no runway it can use"
+        );
+        assert_eq!(
+            line(Output::RunwayClosed {
+                runway: "09/27".into(),
+                at_ms: 60_000,
+                reason: Reason::Storm,
+                reopens_ms: 3_600_000
+            }),
+            "00:01:00 runway 09/27 closed until 01:00:00: Storm"
         );
         assert_eq!(
             line(Output::ActiveRunways {
@@ -1238,17 +1279,13 @@ mod tests {
             Output::Diverted {
                 flight: "A".into(),
                 at_ms: 0,
-                reason: host::airport::command::DivertReason::HoldLimit,
+                delay_ms: 0,
+                reason: DivertReason::HoldLimit,
             },
             Output::EmergencyDeclared {
                 flight: "A".into(),
                 at_ms: 0,
                 kind: Emergency::Mayday,
-            },
-            Output::RunwayClosed {
-                runway: "09/27".into(),
-                at_ms: 0,
-                reason: Reason::Storm,
             },
             Output::GroundStopStarted {
                 at_ms: 0,

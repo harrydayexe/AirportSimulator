@@ -30,12 +30,15 @@ use std::ops::Bound;
 use serde::{Deserialize, Serialize};
 
 use crate::Ms;
-use crate::command::{Command, DivertReason, Emergency, Output, Reason, RejectReason};
+use crate::command::{
+    Command, DivertReason, Emergency, GoAroundReason, Output, Reason, RejectReason,
+};
 use crate::config::MAX_RUNWAYS;
 use crate::config::{AirportConfig, ConfigError};
 use crate::data::{
-    AIRCRAFT_TYPES, MAX_FILING_AHEAD_MS, MAX_TIME_MS, MIN_OCCUPANCY_MS, aircraft, aircraft_index,
-    arrival_occupancy_ms, departure_occupancy_ms, departure_separation_ms,
+    AIRCRAFT_TYPES, GO_AROUND_MS, MAX_CLOSURE_MS, MAX_FILING_AHEAD_MS, MAX_TIME_MS,
+    MIN_OCCUPANCY_MS, aircraft, aircraft_index, arrival_occupancy_ms, departure_occupancy_ms,
+    departure_separation_ms,
 };
 use crate::fingerprint::fingerprint;
 use crate::separation::{approach_gap_ms, gap_ms};
@@ -128,7 +131,8 @@ struct Approach {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct RunwayState {
-    closures: BTreeSet<Reason>,
+    /// Each closure in force and when it ends.
+    closures: BTreeMap<Reason, Ms>,
     /// Part of the set of runways currently in use.
     active: bool,
     /// Operating from the `high` end rather than the `low` end.
@@ -214,7 +218,7 @@ impl Airport {
             .runways
             .iter()
             .map(|_| RunwayState {
-                closures: BTreeSet::new(),
+                closures: BTreeMap::new(),
                 active: false,
                 high_end: false,
                 inspection_until_ms: 0,
@@ -374,12 +378,12 @@ impl Airport {
             Command::DeclareEmergency { flight, kind } => {
                 self.declare_emergency(flight, *kind, &mut out);
             }
-            Command::CloseRunway { runway, reason } => {
-                self.set_closure(runway, *reason, true, &mut out);
-            }
-            Command::OpenRunway { runway, reason } => {
-                self.set_closure(runway, *reason, false, &mut out);
-            }
+            Command::CloseRunway {
+                runway,
+                reason,
+                reopens_ms,
+            } => self.close_runway(runway, *reason, *reopens_ms, &mut out),
+            Command::OpenRunway { runway, reason } => self.open_runway(runway, *reason, &mut out),
             Command::SetWind {
                 direction_deg,
                 speed_kt,
@@ -391,7 +395,7 @@ impl Airport {
                         reason: *reason,
                     });
                     for r in 0..self.runways.len() {
-                        self.abandon_approaches(r, &mut out);
+                        self.abandon_approaches(r, GoAroundReason::Stopped, &mut out);
                     }
                 }
             }
@@ -427,7 +431,16 @@ impl Airport {
         }
         loop {
             self.land_due(out);
-            let next = self.schedule(out);
+            self.reopen_due(out);
+            self.divert_stranded(out);
+            let next = [
+                self.schedule(out),
+                self.next_reopening(),
+                self.next_stranded(),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             self.divert_overdue(out);
             match next {
                 Some(next) if next <= now_ms => {
@@ -509,6 +522,7 @@ impl Airport {
             flight: id.to_owned(),
             at_ms: self.now_ms,
         });
+        self.divert_stranded(out);
     }
 
     fn enqueue(&mut self, mut flight: Flight) {
@@ -618,45 +632,169 @@ impl Airport {
                 .map(|a| a.flight.id.clone())
                 .collect();
             for flight in covered {
-                self.go_around(r, &flight, out);
+                self.go_around(r, &flight, GoAroundReason::Inspection, out);
             }
         }
     }
 
-    fn set_closure(&mut self, name: &str, reason: Reason, closed: bool, out: &mut Vec<Output>) {
+    fn close_runway(&mut self, name: &str, reason: Reason, reopens_ms: Ms, out: &mut Vec<Output>) {
         let Some(r) = self.config.runway_index(name) else {
             return self.reject(name, RejectReason::UnknownRunway, out);
         };
-        let runway = self.config.runways[r].name();
-        let at_ms = self.now_ms;
-        let closures = &mut self.runways[r].closures;
-        if closed {
-            if !closures.insert(reason) {
-                return;
-            }
-            out.push(Output::RunwayClosed {
-                runway,
-                at_ms,
-                reason,
-            });
-        } else {
-            if !closures.remove(&reason) {
-                return;
-            }
-            out.push(Output::RunwayOpened {
-                runway,
-                at_ms,
-                reason,
-                open: closures.is_empty(),
-            });
+        if reopens_ms <= self.now_ms || reopens_ms > self.now_ms + MAX_CLOSURE_MS {
+            return self.reject(name, RejectReason::InvalidTime, out);
         }
+        if self.runways[r].closures.insert(reason, reopens_ms) == Some(reopens_ms) {
+            return;
+        }
+        out.push(Output::RunwayClosed {
+            runway: self.config.runways[r].name(),
+            at_ms: self.now_ms,
+            reason,
+            reopens_ms,
+        });
         self.reconfigure(out);
         // A19
-        let runway = &self.runways[r];
         assert!(
-            runway.closures.is_empty() || !runway.active,
-            "set_closure: closed runway {name} still in use"
+            !self.runways[r].active,
+            "close_runway: closed runway {name} still in use"
         );
+    }
+
+    fn open_runway(&mut self, name: &str, reason: Reason, out: &mut Vec<Output>) {
+        let Some(r) = self.config.runway_index(name) else {
+            return self.reject(name, RejectReason::UnknownRunway, out);
+        };
+        if self.runways[r].closures.contains_key(&reason) {
+            self.end_closure(r, reason, out);
+            self.reconfigure(out);
+        }
+    }
+
+    fn end_closure(&mut self, r: usize, reason: Reason, out: &mut Vec<Output>) {
+        let closures = &mut self.runways[r].closures;
+        closures
+            .remove(&reason)
+            .expect("end_closure: no closure for that reason");
+        out.push(Output::RunwayOpened {
+            runway: self.config.runways[r].name(),
+            at_ms: self.now_ms,
+            reason,
+            open: closures.is_empty(),
+        });
+    }
+
+    /// Ends every closure due by now.
+    fn reopen_due(&mut self, out: &mut Vec<Output>) {
+        let mut changed = false;
+        for r in 0..self.runways.len() {
+            let due: Vec<Reason> = self.runways[r]
+                .closures
+                .iter()
+                .filter(|(_, until)| **until <= self.now_ms)
+                .map(|(reason, _)| *reason)
+                .collect();
+            for reason in due {
+                // A42
+                assert_eq!(
+                    self.runways[r].closures[&reason], self.now_ms,
+                    "reopen_due: closure on runway {r} overran"
+                );
+                self.end_closure(r, reason, out);
+                changed = true;
+            }
+        }
+        if changed {
+            self.reconfigure(out);
+        }
+    }
+
+    /// The next time a closure ends.
+    fn next_reopening(&self) -> Option<Ms> {
+        self.runways
+            .iter()
+            .flat_map(|r| r.closures.values().copied())
+            .min()
+    }
+
+    /// Whether runway `r` is open, within its wind limits and long enough
+    /// for aircraft type `index`. An inspection does not make it unusable.
+    fn usable(&self, r: usize, index: u16) -> bool {
+        let config = &self.config.runways[r];
+        self.runways[r].closures.is_empty()
+            && components(self.wind, config.heading_deg).crosswind_e4
+                <= u64::from(config.crosswind_limit_kt) * 10_000
+            && config.length_m >= aircraft(index).runway_m
+    }
+
+    fn has_runway(&self, index: u16) -> bool {
+        (0..self.runways.len()).any(|r| self.usable(r, index))
+    }
+
+    /// Diverts every arrival holding past the time it asked for, or on
+    /// approach, that has no runway it could use. Emergencies too.
+    fn divert_stranded(&mut self, out: &mut Vec<Output>) {
+        let holding: Vec<QueueKey> = self
+            .queue
+            .iter()
+            .filter(|(key, f)| {
+                f.kind == Kind::Arrival
+                    && key.asked_ms <= self.now_ms
+                    && !self.has_runway(f.aircraft)
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        let approaching: Vec<(usize, String)> = (0..self.runways.len())
+            .flat_map(|r| {
+                self.runways[r]
+                    .approaches
+                    .iter()
+                    .filter(|a| !self.has_runway(a.flight.aircraft))
+                    .map(move |a| (r, a.flight.id.clone()))
+            })
+            .collect();
+        for key in holding {
+            let flight = self
+                .queue
+                .remove(&key)
+                .expect("divert_stranded: key just read is missing");
+            self.divert(flight, self.now_ms, DivertReason::NoRunway, out);
+        }
+        for (r, id) in approaching {
+            let flight = self.leave_approach(r, &id);
+            self.divert(flight, self.now_ms, DivertReason::NoRunway, out);
+        }
+    }
+
+    /// The earliest time a holding arrival that has no runway now will be
+    /// checked: when the clock reaches the time it asked for.
+    fn next_stranded(&self) -> Option<Ms> {
+        self.queue
+            .iter()
+            .filter(|(key, f)| {
+                f.kind == Kind::Arrival
+                    && key.asked_ms > self.now_ms
+                    && !self.has_runway(f.aircraft)
+            })
+            .map(|(key, _)| key.asked_ms)
+            .min()
+    }
+
+    fn divert(&mut self, flight: Flight, at_ms: Ms, reason: DivertReason, out: &mut Vec<Output>) {
+        // A9, A34
+        assert!(
+            flight.kind == Kind::Arrival && at_ms <= self.now_ms,
+            "divert: {} is not an arrival due to divert",
+            flight.id
+        );
+        self.stats.diverted += 1;
+        out.push(Output::Diverted {
+            flight: flight.id.clone(),
+            at_ms,
+            delay_ms: at_ms.saturating_sub(flight.asked_ms),
+            reason,
+        });
+        self.flights.insert(flight.id, FlightStatus::Diverted);
     }
 
     fn set_wind(&mut self, direction_deg: u16, speed_kt: u16, out: &mut Vec<Output>) {
@@ -774,6 +912,7 @@ impl Airport {
                 runways: after,
             });
         }
+        self.divert_stranded(out);
         for r in 0..count {
             let runway = &self.runways[r];
             if !runway.active
@@ -782,40 +921,67 @@ impl Airport {
                     .iter()
                     .any(|a| a.high_end != runway.high_end)
             {
-                self.abandon_approaches(r, out);
+                let reason = if runway.closures.is_empty() {
+                    GoAroundReason::RunwayChanged
+                } else {
+                    GoAroundReason::RunwayClosed
+                };
+                self.abandon_approaches(r, reason, out);
             }
         }
     }
 
     /// Every plane on approach to runway `r` goes around.
-    fn abandon_approaches(&mut self, r: usize, out: &mut Vec<Output>) {
+    fn abandon_approaches(&mut self, r: usize, reason: GoAroundReason, out: &mut Vec<Output>) {
         let ids: Vec<String> = self.runways[r]
             .approaches
             .iter()
             .map(|a| a.flight.id.clone())
             .collect();
         for id in ids {
-            self.go_around(r, &id, out);
+            self.go_around(r, &id, reason, out);
         }
     }
 
-    /// The plane on approach to runway `r` as `id` goes around and rejoins
-    /// the queue in the place it had.
-    fn go_around(&mut self, r: usize, id: &str, out: &mut Vec<Output>) {
+    /// Takes the plane `id` off its approach to runway `r`.
+    fn leave_approach(&mut self, r: usize, id: &str) -> Flight {
         let runway = &mut self.runways[r];
         let i = runway
             .approaches
             .iter()
             .position(|a| a.flight.id == id)
-            .unwrap_or_else(|| panic!("go_around: {id} is not on approach to runway {r}"));
-        let approach = runway.approaches.remove(i);
-        let end = self.end_name_of(r, approach.high_end).to_owned();
-        self.requeue(approach.flight);
+            .unwrap_or_else(|| panic!("leave_approach: {id} is not on approach to runway {r}"));
+        runway.approaches.remove(i).flight
+    }
+
+    /// The plane on approach to runway `r` as `id` goes around. It rejoins
+    /// the queue in the place it had, and can land again once it has flown
+    /// round, unless that is past its hold limit: then it diverts.
+    fn go_around(&mut self, r: usize, id: &str, reason: GoAroundReason, out: &mut Vec<Output>) {
+        let end = self.runways[r]
+            .approaches
+            .iter()
+            .find(|a| a.flight.id == id)
+            .map_or_else(
+                || panic!("go_around: {id} is not on approach to runway {r}"),
+                |a| self.end_name_of(r, a.high_end).to_owned(),
+            );
+        let mut flight = self.leave_approach(r, id);
         out.push(Output::WentAround {
             flight: id.to_owned(),
             runway: end,
             at_ms: self.now_ms,
+            reason,
         });
+        flight.ready_ms = self.now_ms + GO_AROUND_MS;
+        if self
+            .hold_deadline(&flight)
+            .is_some_and(|deadline| flight.ready_ms > deadline)
+        {
+            self.divert(flight, self.now_ms, DivertReason::HoldLimit, out);
+        } else {
+            self.requeue(flight);
+        }
     }
 
     /// Minimum time from one movement on runway `r` to the next: runway
@@ -1018,7 +1184,9 @@ impl Airport {
                 continue;
             }
             if ordinary && t > limit_ms {
-                closed.insert(class);
+                if flight.ready_ms == flight.asked_ms {
+                    closed.insert(class);
+                }
                 note(later_ms);
                 continue;
             }
@@ -1112,7 +1280,7 @@ impl Airport {
             .collect();
         for (id, lands_ms) in displaced {
             plan.retain(|s| !(s.breakable && s.at_ms == lands_ms));
-            self.go_around(r, &id, out);
+            self.go_around(r, &id, GoAroundReason::Emergency, out);
         }
     }
 
@@ -1255,24 +1423,13 @@ impl Airport {
                 .queue
                 .remove(&key)
                 .expect("divert_overdue: key just read is missing");
+            assert!(
+                flight.emergency.is_none(),
+                "divert_overdue: {} is an emergency",
+                flight.id
+            );
             let at_ms = flight.asked_ms + hold;
-            assert!(
-                flight.kind == Kind::Arrival && flight.emergency.is_none(),
-                "divert_overdue: {} is not an ordinary arrival",
-                flight.id
-            );
-            assert!(
-                at_ms <= self.now_ms,
-                "divert_overdue: {} not yet due",
-                flight.id
-            );
-            self.stats.diverted += 1;
-            out.push(Output::Diverted {
-                at_ms,
-                reason: DivertReason::HoldLimit,
-                flight: flight.id.clone(),
-            });
-            self.flights.insert(flight.id, FlightStatus::Diverted);
+            self.divert(flight, at_ms, DivertReason::HoldLimit, out);
         }
     }
 
@@ -1292,7 +1449,8 @@ impl Airport {
                     RunwaySnapshot {
                         name: self.config.runways[r].name(),
                         active_end: runway.active.then(|| self.end_name(r).to_owned()),
-                        closures: runway.closures.iter().copied().collect(),
+                        closures: runway.closures.keys().copied().collect(),
+                        reopens_ms: runway.closures.values().copied().max(),
                         inspection_until_ms: (runway.inspection_until_ms > self.now_ms)
                             .then_some(runway.inspection_until_ms),
                         approaches: runway
@@ -1325,6 +1483,27 @@ impl Airport {
         };
         assert_eq!(snapshot.fingerprint.len(), 16);
         snapshot
+    }
+
+    /// A41: no arrival holds, or flies an approach, with no runway it could
+    /// use.
+    fn check_stranded(&self) {
+        for flight in self.queue.values() {
+            assert!(
+                flight.kind == Kind::Departure
+                    || flight.asked_ms > self.now_ms
+                    || self.has_runway(flight.aircraft),
+                "A41: {} holding with no runway it could use",
+                flight.id
+            );
+        }
+        for approach in self.runways.iter().flat_map(|r| &r.approaches) {
+            assert!(
+                self.has_runway(approach.flight.aircraft),
+                "A41: {} on approach with no runway it could use",
+                approach.flight.id
+            );
+        }
     }
 
     /// Checks every rule that holds whenever the airport is at rest (A1 to
@@ -1376,6 +1555,7 @@ impl Airport {
         );
 
         let on_approach = self.check_approaches();
+        self.check_stranded();
 
         // A2, A4
         let mut counts = [0u64; 5];
@@ -1488,8 +1668,12 @@ impl Airport {
     /// The part of [`Airport::check_invariants`] that the passing of time
     /// alone could break (A8, A10, A12).
     fn check_clock_rules(&self) {
-        // A8, A38
+        // A8, A38, A42
         for (r, runway) in self.runways.iter().enumerate() {
+            assert!(
+                runway.closures.values().all(|until| *until > self.now_ms),
+                "A42: a closure of runway {r} has not ended on time"
+            );
             if let Some(first) = runway.approaches.first() {
                 assert!(
                     first.lands_ms > self.now_ms,
@@ -1636,6 +1820,8 @@ pub struct RunwaySnapshot {
     pub active_end: Option<String>,
     /// Reasons the runway is closed; empty when it is open.
     pub closures: Vec<Reason>,
+    /// When the last of its closures ends, if it is closed.
+    pub reopens_ms: Option<Ms>,
     /// End of a mayday inspection still under way, if any.
     pub inspection_until_ms: Option<Ms>,
     /// Planes on final approach to this runway, first to land first.
