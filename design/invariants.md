@@ -275,7 +275,14 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
-| V1 | `validate` | POST | `masks.len() == runways.len()`. No mask has its own bit set, or any bit at or above `runways.len()`. The masks are symmetric: bit `b` of `masks[a]` equals bit `a` of `masks[b]`. |
+| V1 | `validate` | POST | `masks.len() == runways.len()`. No mask has its own bit set, or any bit at or above `runways.len()`. The masks are symmetric: bit `b` of `masks[a]` equals bit `a` of `masks[b]`. It holds for the masks worked out from positions as well as for the hand-written list. |
+| V2 | `validate` | REJECT (AL4) | Either every runway has `centre_m` or none does (`MixedPositions`). Each centre has `x² + y² <= MAX_POSITION_M²` in `i64` (`OutOfRange("centre_m")`). With positions, `crossings` must be empty (`CrossingsWithPositions`); the masks come from `layout::crossing_masks`. Without positions the hand-written list is used as before. None of these is an assertion: a scenario file can cause them. |
+
+### `layout.rs` (AL4)
+
+| ID | Function | Kind | Invariant |
+|---|---|---|---|
+| Y1 | `crossing_masks` | PRE | At most 16 runways, so every runway has a bit in a `u16` mask. `validate` already limits an airport to `MAX_RUNWAYS` (12). |
 
 ### `state.rs`: whole-state invariants (`Airport::check_invariants`)
 

@@ -9,8 +9,9 @@ use crate::Ms;
 use crate::data::{
     DEFAULT_CROSSWIND_LIMIT_KT, DEFAULT_FINAL_APPROACH_NM, DEFAULT_MAX_ARRIVAL_HOLD_MS,
     DEFAULT_MAYDAY_INSPECTION_MS, MAX_ARRIVAL_HOLD_MS, MAX_EXIT_EXTRA_MS, MAX_FINAL_APPROACH_NM,
-    MAX_MAYDAY_INSPECTION_MS,
+    MAX_MAYDAY_INSPECTION_MS, MAX_POSITION_M,
 };
+use crate::layout;
 
 /// Most runways one airport may have. Keeps the search for the best set of
 /// runways small.
@@ -35,6 +36,11 @@ pub struct RunwayConfig {
     /// The runway is not used when the crosswind is above this.
     #[serde(default = "default_crosswind_limit")]
     pub crosswind_limit_kt: u16,
+    /// Position of the runway's centre in metres, x east and y north of the
+    /// airport's origin, or `None` when the airport lists its crossings by
+    /// hand instead.
+    #[serde(default)]
+    pub centre_m: Option<(i32, i32)>,
 }
 
 fn default_crosswind_limit() -> u16 {
@@ -65,7 +71,16 @@ impl RunwayConfig {
             length_m,
             exit_extra_ms: 0,
             crosswind_limit_kt: DEFAULT_CROSSWIND_LIMIT_KT,
+            centre_m: None,
         }
+    }
+
+    /// The same runway with its centre `x` metres east and `y` metres north
+    /// of the airport's origin.
+    #[must_use]
+    pub fn at(mut self, x: i32, y: i32) -> Self {
+        self.centre_m = Some((x, y));
+        self
     }
 
     /// The full name, e.g. `09L/27R`.
@@ -128,6 +143,11 @@ pub enum ConfigError {
     BadRunwayName(String),
     /// This field is above its limit in `data.rs`.
     OutOfRange(&'static str),
+    /// Some runways have a position and others do not.
+    MixedPositions,
+    /// The runways have positions, so crossings are worked out from them and
+    /// the hand-written list must be empty.
+    CrossingsWithPositions,
 }
 
 impl fmt::Display for ConfigError {
@@ -143,6 +163,12 @@ impl fmt::Display for ConfigError {
                 write!(f, "runway end name {n:?} is empty or contains '/'")
             }
             Self::OutOfRange(field) => write!(f, "{field} is above its limit"),
+            Self::MixedPositions => {
+                write!(f, "either every runway has a position or none does")
+            }
+            Self::CrossingsWithPositions => {
+                write!(f, "crossings are worked out from positions, so list none")
+            }
         }
     }
 }
@@ -248,6 +274,37 @@ impl AirportConfig {
                 }
             }
         }
+        let positioned = self.runways.iter().filter(|r| r.centre_m.is_some()).count();
+        if positioned != 0 && positioned != self.runways.len() {
+            return Err(ConfigError::MixedPositions);
+        }
+        let limit = i64::from(MAX_POSITION_M);
+        for (x, y) in self.runways.iter().filter_map(|r| r.centre_m) {
+            let (x, y) = (i64::from(x), i64::from(y));
+            within(x * x + y * y <= limit * limit, "centre_m")?;
+        }
+        let masks = if positioned == 0 {
+            self.hand_written_masks()?
+        } else if self.crossings.is_empty() {
+            layout::crossing_masks(&self.runways)
+        } else {
+            return Err(ConfigError::CrossingsWithPositions);
+        };
+        // V1: one mask per runway, symmetric, never crossing itself or a
+        // runway that does not exist.
+        let count = masks.len();
+        assert_eq!(count, self.runways.len());
+        for (a, mask) in masks.iter().enumerate() {
+            assert_eq!(mask & (1 << a), 0, "runway {a} crosses itself");
+            assert_eq!(mask >> count, 0, "runway {a} crosses a missing runway");
+            for (b, other) in masks.iter().enumerate() {
+                assert_eq!(mask >> b & 1, other >> a & 1, "crossing {a}-{b} is one-way");
+            }
+        }
+        Ok(masks)
+    }
+
+    fn hand_written_masks(&self) -> Result<Vec<u16>, ConfigError> {
         let mut masks = vec![0u16; self.runways.len()];
         for (a, b) in &self.crossings {
             let ia = self
@@ -261,17 +318,6 @@ impl AirportConfig {
             }
             masks[ia] |= 1 << ib;
             masks[ib] |= 1 << ia;
-        }
-        // V1: one mask per runway, symmetric, never crossing itself or a
-        // runway that does not exist.
-        let count = masks.len();
-        assert_eq!(count, self.runways.len());
-        for (a, mask) in masks.iter().enumerate() {
-            assert_eq!(mask & (1 << a), 0, "runway {a} crosses itself");
-            assert_eq!(mask >> count, 0, "runway {a} crosses a missing runway");
-            for (b, other) in masks.iter().enumerate() {
-                assert_eq!(mask >> b & 1, other >> a & 1, "crossing {a}-{b} is one-way");
-            }
         }
         Ok(masks)
     }
@@ -429,6 +475,14 @@ mod tests {
     fn every_config_error_reads_as_a_sentence() {
         let cases = [
             (
+                ConfigError::MixedPositions,
+                "either every runway has a position or none does",
+            ),
+            (
+                ConfigError::CrossingsWithPositions,
+                "crossings are worked out from positions, so list none",
+            ),
+            (
                 ConfigError::NoRunways,
                 "an airport needs at least one runway",
             ),
@@ -491,5 +545,50 @@ mod tests {
         let mut config = AirportConfig::new("None", vec![]);
         config.crossings = vec![("A".into(), "B".into())];
         assert_eq!(config.validate(), Err(ConfigError::NoRunways));
+    }
+
+    fn positioned_demo() -> AirportConfig {
+        let mut config = AirportConfig::demo();
+        config.runways[0].centre_m = Some((0, 700));
+        config.runways[1].centre_m = Some((0, -700));
+        config.runways[2].centre_m = Some((500, 0));
+        config.crossings.clear();
+        config
+    }
+
+    #[test]
+    fn positions_must_be_given_to_every_runway_or_none() {
+        let mut config = positioned_demo();
+        config.runways[1].centre_m = None;
+        assert_eq!(config.validate(), Err(ConfigError::MixedPositions));
+    }
+
+    #[test]
+    fn positions_must_be_within_twenty_kilometres() {
+        // 12 000² + 16 000² = 400 000 000 = 20 000²: exactly on the limit.
+        let mut config = positioned_demo();
+        config.runways[0].centre_m = Some((12_000, 16_000));
+        assert!(config.validate().is_ok());
+        config.runways[0].centre_m = Some((12_001, 16_000));
+        assert_eq!(config.validate(), Err(ConfigError::OutOfRange("centre_m")));
+        config.runways[0].centre_m = Some((i32::MIN, i32::MAX));
+        assert_eq!(config.validate(), Err(ConfigError::OutOfRange("centre_m")));
+    }
+
+    #[test]
+    fn positions_replace_the_hand_written_crossings() {
+        let mut config = positioned_demo();
+        config.crossings.push(("18".into(), "09L".into()));
+        assert_eq!(config.validate(), Err(ConfigError::CrossingsWithPositions));
+    }
+
+    #[test]
+    fn a_json_runway_without_a_position_still_loads() {
+        let json = r#"{"low":"09","high":"27","heading_deg":90,"length_m":3000}"#;
+        let runway: RunwayConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(runway.centre_m, None);
+        let json = r#"{"low":"09","high":"27","heading_deg":90,"length_m":3000,"centre_m":[5,-7]}"#;
+        let runway: RunwayConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(runway.centre_m, Some((5, -7)));
     }
 }

@@ -119,6 +119,11 @@ pub const DEFAULT_FINAL_APPROACH_NM: u32 = 6;
 
 /// Crosswind limit used for a runway unless it sets its own, in knots.
 pub const DEFAULT_CROSSWIND_LIMIT_KT: u16 = 25;
+/// Farthest a runway's centre may be from the airport's origin, in metres.
+pub const MAX_POSITION_M: i32 = 20_000;
+/// Two runways whose headings differ by no more than this many degrees
+/// (ignoring which way round each is) count as near parallel.
+pub const NEAR_PARALLEL_DEG: u16 = 15;
 
 /// Latest simulated time an airport accepts: about 100 years. Every time the
 /// rules add to stays far enough below `u64::MAX` that no sum can overflow.

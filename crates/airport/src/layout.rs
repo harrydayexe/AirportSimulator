@@ -1,0 +1,287 @@
+//! Where runways lie and which of them cross, in whole metres and integer
+//! arithmetic. `x` is east and `y` north; heading 0 is north and 90 is east.
+
+use crate::config::RunwayConfig;
+use crate::data::{NEAR_PARALLEL_DEG, SIN_E4};
+
+/// A point in metres east and north of the airport's origin.
+pub type Point = (i64, i64);
+
+/// A runway's two thresholds.
+pub type Segment = (Point, Point);
+
+/// `sin(deg) * 10 000` for any angle in whole degrees.
+#[must_use]
+pub fn sin_e4(deg: u16) -> i64 {
+    let d = usize::from(deg % 360);
+    match d {
+        0..=90 => i64::from(SIN_E4[d]),
+        91..=180 => i64::from(SIN_E4[180 - d]),
+        181..=270 => -i64::from(SIN_E4[d - 180]),
+        _ => -i64::from(SIN_E4[360 - d]),
+    }
+}
+
+/// `cos(deg) * 10 000` for any angle in whole degrees.
+#[must_use]
+pub fn cos_e4(deg: u16) -> i64 {
+    sin_e4(deg % 360 + 90)
+}
+
+fn half_vector(runway: &RunwayConfig) -> Point {
+    let length = i64::from(runway.length_m);
+    (
+        sin_e4(runway.heading_deg) * length / 20_000,
+        cos_e4(runway.heading_deg) * length / 20_000,
+    )
+}
+
+/// The `low` and `high` threshold points, or `None` if the runway has no
+/// position.
+#[must_use]
+pub fn thresholds(runway: &RunwayConfig) -> Option<Segment> {
+    let (cx, cy) = runway.centre_m?;
+    let (cx, cy) = (i64::from(cx), i64::from(cy));
+    let (hx, hy) = half_vector(runway);
+    Some(((cx - hx, cy - hy), (cx + hx, cy + hy)))
+}
+
+fn cross(origin: Point, a: Point, b: Point) -> i128 {
+    let (ox, oy) = (i128::from(origin.0), i128::from(origin.1));
+    (i128::from(a.0) - ox) * (i128::from(b.1) - oy)
+        - (i128::from(a.1) - oy) * (i128::from(b.0) - ox)
+}
+
+fn within_box(a: Point, b: Point, p: Point) -> bool {
+    a.0.min(b.0) <= p.0 && p.0 <= a.0.max(b.0) && a.1.min(b.1) <= p.1 && p.1 <= a.1.max(b.1)
+}
+
+/// Whether two segments share any point. Touching ends and overlapping
+/// collinear segments count.
+#[must_use]
+pub fn segments_meet(a: Segment, b: Segment) -> bool {
+    let (p1, p2) = a;
+    let (p3, p4) = b;
+    let d1 = cross(p3, p4, p1).signum();
+    let d2 = cross(p3, p4, p2).signum();
+    let d3 = cross(p1, p2, p3).signum();
+    let d4 = cross(p1, p2, p4).signum();
+    if d1 * d2 < 0 && d3 * d4 < 0 {
+        return true;
+    }
+    (d1 == 0 && within_box(p3, p4, p1))
+        || (d2 == 0 && within_box(p3, p4, p2))
+        || (d3 == 0 && within_box(p1, p2, p3))
+        || (d4 == 0 && within_box(p1, p2, p4))
+}
+
+/// How far apart two headings are, ignoring which way round each runway is
+/// used, from 0 to 90 degrees.
+#[must_use]
+pub fn heading_gap_deg(a: u16, b: u16) -> u16 {
+    let apart = (a % 360).abs_diff(b % 360) % 180;
+    apart.min(180 - apart)
+}
+
+/// Whether the two runways point within [`NEAR_PARALLEL_DEG`] of each other.
+#[must_use]
+pub fn near_parallel(a: &RunwayConfig, b: &RunwayConfig) -> bool {
+    heading_gap_deg(a.heading_deg, b.heading_deg) <= NEAR_PARALLEL_DEG
+}
+
+fn distance_to_centreline(from: Point, runway: &RunwayConfig) -> Option<u64> {
+    let (cx, cy) = runway.centre_m?;
+    let (dx, dy) = (
+        i128::from(cx) - i128::from(from.0),
+        i128::from(cy) - i128::from(from.1),
+    );
+    let (ux, uy) = (
+        i128::from(sin_e4(runway.heading_deg)),
+        i128::from(cos_e4(runway.heading_deg)),
+    );
+    let scaled = (dx * uy - dy * ux).unsigned_abs() / 10_000;
+    Some(u64::try_from(scaled).unwrap_or(u64::MAX))
+}
+
+/// The distance in metres from each runway's centre to the other's
+/// centreline, the smaller of the two so that the order never matters.
+/// `None` if either runway has no position.
+#[must_use]
+pub fn spacing_m(a: &RunwayConfig, b: &RunwayConfig) -> Option<u64> {
+    let (ax, ay) = a.centre_m?;
+    let (bx, by) = b.centre_m?;
+    let from_a = distance_to_centreline((i64::from(ax), i64::from(ay)), b)?;
+    let from_b = distance_to_centreline((i64::from(bx), i64::from(by)), a)?;
+    Some(from_a.min(from_b))
+}
+
+/// For each runway, the bit mask of the other runways whose segments meet
+/// its own. A runway without a position crosses nothing.
+///
+/// # Panics
+/// If there are more than 16 runways, which would not fit a mask.
+#[must_use]
+pub fn crossing_masks(runways: &[RunwayConfig]) -> Vec<u16> {
+    assert!(
+        runways.len() <= u16::BITS as usize,
+        "Y1: {} runways do not fit a 16-bit mask",
+        runways.len()
+    );
+    let segments: Vec<Option<Segment>> = runways.iter().map(thresholds).collect();
+    let mut masks = vec![0u16; runways.len()];
+    for (a, first) in segments.iter().enumerate() {
+        for (b, second) in segments.iter().enumerate() {
+            if a == b {
+                continue;
+            }
+            if let (Some(first), Some(second)) = (first, second)
+                && segments_meet(*first, *second)
+            {
+                masks[a] |= 1 << b;
+            }
+        }
+    }
+    masks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AirportConfig;
+    use crate::rng::Rng;
+
+    fn runway(heading: u16, length: u32, x: i32, y: i32) -> RunwayConfig {
+        RunwayConfig::new("A", "B", heading, length).at(x, y)
+    }
+
+    #[test]
+    fn angles_fold_into_every_quadrant() {
+        assert_eq!(sin_e4(30), 5_000);
+        assert_eq!(sin_e4(150), 5_000);
+        assert_eq!(sin_e4(210), -5_000);
+        assert_eq!(sin_e4(330), -5_000);
+        assert_eq!(sin_e4(390), 5_000);
+        assert_eq!(cos_e4(0), 10_000);
+        assert_eq!(cos_e4(60), 5_000);
+        assert_eq!(cos_e4(120), -5_000);
+        assert_eq!(cos_e4(180), -10_000);
+        assert_eq!(cos_e4(240), -5_000);
+        assert_eq!(cos_e4(300), 5_000);
+    }
+
+    #[test]
+    fn sine_squared_plus_cosine_squared_is_one() {
+        for deg in 0..360 {
+            let (s, c) = (sin_e4(deg), cos_e4(deg));
+            assert!((s * s + c * c).abs_diff(100_000_000) <= 15_000, "{deg}");
+        }
+    }
+
+    #[test]
+    fn thresholds_lie_half_a_length_either_side_of_the_centre() {
+        let east = runway(90, 3_900, 0, 700);
+        assert_eq!(thresholds(&east), Some(((-1_950, 700), (1_950, 700))));
+        let south = runway(180, 2_400, 500, 0);
+        assert_eq!(thresholds(&south), Some(((500, 1_200), (500, -1_200))));
+        assert_eq!(thresholds(&RunwayConfig::new("A", "B", 90, 3_000)), None);
+    }
+
+    #[test]
+    fn touching_segments_meet() {
+        let a = ((0, 0), (100, 0));
+        assert!(segments_meet(a, ((100, 0), (200, 50))));
+        assert!(segments_meet(a, ((50, 0), (50, 80))));
+        assert!(segments_meet(a, ((50, -80), (50, 80))));
+    }
+
+    #[test]
+    fn collinear_segments_meet_only_if_they_overlap() {
+        let a = ((0, 0), (100, 0));
+        assert!(segments_meet(a, ((60, 0), (300, 0))));
+        assert!(!segments_meet(a, ((101, 0), (300, 0))));
+        assert!(!segments_meet(a, ((0, 1), (100, 1))));
+    }
+
+    #[test]
+    fn a_segment_that_stops_short_does_not_meet() {
+        let a = ((0, 0), (100, 0));
+        assert!(!segments_meet(a, ((50, 1), (50, 80))));
+    }
+
+    #[test]
+    fn headings_are_compared_ignoring_direction() {
+        assert_eq!(heading_gap_deg(5, 178), 7);
+        assert_eq!(heading_gap_deg(90, 270), 0);
+        assert_eq!(heading_gap_deg(0, 90), 90);
+        assert_eq!(heading_gap_deg(350, 10), 20);
+        assert_eq!(heading_gap_deg(10, 350), 20);
+        assert!(near_parallel(&runway(80, 1, 0, 0), &runway(95, 1, 0, 0)));
+        assert!(!near_parallel(&runway(80, 1, 0, 0), &runway(96, 1, 0, 0)));
+    }
+
+    #[test]
+    fn the_demo_airport_laid_out_crosses_as_it_was_listed() {
+        let mut config = AirportConfig::demo();
+        config.runways[0].centre_m = Some((0, 700));
+        config.runways[1].centre_m = Some((0, -700));
+        config.runways[2].centre_m = Some((500, 0));
+        config.crossings.clear();
+        assert_eq!(config.validate(), Ok(vec![0b100, 0b100, 0b011]));
+        assert_eq!(
+            thresholds(&config.runways[0]),
+            Some(((-1_950, 700), (1_950, 700)))
+        );
+        assert_eq!(
+            thresholds(&config.runways[2]),
+            Some(((500, 1_200), (500, -1_200)))
+        );
+        // Both parallels run east-west, 700 m either side of y = 0.
+        assert_eq!(
+            spacing_m(&config.runways[0], &config.runways[1]),
+            Some(1_400)
+        );
+        assert_eq!(
+            spacing_m(&config.runways[1], &config.runways[0]),
+            Some(1_400)
+        );
+    }
+
+    #[test]
+    fn spacing_is_unknown_without_positions() {
+        let placed = runway(90, 3_000, 0, 0);
+        let loose = RunwayConfig::new("C", "D", 90, 3_000);
+        assert_eq!(spacing_m(&placed, &loose), None);
+        assert_eq!(spacing_m(&loose, &placed), None);
+    }
+
+    #[test]
+    fn spacing_measures_across_the_runway_not_along_it() {
+        // 090 centred at the origin; the other centred 3000 east, 400 north.
+        let a = runway(90, 3_000, 0, 0);
+        let b = runway(90, 3_000, 3_000, 400);
+        assert_eq!(spacing_m(&a, &b), Some(400));
+    }
+
+    fn random_runway(rng: &mut Rng) -> RunwayConfig {
+        let heading = u16::try_from(rng.below(360)).unwrap();
+        let length = u32::try_from(1_000 + rng.below(4_000)).unwrap();
+        let x = i32::try_from(rng.below(6_001)).unwrap() - 3_000;
+        let y = i32::try_from(rng.below(6_001)).unwrap() - 3_000;
+        runway(heading, length, x, y)
+    }
+
+    #[test]
+    fn the_order_of_a_pair_never_matters() {
+        for seed in 0..20 {
+            let mut rng = Rng::new(seed);
+            for _ in 0..200 {
+                let a = random_runway(&mut rng);
+                let b = random_runway(&mut rng);
+                let (sa, sb) = (thresholds(&a).unwrap(), thresholds(&b).unwrap());
+                assert_eq!(segments_meet(sa, sb), segments_meet(sb, sa));
+                assert_eq!(near_parallel(&a, &b), near_parallel(&b, &a));
+                assert_eq!(spacing_m(&a, &b), spacing_m(&b, &a));
+            }
+        }
+    }
+}
