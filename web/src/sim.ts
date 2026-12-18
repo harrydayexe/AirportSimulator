@@ -80,7 +80,7 @@ export type Output =
   | { type: "runway_opened"; runway: string; at_ms: number; reason: Reason; open: boolean }
   | { type: "runway_inspection"; runway: string; from_ms: number; until_ms: number }
   | { type: "active_runways"; at_ms: number; runways: string[] }
-  | { type: "wind_changed"; at_ms: number; direction_deg: number; speed_kt: number }
+  | { type: "wind_changed"; at_ms: number; direction_deg: number; speed_kt: number; gust_kt?: number | null }
   | { type: "ground_stop_started"; at_ms: number; reason: Reason }
   | { type: "ground_stop_lifted"; at_ms: number; reason: Reason; clear: boolean }
   | { type: "gate_assigned"; flight: string; terminal: string; gate: number; at_ms: number; parks_ms: number }
@@ -106,7 +106,7 @@ export interface Stats {
 
 export interface Snapshot {
   now_ms: number;
-  wind: { direction_deg: number; speed_kt: number };
+  wind: { direction_deg: number; speed_kt: number; gust_kt?: number | null };
   ground_stops: Reason[];
   runways: {
     name: string;

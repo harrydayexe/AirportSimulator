@@ -148,7 +148,7 @@ export function buildTimeline(airport: AirportConfig, result: RunResult): Timeli
       case "wind_changed":
         notes.push({
           atMs: o.at_ms,
-          text: `wind ${String(o.direction_deg).padStart(3, "0")}°/${o.speed_kt} kt`,
+          text: `wind ${String(o.direction_deg).padStart(3, "0")}°/${o.speed_kt}${o.gust_kt == null ? "" : `G${o.gust_kt}`} kt`,
         });
         break;
       default:

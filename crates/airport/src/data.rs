@@ -121,6 +121,12 @@ pub const DEFAULT_FINAL_APPROACH_NM: u32 = 6;
 pub const DEFAULT_CROSSWIND_LIMIT_KT: u16 = 25;
 /// Farthest a runway's centre may be from the airport's origin, in metres.
 pub const MAX_POSITION_M: i32 = 20_000;
+/// A runway keeps its end until the tailwind there, gusts included, is
+/// above this many knots, then turns round.
+pub const END_CHANGE_TAILWIND_KT: i64 = 5;
+/// When a runway turns round, an approach to the old end carries on only if
+/// its tailwind, gusts included, is at most this many knots.
+pub const MAX_APPROACH_TAILWIND_KT: i64 = 10;
 /// Two runways whose headings differ by no more than this many degrees
 /// (ignoring which way round each is) count as near parallel.
 pub const NEAR_PARALLEL_DEG: u16 = 15;

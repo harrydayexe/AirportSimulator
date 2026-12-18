@@ -142,6 +142,9 @@ pub enum Command {
         direction_deg: u16,
         /// Wind speed in knots.
         speed_kt: u16,
+        /// Speed of the gusts in knots, if any; never below `speed_kt`.
+        #[serde(default)]
+        gust_kt: Option<u16>,
     },
     /// No movements at all until lifted.
     GroundStop {
@@ -187,7 +190,8 @@ pub enum RejectReason {
     UnknownFlight,
     /// No runway at this airport has that name.
     UnknownRunway,
-    /// The wind direction is above 360 degrees.
+    /// The wind direction is above 360 degrees, or a gust is below the
+    /// wind speed.
     InvalidWind,
     /// The time is past [`MAX_TIME_MS`](crate::data::MAX_TIME_MS), a
     /// request asks for a slot more than
@@ -383,6 +387,9 @@ pub enum Output {
         direction_deg: u16,
         /// Wind speed in knots.
         speed_kt: u16,
+        /// Speed of the gusts in knots, if any.
+        #[serde(default)]
+        gust_kt: Option<u16>,
     },
     /// All movements stopped.
     GroundStopStarted {

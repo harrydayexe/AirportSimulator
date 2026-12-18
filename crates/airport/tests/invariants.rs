@@ -199,10 +199,17 @@ fn disruption(
             runway: runway.name(),
             reason,
         },
-        4 | 5 => Command::SetWind {
-            direction_deg: below(rng, 361),
-            speed_kt: below(rng, 45),
-        },
+        4 | 5 => {
+            // Light winds half the time, so planes on approach often see a
+            // runway turn round and carry on.
+            let limit = if rng.below(2) == 0 { 45 } else { 13 };
+            let speed_kt = below(rng, limit);
+            Command::SetWind {
+                direction_deg: below(rng, 361),
+                speed_kt,
+                gust_kt: (rng.below(3) == 0).then(|| speed_kt + below::<u16>(rng, 15)),
+            }
+        }
         6 => Command::GroundStop { reason },
         7 => Command::LiftGroundStop { reason },
         10 => Command::SetRunwayMode {
@@ -318,10 +325,19 @@ fn refusal(
             runway: unknown_name(rng),
             mode: RunwayMode::Landings,
         },
-        _ => Command::SetWind {
+        _ if rng.below(2) == 0 => Command::SetWind {
             direction_deg: 361 + below::<u16>(rng, u64::from(u16::MAX - 361)),
             speed_kt: below(rng, 45),
+            gust_kt: None,
         },
+        _ => {
+            let speed_kt = 1 + below::<u16>(rng, 44);
+            Command::SetWind {
+                direction_deg: below(rng, 361),
+                speed_kt,
+                gust_kt: Some(below(rng, u64::from(speed_kt))),
+            }
+        }
     }
 }
 
@@ -373,6 +389,7 @@ fn clearing(timed: &mut Vec<Timed>, airport: &AirportConfig, clear_ms: Ms) {
         command: Command::SetWind {
             direction_deg: 0,
             speed_kt: 0,
+            gust_kt: None,
         },
     });
 }
@@ -654,6 +671,74 @@ fn related_gap(rel: Rel, leader: &Moved, landing: bool, ty: &AircraftType, final
     }
 }
 
+/// The tailwind, in knots times 10 000, on a runway end facing
+/// `heading_deg` in `wind`, at the gust speed if there is one.
+fn tailwind_e4(
+    (direction_deg, speed_kt, gust_kt): (u16, u16, Option<u16>),
+    heading_deg: u16,
+) -> i64 {
+    let off = (direction_deg + 360 - heading_deg % 360) % 360;
+    -i64::from(gust_kt.unwrap_or(speed_kt)) * sin_e4(off + 90)
+}
+
+/// AL9: the ends in use after a step, given the wind and the ends in use
+/// before it. A runway with no near-parallel runway listed before it uses
+/// an end with at most 5 kt behind it, and turns round only once the end
+/// it used had more; one with such a runway faces the way that runway
+/// does. No runway in use has a crosswind, gusts included, over its limit.
+fn check_ends(
+    config: &AirportConfig,
+    wind: (u16, u16, Option<u16>),
+    before: &[String],
+    after: &[String],
+) -> Result<(), String> {
+    let heading = |end: &str| {
+        let r = config.runway_index(end).unwrap();
+        let runway = &config.runways[r];
+        (
+            r,
+            runway.heading_deg + if runway.high == end { 180 } else { 0 },
+        )
+    };
+    let end_of = |ends: &[String], r: usize| {
+        ends.iter()
+            .find(|end| config.runway_index(end) == Some(r))
+            .map(|end| heading(end).1)
+    };
+    for end in after {
+        let (r, facing) = heading(end);
+        let runway = &config.runways[r];
+        let off = (wind.0 + 360 - facing % 360) % 360;
+        let crosswind = (i64::from(wind.2.unwrap_or(wind.1)) * sin_e4(off)).abs();
+        if crosswind > i64::from(runway.crosswind_limit_kt) * 10_000 {
+            return Err(format!("{end} in use with too much crosswind"));
+        }
+        let leader = (0..r).find(|&l| {
+            let apart = (config.runways[l].heading_deg % 180).abs_diff(runway.heading_deg % 180);
+            apart.min(180 - apart) <= 15
+        });
+        if let Some(l) = leader {
+            if let Some(leader_facing) = end_of(after, l) {
+                let apart = (facing + 360 - leader_facing % 360) % 360;
+                if apart.min(360 - apart) > 90 {
+                    return Err(format!("{end} faces away from runway {l}"));
+                }
+            }
+        } else {
+            if tailwind_e4(wind, facing) > 50_000 {
+                return Err(format!("{end} in use with a tailwind"));
+            }
+            if let Some(old) = end_of(before, r)
+                && old != facing
+                && tailwind_e4(wind, old) <= 50_000
+            {
+                return Err(format!("{end} turned round with little tailwind"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Every command a scenario sent, with the outputs it produced.
 type Steps<'a> = [(&'a Command, Vec<Output>)];
 
@@ -680,6 +765,8 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         })
         .collect();
     let mut active: Vec<String> = Airport::new(config.clone()).unwrap().active_runways();
+    // Direction, speed and gust, as last reported.
+    let mut wind: (u16, u16, Option<u16>) = (0, 0, None);
     let mut ground = GroundModel::new(config);
     let mut runway_modes: Vec<RunwayMode> = config.runways.iter().map(|r| r.mode).collect();
     let mut ground_stopped = false;
@@ -695,6 +782,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
 
     for (step, (command, outputs)) in steps.iter().enumerate() {
         let clock_before = clock;
+        let active_before = active.clone();
         let refused = outputs.iter().any(|o| matches!(o, Output::Rejected { .. }));
         if let Command::AdvanceTime { now_ms } = command
             && !refused
@@ -1091,7 +1179,21 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     }
                     last_disruption = Some(step);
                 }
-                Output::WindChanged { .. } => last_disruption = Some(step),
+                Output::WindChanged {
+                    direction_deg,
+                    speed_kt,
+                    gust_kt,
+                    ..
+                } => {
+                    if !matches!(command, Command::SetWind { .. })
+                        || gust_kt.is_some_and(|gust| gust < *speed_kt)
+                        || *direction_deg >= 360
+                    {
+                        fail("wind changed wrongly", output);
+                    }
+                    wind = (*direction_deg, *speed_kt, *gust_kt);
+                    last_disruption = Some(step);
+                }
                 Output::RunwayModeChanged { runway, mode, .. } => {
                     let r = config.runway_index(runway).unwrap();
                     let asked = matches!(
@@ -1147,6 +1249,12 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         }
                     }
 
+                    let other_end_busy = flights.iter().any(|(id, f)| {
+                        id != flight
+                            && f.approach.as_ref().is_some_and(|(end, ..)| {
+                                end != runway && config.runway_index(end) == Some(r)
+                            })
+                    });
                     let Some(flight_record) = flights.get_mut(flight.as_str()) else {
                         fail("unknown flight moved", output)
                     };
@@ -1211,9 +1319,19 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     if *at_ms < runways[r].inspection_until {
                         fail("moved during an inspection", output);
                     }
-                    // Layout respected.
-                    if !active.contains(runway) {
+                    // Layout respected: a landing may finish on the end its
+                    // runway has turned away from, but nothing uses the end
+                    // in use while a plane is on approach to the other.
+                    let runway_in_use =
+                        active.iter().any(|end| config.runway_index(end) == Some(r));
+                    if !(active.contains(runway) || landing && runway_in_use) {
                         fail("moved on a runway not in use", output);
+                    }
+                    if other_end_busy && active.contains(runway) {
+                        fail(
+                            "moved while a plane is on approach to the other end",
+                            output,
+                        );
                     }
                     // Runways that affect each other: every recent pair of
                     // movements is far enough apart in time, in whichever
@@ -1399,6 +1517,9 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         {
             fail(&why, command);
         }
+        if let Err(why) = check_ends(config, wind, &active_before, &active) {
+            fail(&why, command);
+        }
         // A closure ends while its reopening time is still ahead.
         for record in &runways {
             if record.closures.values().any(|&t| t <= clock) {
@@ -1467,6 +1588,7 @@ fn run_steps<'a>(
     let refuse = Command::SetWind {
         direction_deg: 361,
         speed_kt: 0,
+        gust_kt: None,
     };
     commands
         .iter()
@@ -1708,6 +1830,7 @@ fn no_command_can_crash_the_airport() {
                 6 => Command::SetWind {
                     direction_deg: below(&mut rng, u64::from(u16::MAX) + 1),
                     speed_kt: below(&mut rng, u64::from(u16::MAX) + 1),
+                    gust_kt: None,
                 },
                 7 if rng.below(2) == 0 => Command::SetRunwayMode {
                     runway: some_name(&mut rng, &runway_names),

@@ -29,6 +29,7 @@ fn wind(direction_deg: u16, speed_kt: u16) -> Command {
     Command::SetWind {
         direction_deg,
         speed_kt,
+        gust_kt: None,
     }
 }
 
@@ -604,8 +605,12 @@ fn runways_are_used_into_the_wind() {
             runways: vec!["27R".into(), "27L".into(), "18".into()]
         }
     );
-    // From 080: 100 degrees off 18, so a tailwind there.
-    send(&mut a, &[wind(80, 5)]);
+    // From 080 at 10 kt: a 9.8 kt tailwind on 27R turns the parallels
+    // round, but 18 has only 1.7 kt behind it (10 cos 80) and stays.
+    send(&mut a, &[wind(80, 10)]);
+    assert_eq!(a.active_runways(), ["09L", "09R", "18"]);
+    // From 020: 9.4 kt behind 18 (10 cos 20), 3.4 kt into 09.
+    send(&mut a, &[wind(20, 10)]);
     assert_eq!(a.active_runways(), ["09L", "09R", "36"]);
     send(&mut a, &[wind(360, 5)]);
     assert_eq!(a.active_runways(), ["09L", "09R", "36"]);
@@ -646,7 +651,8 @@ fn every_usable_runway_is_in_use() {
     config.crossings = vec![("18".into(), "09R".into())];
     let mut a = Airport::new(config).unwrap();
     assert_eq!(a.active_runways(), ["09L", "09R", "18"]);
-    send(&mut a, &[wind(190, 10)]);
+    // From 240: 8.7 kt behind 09 (10 cos 30), 5 kt into 18.
+    send(&mut a, &[wind(240, 10)]);
     assert_eq!(a.active_runways(), ["27R", "27L", "18"]);
     send(&mut a, &[close("18", Reason::Maintenance)]);
     assert_eq!(a.active_runways(), ["27R", "27L"]);
@@ -1327,18 +1333,164 @@ fn turning_the_runway_round_does_not_reset_separation() {
     let mut a = single();
     send(
         &mut a,
-        &[wind(270, 10), land("A", "A320", 0), land("B", "A320", 0)],
+        &[wind(270, 11), land("A", "A320", 0), land("B", "A320", 0)],
     );
     assert_eq!(movements(&advance(&mut a, 1_000, 1_000)), [("A", "27", 0)]);
-    let out = send(&mut a, &[wind(90, 10)]);
+    let out = send(&mut a, &[wind(90, 11)]);
     assert!(out.contains(&Output::ActiveRunways {
         at_ms: 1_000,
         runways: vec!["09".into()]
     }));
-    // B was on approach to 27 and goes around, which takes 12 minutes, so
+    // B was on approach to 27, now with 11 kt behind it, and goes around,
+    // which takes 12 minutes, so
     // it lands on 09 at 1 000 + 720 000 ms, well clear of A.
     let out = advance(&mut a, MS_PER_HOUR, 1_000);
     assert_eq!(movements(&out), [("B", "09", 721_000)]);
+}
+
+fn gusting(direction_deg: u16, speed_kt: u16, gust_kt: u16) -> Command {
+    Command::SetWind {
+        direction_deg,
+        speed_kt,
+        gust_kt: Some(gust_kt),
+    }
+}
+
+fn wind_changes(outputs: &[Output]) -> usize {
+    outputs
+        .iter()
+        .filter(|o| matches!(o, Output::WindChanged { .. }))
+        .count()
+}
+
+#[test]
+fn a_light_wind_either_side_of_straight_across_changes_nothing() {
+    let mut a = single();
+    for _ in 0..5 {
+        for direction in [179, 181] {
+            let out = send(&mut a, &[wind(direction, 1)]);
+            assert_eq!(out.len(), 1);
+            assert_eq!(wind_changes(&out), 1);
+            assert_eq!(a.active_runways(), ["09"]);
+        }
+    }
+}
+
+/// A lands on 09 at 300 000; at 200 000 the wind swings from 090 to 270
+/// at `speed_kt` in 30 degree steps. Returns what each step said.
+fn swing_round(speed_kt: u16) -> (Airport, Vec<Vec<Output>>) {
+    let mut a = single();
+    send(&mut a, &[land("A", "A320", 300_000)]);
+    advance(&mut a, 200_000, 1_000);
+    let steps = (1..=6)
+        .map(|step| send(&mut a, &[wind(90 + step * 30, speed_kt)]))
+        .collect();
+    (a, steps)
+}
+
+fn turned(outputs: &[Output]) -> bool {
+    outputs
+        .iter()
+        .any(|o| matches!(o, Output::ActiveRunways { .. }))
+}
+
+#[test]
+fn the_runway_turns_round_once_and_a_plane_on_approach_lands() {
+    // The tailwind on 09 at 10 kt: 120 and 150 none, 180 none (straight
+    // across), 210 exactly 5 kt (10 cos 60), 240 8.7 kt, 270 10 kt. It
+    // turns at 240, and A, never more than 10 kt behind, lands on 09.
+    let (mut a, steps) = swing_round(10);
+    let turns: Vec<bool> = steps.iter().map(|s| turned(s)).collect();
+    assert_eq!(turns, [false, false, false, false, true, false]);
+    assert_eq!(a.active_runways(), ["27"]);
+    assert!(steps.iter().all(|s| went_around(s).is_empty()));
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(movements(&out), [("A", "09", 300_000)]);
+}
+
+#[test]
+fn at_eleven_knots_the_plane_on_approach_goes_around() {
+    // At 11 kt, 210 is 5.5 kt behind 09, so it turns there; at 270 A has
+    // 11 kt behind it and goes around, landing on 27 12 minutes later.
+    let (mut a, steps) = swing_round(11);
+    let turns: Vec<bool> = steps.iter().map(|s| turned(s)).collect();
+    assert_eq!(turns, [false, false, false, true, false, false]);
+    let around: Vec<usize> = steps.iter().map(|s| went_around(s).len()).collect();
+    assert_eq!(around, [0, 0, 0, 0, 0, 1]);
+    assert_eq!(
+        went_around(&steps[5]),
+        [("A", GoAroundReason::RunwayChanged)]
+    );
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(movements(&out), [("A", "27", 920_000)]);
+}
+
+#[test]
+fn nothing_goes_ahead_of_a_landing_on_the_old_end() {
+    // A lands on 09 at 300 000 and is on the runway for 50 s. The runway
+    // turns to 27 at 200 000; D, ready at once, waits until A is off.
+    let mut a = single();
+    send(&mut a, &[land("A", "A320", 300_000)]);
+    advance(&mut a, 200_000, 1_000);
+    send(&mut a, &[wind(270, 10), depart("D", "A320", 200_000)]);
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(
+        movements(&out),
+        [("A", "09", 300_000), ("D", "27", 350_000)]
+    );
+}
+
+#[test]
+fn gusts_count_for_crosswinds_and_tailwinds() {
+    let mut a = single();
+    // From 270 at 4 kt, 09 has 4 kt behind it, within the 5 kt allowed.
+    send(&mut a, &[wind(270, 4)]);
+    assert_eq!(a.active_runways(), ["09"]);
+    // Gusting 6 kt it is not.
+    send(&mut a, &[gusting(270, 4, 6)]);
+    assert_eq!(a.active_runways(), ["27"]);
+    // Straight across at 20 kt is within the 25 kt limit; gusting 26 kt
+    // is not.
+    send(&mut a, &[gusting(0, 20, 25)]);
+    assert_eq!(a.active_runways(), ["27"]);
+    send(&mut a, &[gusting(0, 20, 26)]);
+    assert!(a.active_runways().is_empty());
+    // A gust below the wind is refused; one equal to it is not.
+    let out = a.apply(&gusting(0, 20, 19));
+    assert!(matches!(
+        &out[..],
+        [Output::Rejected {
+            reason: RejectReason::InvalidWind,
+            ..
+        }]
+    ));
+    assert_eq!(wind_changes(&send(&mut a, &[gusting(0, 20, 20)])), 1);
+}
+
+#[test]
+fn near_parallel_runways_face_the_way_the_first_listed_does() {
+    // 09/27 and 10/28, 10 degrees apart, with a 45 kt crosswind limit.
+    // From 180 at 40 kt there is no tailwind on 27, but 6.9 kt behind 28
+    // (40 cos 80). Alone, 10/28 would turn round; beside 09/27 it follows.
+    let runways = |names: &[(&str, &str, u16)]| {
+        let runways = names
+            .iter()
+            .map(|(low, high, heading)| {
+                let mut runway = RunwayConfig::new(low, high, *heading, 3_500);
+                runway.crosswind_limit_kt = 45;
+                runway
+            })
+            .collect();
+        Airport::new(AirportConfig::new("Near", runways)).unwrap()
+    };
+    let mut pair = runways(&[("09", "27", 90), ("10", "28", 100)]);
+    let mut alone = runways(&[("10", "28", 100)]);
+    for a in [&mut pair, &mut alone] {
+        send(a, &[wind(270, 10)]);
+        send(a, &[wind(180, 40)]);
+    }
+    assert_eq!(pair.active_runways(), ["27", "28"]);
+    assert_eq!(alone.active_runways(), ["10"]);
 }
 
 #[test]
@@ -1705,7 +1857,8 @@ fn turning_the_runway_round_sends_a_plane_on_approach_round() {
     let mut a = single();
     send(&mut a, &[land("A", "A320", 300_000)]);
     advance(&mut a, 200_000, 1_000);
-    let out = send(&mut a, &[wind(270, 10)]);
+    // 11 kt behind it on 09 is more than a plane on approach may have.
+    let out = send(&mut a, &[wind(270, 11)]);
     assert_eq!(went_around(&out), [("A", GoAroundReason::RunwayChanged)]);
     let out = advance(&mut a, MS_PER_HOUR, 1_000);
     assert_eq!(movements(&out), [("A", "27", 920_000)]);

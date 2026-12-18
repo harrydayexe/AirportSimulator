@@ -12,6 +12,63 @@ pub struct Wind {
     pub direction_deg: u16,
     /// Speed in knots.
     pub speed_kt: u16,
+    /// Speed of the gusts in knots, never below `speed_kt`, if there are
+    /// any.
+    #[serde(default)]
+    pub gust_kt: Option<u16>,
+}
+
+impl Wind {
+    /// The wind at its strongest: blowing at the gust speed, if there is
+    /// one. Crosswind limits and tailwinds are judged against this.
+    ///
+    /// # Panics
+    /// If the gust is below the wind speed, which `SetWind` refuses.
+    #[must_use]
+    pub fn gusting(self) -> Wind {
+        let speed_kt = self.gust_kt.unwrap_or(self.speed_kt);
+        // W3: a gust is never lighter than the wind it gusts above.
+        assert!(
+            speed_kt >= self.speed_kt,
+            "W3: gust below the wind in {self:?}"
+        );
+        let strongest = Wind {
+            direction_deg: self.direction_deg,
+            speed_kt,
+            gust_kt: None,
+        };
+        assert!(strongest.gust_kt.is_none() && strongest.speed_kt >= self.speed_kt);
+        strongest
+    }
+
+    /// The tailwind on the end of a runway whose low end points along
+    /// `low_heading_deg`, in knots times 10 000, at the gust speed; zero or
+    /// less is a headwind.
+    ///
+    /// # Panics
+    /// As [`gusting`](Self::gusting).
+    #[must_use]
+    pub fn tailwind_e4(self, low_heading_deg: u16, high_end: bool) -> i64 {
+        let headwind = components(self.gusting(), low_heading_deg).headwind_e4;
+        let tailwind = if high_end { headwind } else { -headwind };
+        assert!(
+            tailwind.unsigned_abs() <= u64::from(self.gusting().speed_kt) * 10_000,
+            "W2: tailwind above the wind"
+        );
+        tailwind
+    }
+}
+
+/// The angle between two directions, in whole degrees from 0 to 180.
+///
+/// # Panics
+/// Never, unless the folding below is broken.
+#[must_use]
+pub fn angle_between(a_deg: u16, b_deg: u16) -> u16 {
+    let diff = (a_deg % 360 + 360 - b_deg % 360) % 360;
+    let angle = if diff > 180 { 360 - diff } else { diff };
+    assert!(angle <= 180, "angle_between({a_deg}, {b_deg}): {angle}");
+    angle
 }
 
 /// Wind components for one runway direction, in knots times 10 000.
@@ -37,9 +94,7 @@ fn sin_e4(deg: u16) -> u64 {
 #[must_use]
 pub fn components(wind: Wind, heading_deg: u16) -> Components {
     let speed = u64::from(wind.speed_kt);
-    // Angle between the wind and the runway, folded into 0..=180.
-    let diff = (wind.direction_deg % 360 + 360 - heading_deg % 360) % 360;
-    let angle = if diff > 180 { 360 - diff } else { diff };
+    let angle = angle_between(wind.direction_deg, heading_deg);
     let (cross, head) = if angle <= 90 {
         (sin_e4(angle), sin_e4(90 - angle).cast_signed())
     } else {
@@ -63,7 +118,29 @@ mod tests {
         Wind {
             direction_deg,
             speed_kt,
+            gust_kt: None,
         }
+    }
+
+    #[test]
+    fn the_tailwind_uses_the_gust() {
+        // Runway 09/27, wind 240 at 10 gusting 20, 150 degrees off 09:
+        // tailwind on 09 is 20 cos 30 = 17.32 kt, a headwind on 27.
+        let w = Wind {
+            gust_kt: Some(20),
+            ..wind(240, 10)
+        };
+        assert_eq!(w.tailwind_e4(90, false), 173_200);
+        assert_eq!(w.tailwind_e4(90, true), -173_200);
+        assert_eq!(wind(240, 10).tailwind_e4(90, false), 86_600);
+    }
+
+    #[test]
+    fn angles_fold_into_half_a_turn() {
+        assert_eq!(angle_between(10, 350), 20);
+        assert_eq!(angle_between(90, 270), 180);
+        assert_eq!(angle_between(275, 90), 175);
+        assert_eq!(angle_between(0, 360), 0);
     }
 
     #[test]

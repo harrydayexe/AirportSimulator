@@ -204,10 +204,10 @@ Rough size is given as small, medium or large. These are relative guesses, not e
 | Declare emergency | A flight has declared an emergency, either urgent ("pan-pan") or life-threatening ("mayday"). |
 | Close runway | A runway is unusable until further notice, with a reason (maintenance, storm). |
 | Open runway | A runway is usable again. |
-| Set wind | The wind is now a given speed and direction. |
+| Set wind | The wind is now a given speed and direction, with gusts if any. |
 | Ground stop | No movements at all until lifted. |
 
-Inside, the airport keeps a queue of waiting flights and hands out runway slots first come, first served, subject to the separation rules below. Every open runway within its wind limits is in use; runways that affect each other (crossing, or near-parallel and close) are kept apart by gaps between their movements rather than by never using them together (Phase 3.1, AL7).
+Inside, the airport keeps a queue of waiting flights and hands out runway slots first come, first served, subject to the separation rules below. Every open runway within its wind limits is in use; runways that affect each other (crossing, or near-parallel and close) are kept apart by gaps between their movements rather than by never using them together (Phase 3.1, AL7). A runway keeps its direction until more than 5 knots blow from behind, and near-parallel runways face the way the first listed does (AL9).
 
 **What "shallow but accurate" means.** Four aspects of real operations are modelled, using real rules and published numbers. Everything else about aviation is left out.
 

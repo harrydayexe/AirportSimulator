@@ -724,7 +724,12 @@ fn describe(output: &Output) -> Option<String> {
             at_ms,
             direction_deg,
             speed_kt,
-        } => format!("{} wind {direction_deg:03} at {speed_kt} kt", clock(*at_ms)),
+            gust_kt,
+        } => format!(
+            "{} wind {direction_deg:03} at {speed_kt} kt{}",
+            clock(*at_ms),
+            gust_kt.map_or_else(String::new, |gust| format!(" gusting {gust}"))
+        ),
         Output::GroundStopStarted { at_ms, reason } => {
             format!("{} ground stop: {reason:?}", clock(*at_ms))
         }
@@ -1283,9 +1288,19 @@ mod tests {
             line(Output::WindChanged {
                 at_ms: 0,
                 direction_deg: 5,
-                speed_kt: 10
+                speed_kt: 10,
+                gust_kt: None,
             }),
             "00:00:00 wind 005 at 10 kt"
+        );
+        assert_eq!(
+            line(Output::WindChanged {
+                at_ms: 0,
+                direction_deg: 5,
+                speed_kt: 10,
+                gust_kt: Some(25),
+            }),
+            "00:00:00 wind 005 at 10 kt gusting 25"
         );
         assert!(
             line(Output::RunwayOpened {

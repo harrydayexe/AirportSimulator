@@ -107,6 +107,7 @@ pub fn wind_schedule(changes: &[(Ms, u16, u16)]) -> Vec<Timed> {
             command: Command::SetWind {
                 direction_deg,
                 speed_kt,
+                gust_kt: None,
             },
         })
         .collect()
@@ -217,6 +218,7 @@ mod tests {
                 Command::SetWind {
                     direction_deg,
                     speed_kt,
+                    gust_kt: None,
                 } => (t.at_ms, direction_deg, speed_kt),
                 ref other => panic!("unexpected {other:?}"),
             })

@@ -39,14 +39,14 @@ use crate::command::{
 use crate::config::MAX_RUNWAYS;
 use crate::config::{AirportConfig, ConfigError};
 use crate::data::{
-    AIRCRAFT_TYPES, GO_AROUND_MS, MAX_CLOSURE_MS, MAX_FILING_AHEAD_MS, MAX_TIME_MS,
-    MIN_OCCUPANCY_MS, TAKE_OFF_AHEAD_OF_LANDING_NM, aircraft, aircraft_index, arrival_occupancy_ms,
-    departure_occupancy_ms, departure_separation_ms,
+    AIRCRAFT_TYPES, END_CHANGE_TAILWIND_KT, GO_AROUND_MS, MAX_APPROACH_TAILWIND_KT, MAX_CLOSURE_MS,
+    MAX_FILING_AHEAD_MS, MAX_TIME_MS, MIN_OCCUPANCY_MS, TAKE_OFF_AHEAD_OF_LANDING_NM, aircraft,
+    aircraft_index, arrival_occupancy_ms, departure_occupancy_ms, departure_separation_ms,
 };
 use crate::fingerprint::fingerprint;
 use crate::layout::{self, Point, Relation};
 use crate::separation::{approach_gap_ms, gap_ms};
-use crate::wind::{Wind, components};
+use crate::wind::{Wind, angle_between, components};
 
 /// Whether a flight is landing or taking off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -448,7 +448,15 @@ impl Airport {
             Command::SetWind {
                 direction_deg,
                 speed_kt,
-            } => self.set_wind(*direction_deg, *speed_kt, &mut out),
+                gust_kt,
+            } => self.set_wind(
+                Wind {
+                    direction_deg: *direction_deg,
+                    speed_kt: *speed_kt,
+                    gust_kt: *gust_kt,
+                },
+                &mut out,
+            ),
             Command::GroundStop { reason } => {
                 if self.ground_stops.insert(*reason) {
                     out.push(Output::GroundStopStarted {
@@ -859,7 +867,7 @@ impl Airport {
     fn usable(&self, r: usize, index: u16) -> bool {
         let config = &self.config.runways[r];
         self.runways[r].closures.is_empty()
-            && components(self.wind, config.heading_deg).crosswind_e4
+            && components(self.wind.gusting(), config.heading_deg).crosswind_e4
                 <= u64::from(config.crosswind_limit_kt) * 10_000
             && config.length_m >= aircraft(index).runway_m
     }
@@ -953,24 +961,26 @@ impl Airport {
         }
     }
 
-    fn set_wind(&mut self, direction_deg: u16, speed_kt: u16, out: &mut Vec<Output>) {
-        if direction_deg > 360 {
+    fn set_wind(&mut self, wind: Wind, out: &mut Vec<Output>) {
+        if wind.direction_deg > 360 || wind.gust_kt.is_some_and(|gust| gust < wind.speed_kt) {
             return self.reject("wind", RejectReason::InvalidWind, out);
         }
         // North is reported as either 0 or 360.
-        let direction_deg = direction_deg % 360;
         let wind = Wind {
-            direction_deg,
-            speed_kt,
+            direction_deg: wind.direction_deg % 360,
+            ..wind
         };
         if wind == self.wind {
             return;
         }
         self.wind = wind;
+        // A6
+        assert!(self.wind.direction_deg < 360 && self.wind.gusting().speed_kt >= wind.speed_kt);
         out.push(Output::WindChanged {
             at_ms: self.now_ms,
-            direction_deg,
-            speed_kt,
+            direction_deg: wind.direction_deg,
+            speed_kt: wind.speed_kt,
+            gust_kt: wind.gust_kt,
         });
         self.reconfigure(out);
     }
@@ -987,9 +997,12 @@ impl Airport {
     /// Chooses which runways are in use, and in which direction, for the
     /// current wind and closures.
     ///
-    /// Each runway is used into the wind. Every runway that is open and has
-    /// a crosswind within its limit is in use; runways that affect each
-    /// other are kept apart by the gaps between their movements.
+    /// Every runway that is open and has a crosswind within its limit is in
+    /// use; runways that affect each other are kept apart by the gaps
+    /// between their movements. A runway keeps its end until the tailwind
+    /// there is above [`END_CHANGE_TAILWIND_KT`], and runways within
+    /// [`NEAR_PARALLEL_DEG`](crate::data::NEAR_PARALLEL_DEG) of an earlier
+    /// listed one face the way it does.
     fn reconfigure(&mut self, out: &mut Vec<Output>) {
         let before = self.active_runways();
         let count = self.runways.len();
@@ -997,17 +1010,13 @@ impl Airport {
         assert!(count <= MAX_RUNWAYS, "reconfigure: {count} runways");
         let mut candidates: u16 = 0;
         let mut high_end = vec![false; count];
-        for (r, end) in high_end.iter_mut().enumerate() {
+        for r in 0..count {
+            high_end[r] = self.end_for(r, &high_end[..r]);
             let config = &self.config.runways[r];
-            let wind = components(self.wind, config.heading_deg);
-            *end = match wind.headwind_e4 {
-                h if h > 0 => false,
-                h if h < 0 => true,
-                // Calm or straight across: stay as we are.
-                _ => self.runways[r].high_end,
-            };
-            let within_limit = wind.crosswind_e4 <= u64::from(config.crosswind_limit_kt) * 10_000;
-            if self.runways[r].closures.is_empty() && within_limit {
+            let crosswind = components(self.wind.gusting(), config.heading_deg).crosswind_e4;
+            if self.runways[r].closures.is_empty()
+                && crosswind <= u64::from(config.crosswind_limit_kt) * 10_000
+            {
                 candidates |= 1 << r;
             }
         }
@@ -1030,14 +1039,12 @@ impl Airport {
         }
         self.divert_stranded(out);
         for r in 0..count {
-            let runway = &self.runways[r];
-            if !runway.active
-                || runway
-                    .approaches
-                    .iter()
-                    .any(|a| a.high_end != runway.high_end)
-            {
-                let reason = if runway.closures.is_empty() {
+            if self.runways[r].active {
+                for id in self.broken_by_turning(r) {
+                    self.go_around(r, &id, GoAroundReason::RunwayChanged, out);
+                }
+            } else {
+                let reason = if self.runways[r].closures.is_empty() {
                     GoAroundReason::RunwayChanged
                 } else {
                     GoAroundReason::RunwayClosed
@@ -1047,6 +1054,62 @@ impl Airport {
         }
         self.reroute(out);
         self.push_back_due(out);
+    }
+
+    /// Whether runway `r` should use its high end, given the ends already
+    /// chosen for the runways listed before it.
+    fn end_for(&self, r: usize, chosen: &[bool]) -> bool {
+        assert_eq!(chosen.len(), r, "end_for: runways before {r}");
+        let config = &self.config.runways[r];
+        let leader = (0..r).find(|&l| layout::near_parallel(&self.config.runways[l], config));
+        // The first listed decides; the others take the end nearest it.
+        let high_end = if let Some(l) = leader {
+            let leader_deg = self.config.runways[l].heading_deg + if chosen[l] { 180 } else { 0 };
+            angle_between(config.heading_deg, leader_deg) > 90
+        } else {
+            let current = self.runways[r].high_end;
+            let tailwind = self.wind.tailwind_e4(config.heading_deg, current);
+            current != (tailwind > END_CHANGE_TAILWIND_KT * 10_000)
+        };
+        // A47: the end chosen has at most the tailwind that turns a runway
+        // round, unless it follows an earlier one.
+        assert!(
+            leader.is_some()
+                || self.wind.tailwind_e4(config.heading_deg, high_end)
+                    <= END_CHANGE_TAILWIND_KT * 10_000,
+            "A47: runway {r} faces a tailwind"
+        );
+        high_end
+    }
+
+    /// The approaches to runway `r` that must go around now that it may
+    /// have turned round: those to the old end if the tailwind there is
+    /// above [`MAX_APPROACH_TAILWIND_KT`], and any to the old end behind
+    /// one to the new.
+    fn broken_by_turning(&self, r: usize) -> Vec<String> {
+        let runway = &self.runways[r];
+        let heading = self.config.runways[r].heading_deg;
+        let old_end_holds =
+            self.wind.tailwind_e4(heading, !runway.high_end) <= MAX_APPROACH_TAILWIND_KT * 10_000;
+        let mut new_end_ahead = false;
+        let broken: Vec<String> = runway
+            .approaches
+            .iter()
+            .filter(|a| {
+                if a.high_end == runway.high_end {
+                    new_end_ahead = true;
+                    false
+                } else {
+                    new_end_ahead || !old_end_holds
+                }
+            })
+            .map(|a| a.flight.id.clone())
+            .collect();
+        assert!(
+            broken.len() <= runway.approaches.len(),
+            "broken_by_turning: more broken than on approach"
+        );
+        broken
     }
 
     /// Every plane on approach to runway `r` goes around.
@@ -1231,7 +1294,8 @@ impl Airport {
     }
 
     /// What runway `r` has done and is committed to: its last arrival and
-    /// departure and the landings on approach to it.
+    /// departure and the landings on approach to it. A landing on the end
+    /// the runway has turned away from cannot be displaced.
     fn committed_plan(&self, r: usize) -> Vec<Slot> {
         let runway = &self.runways[r];
         let last = |kind, last: Option<Last>| {
@@ -1246,8 +1310,32 @@ impl Airport {
         last(Kind::Arrival, runway.last_arrival)
             .into_iter()
             .chain(last(Kind::Departure, runway.last_departure))
-            .chain(runway.approaches.iter().map(Self::approach_slot))
+            .chain(runway.approaches.iter().map(|a| Slot {
+                breakable: a.high_end == runway.high_end && Self::approach_slot(a).breakable,
+                ..Self::approach_slot(a)
+            }))
             .collect()
+    }
+
+    /// When the last approach to the end runway `r` has turned away from
+    /// lands, if one remains: nothing may use the runway before then.
+    fn old_end_lands_ms(&self, r: usize) -> Option<Ms> {
+        let runway = &self.runways[r];
+        let last = runway
+            .approaches
+            .iter()
+            .filter(|a| a.high_end != runway.high_end)
+            .map(|a| a.lands_ms)
+            .max();
+        // A48: approaches to the old end land before any to the new.
+        assert!(
+            last.is_none_or(|t| runway
+                .approaches
+                .iter()
+                .all(|a| a.high_end != runway.high_end || a.lands_ms > t)),
+            "A48: runway {r} has an approach to its new end ahead of its old"
+        );
+        last
     }
 
     /// Whether `slot` on runway `c` and `flight` at `at_ms` on runway `r`
@@ -1279,7 +1367,8 @@ impl Airport {
         let mut t = flight
             .ready_ms
             .max(floor_ms)
-            .max(runway.inspection_until_ms);
+            .max(runway.inspection_until_ms)
+            .max(self.old_end_lands_ms(r).unwrap_or(0));
         let related: Vec<usize> = (0..self.runways.len())
             .filter(|&c| c == r || self.relation(r, c) != Relation::Independent)
             .collect();
@@ -1857,7 +1946,7 @@ impl Airport {
         // A7: every usable runway is in use, and no other.
         for r in 0..count {
             let config = &self.config.runways[r];
-            let within = components(self.wind, config.heading_deg).crosswind_e4
+            let within = components(self.wind.gusting(), config.heading_deg).crosswind_e4
                 <= u64::from(config.crosswind_limit_kt) * 10_000;
             let open = self.runways[r].closures.is_empty();
             assert_eq!(
@@ -1884,8 +1973,22 @@ impl Airport {
                 );
                 assert_eq!(approach.flight.kind, Kind::Arrival, "A38: {id}");
                 assert!(
-                    runway.active && approach.high_end == runway.high_end,
-                    "A38: {id} on approach to a runway end not in use"
+                    runway.active,
+                    "A38: {id} on approach to a runway not in use"
+                );
+                // A48: an approach to the end the runway has turned away
+                // from has a tailwind it can land with, and lands before
+                // every approach to the new end.
+                assert!(
+                    approach.high_end == runway.high_end
+                        || (self
+                            .wind
+                            .tailwind_e4(self.config.runways[r].heading_deg, approach.high_end)
+                            <= MAX_APPROACH_TAILWIND_KT * 10_000
+                            && runway.approaches[..i]
+                                .iter()
+                                .all(|a| a.high_end == approach.high_end)),
+                    "A48: {id} on approach to the old end of runway {r}"
                 );
                 assert!(
                     self.ground_stops.is_empty(),

@@ -34,6 +34,7 @@ fn rate(runways: &[RunwayConfig], extra: &[Command]) -> u64 {
             command: Command::SetWind {
                 direction_deg: 135,
                 speed_kt: 8,
+                gust_kt: None,
             },
         });
         timed.extend(generate(&TrafficParams::new(

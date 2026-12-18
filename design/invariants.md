@@ -269,7 +269,8 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | P-S1 | `approach_gap_ms` | PRE | Both approach speeds `> 0`. |
 | P-S2 | `approach_gap_ms` | POST | `result >= ceil(sep * MS_PER_HOUR / vf)`: the slow-follower gap is never shorter than the plain gap. And `result > 0`. |
 | W1 | `sin_e4(deg)` | PRE | `deg <= 90`. Today it clamps with `.min(90)`, which would turn a geometry bug into a wrong-but-plausible crosswind. |
-| W2 | `components` | POST | `crosswind_e4 <= speed * 10_000` and `headwind_e4.unsigned_abs() <= speed * 10_000`. |
+| W2 | `components`, `Wind::tailwind_e4` | POST | `crosswind_e4 <= speed * 10_000` and `headwind_e4.unsigned_abs() <= speed * 10_000`; a tailwind is no more than the wind at its strongest. |
+| W3 | `Wind::gusting` | PRE | (AL9) A gust is never below the wind speed: `SetWind` refuses one with `InvalidWind`. |
 
 ### `config.rs`
 
@@ -294,15 +295,17 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A3 | For every queued flight: `key.priority == priority(flight.emergency)`, `key.asked_ms == flight.asked_ms`, `key.seq == flight.seq < next_seq`, no two keys share a `seq`, and `filed_ms <= asked_ms <= ready_ms`. |
 | A4 | `stats.accepted == flights.len()`, and the counts of `Landed`, `Departed`, `Diverted`, `Cancelled`, `Queued`, `Approach`, `AtStand` and `Linked` statuses equal `stats.landed`, `stats.departed`, `stats.diverted`, `stats.cancelled`, `queue.len()`, the number of approaches, the number of departures at their stands, and the number of arrivals (queued, on approach, rolling out, waiting for a gate or taxiing to one) still carrying an onward flight. |
 | A5 | Every queued flight's `aircraft` index is in the table, and some runway is long enough for it. Otherwise it would wait for ever. |
-| A6 | `wind.direction_deg < 360`. |
-| A7 | (AL7) The active set is exactly the usable runways: every runway with no closures and a crosswind within its limit is active, and no other. Runways that cross or run close together are kept apart by `pair_gap`, not by leaving one out. |
+| A6 | `wind.direction_deg < 360`, and a gust, if any, is at least the wind speed (AL9). |
+| A7 | (AL7) The active set is exactly the usable runways: every runway with no closures and a crosswind within its limit (at the gust speed, AL9) is active, and no other. Runways that cross or run close together are kept apart by `pair_gap`, not by leaving one out. |
 | A8 | `last_arrival.at_ms <= now_ms` and `last_departure.at_ms <= now_ms` on every runway. Movements are never performed in the future. Landings are performed in time order, so these are always the latest. |
 | A9 | Every flight with status `Diverted` was an arrival. Departures never divert. An ordinary arrival diverts at its hold limit (`HoldLimit`), or at once after a go-around that would bring it back past that limit; any arrival, emergencies included, diverts when no runway is usable for it (`NoRunway`). |
 | A10 | After `advance_time` returns: no ordinary arrival is still queued with `asked_ms + hold <= now_ms`. |
 | A11 | Across one `apply`: `now_ms` never decreases, and changes only for `AdvanceTime`. `next_seq`, every stats counter (`cancelled` included) and every `inspection_until_ms` never decrease. |
 | A12 | `now_ms <= MAX_TIME_MS` (after X1). |
 | A37 | Committed landings on a runway are in time order and far enough apart: each is at least `gap_after` (the gap, plus the inspection behind a mayday) behind every earlier one. (AL7) Across two related runways, each landing is at least `pair_gap` behind every earlier one on the other (`check_related_approaches`). |
-| A38 | Every approach is by an arrival, to the runway end in use on an active runway, outside any ground stop, no earlier than the flight's `ready_ms`, and due after the clock. |
+| A38 | Every approach is by an arrival, to an active runway, outside any ground stop, no earlier than the flight's `ready_ms`, and due after the clock. (AL9) It is to the end in use, or to the end the runway has turned away from as A48 allows. |
+| A47 | (AL9) A runway with no runway within 15 degrees listed before it uses an end with at most `END_CHANGE_TAILWIND_KT` (5 kt) behind it, gusts included, and turns round only when the end it was using has more (`end_for`). A runway within 15 degrees of an earlier listed one uses the end nearest the way the first of those faces, whatever the wind. |
+| A48 | (AL9) When a runway turns round, an approach to the old end carries on only while the tailwind there, gusts included, is at most `MAX_APPROACH_TAILWIND_KT` (10 kt), and only if no approach to the new end is ahead of it; otherwise it goes around with `RunwayChanged` (`broken_by_turning`). Approaches to the old end land before every approach to the new end, nothing is planned on the runway before the last of them lands (`old_end_lands_ms`), and an emergency cannot displace them. |
 | A41 | No arrival holds past the time it asked for, or flies an approach, without a usable runway: one with no closures, a crosswind within its limit and long enough for it. An inspection does not make a runway unusable. |
 | A39 | (AL5) Each plane is in one stage: a departure at its stand has status `AtStand` and is nowhere else; an arrival rolling out, waiting for a gate or at a gate has status `Landed` and is in exactly one of those places. Each gate holds at most one plane, numbered 1 to `MAX_GATES`. A plane at a gate has `parks_ms < leaves_ms`, has parked exactly when `parks_ms <= now_ms`, and leaves after the clock unless it is held there by its onward flight (AL6). Every plane in the line has been told it is waiting. |
 | A43 | (AL6) An onward flight is `Linked` until its arrival parks, then `AtStand` at that gate, with `leaves_ms` the later of its `earliest_ms` and the end of the turnaround, and `due_ms` its `earliest_ms`. The arrival leaves the gate only as its onward flight pushes back (`LeftGate` then `PushedBack`), never before the turnaround has ended. Checked in `check_turnaround`, `board`, `gate_of` and `leave_gate`. |

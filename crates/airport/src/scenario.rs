@@ -185,6 +185,7 @@ mod tests {
             command: Command::SetWind {
                 direction_deg: 0,
                 speed_kt: u16::try_from(at_ms).unwrap(),
+                gust_kt: None,
             },
         }
     }
