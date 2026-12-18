@@ -518,6 +518,67 @@ fn report(result: &RunResult, quiet: bool) -> String {
     text
 }
 
+/// The line for one output about gates and taxiing.
+fn describe_ground(output: &Output) -> String {
+    match output {
+        Output::GateAssigned {
+            flight,
+            terminal,
+            gate,
+            at_ms,
+            parks_ms,
+        } => format!(
+            "{} {flight} taxiing to {terminal} gate {gate}, there at {}",
+            clock(*at_ms),
+            clock(*parks_ms)
+        ),
+        Output::Parked {
+            flight,
+            terminal,
+            gate,
+            at_ms,
+        } => format!(
+            "{} {flight} parked at {terminal} gate {gate}",
+            clock(*at_ms)
+        ),
+        Output::WaitingForGate { flight, at_ms } => {
+            format!("{} {flight} waiting for a gate", clock(*at_ms))
+        }
+        Output::LeftGate {
+            flight,
+            terminal,
+            gate,
+            at_ms,
+        } => format!("{} {flight} left {terminal} gate {gate}", clock(*at_ms)),
+        Output::PushedBack {
+            flight,
+            runway,
+            at_ms,
+            ready_ms,
+        } => format!(
+            "{} {flight} pushed back for {runway}, there at {}",
+            clock(*at_ms),
+            clock(*ready_ms)
+        ),
+        Output::Rerouted {
+            flight,
+            runway,
+            at_ms,
+            ready_ms,
+        } => format!(
+            "{} {flight} taxiing on to {runway}, there at {}",
+            clock(*at_ms),
+            clock(*ready_ms)
+        ),
+        Output::GatesChanged {
+            terminal,
+            at_ms,
+            gates,
+        } => format!("{} {terminal} has {gates} gates open", clock(*at_ms)),
+        other => format!("{other:?}"),
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one line per kind of output reads best in one place"
@@ -529,6 +590,13 @@ fn describe(output: &Output) -> Option<String> {
     };
     Some(match output {
         Output::Accepted { .. } => return None,
+        Output::GateAssigned { .. }
+        | Output::Parked { .. }
+        | Output::WaitingForGate { .. }
+        | Output::LeftGate { .. }
+        | Output::PushedBack { .. }
+        | Output::Rerouted { .. }
+        | Output::GatesChanged { .. } => describe_ground(output),
         Output::Rejected {
             subject,
             at_ms,
@@ -1268,6 +1336,60 @@ mod tests {
             }),
             "00:01:00 runway 09/27 closed until 01:00:00: Storm"
         );
+        assert_eq!(
+            line(Output::GateAssigned {
+                flight: "A".into(),
+                terminal: "T1".into(),
+                gate: 3,
+                at_ms: 60_000,
+                parks_ms: 150_713
+            }),
+            "00:01:00 A taxiing to T1 gate 3, there at 00:02:30"
+        );
+        assert_eq!(
+            line(Output::PushedBack {
+                flight: "D".into(),
+                runway: "09L".into(),
+                at_ms: 0,
+                ready_ms: 350_152
+            }),
+            "00:00:00 D pushed back for 09L, there at 00:05:50"
+        );
+        for output in [
+            Output::Parked {
+                flight: "A".into(),
+                terminal: "T1".into(),
+                gate: 3,
+                at_ms: 0,
+            },
+            Output::WaitingForGate {
+                flight: "A".into(),
+                at_ms: 0,
+            },
+            Output::LeftGate {
+                flight: "A".into(),
+                terminal: "T1".into(),
+                gate: 3,
+                at_ms: 0,
+            },
+            Output::Rerouted {
+                flight: "D".into(),
+                runway: "09R".into(),
+                at_ms: 0,
+                ready_ms: 1,
+            },
+            Output::GatesChanged {
+                terminal: "T1".into(),
+                at_ms: 0,
+                gates: 4,
+            },
+        ] {
+            let text = line(output);
+            assert!(
+                text.starts_with("00:00:00 ") && !text.contains('{'),
+                "{text}"
+            );
+        }
         assert_eq!(
             line(Output::ActiveRunways {
                 at_ms: 0,

@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::Ms;
 use crate::data::{
     DEFAULT_CROSSWIND_LIMIT_KT, DEFAULT_FINAL_APPROACH_NM, DEFAULT_MAX_ARRIVAL_HOLD_MS,
-    DEFAULT_MAYDAY_INSPECTION_MS, MAX_ARRIVAL_HOLD_MS, MAX_EXIT_EXTRA_MS, MAX_FINAL_APPROACH_NM,
-    MAX_MAYDAY_INSPECTION_MS, MAX_POSITION_M,
+    DEFAULT_MAYDAY_INSPECTION_MS, DEFAULT_TURNAROUND_MS, MAX_ARRIVAL_HOLD_MS, MAX_EXIT_EXTRA_MS,
+    MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_MAYDAY_INSPECTION_MS, MAX_POSITION_M, MAX_TERMINALS,
+    MAX_TURNAROUND_MS, MIN_TURNAROUND_MS,
 };
 use crate::layout;
 
@@ -100,6 +101,60 @@ impl RunwayConfig {
     }
 }
 
+/// A building with gates, all at one point.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Terminal {
+    /// Display name, unique at the airport, e.g. `T1`.
+    pub name: String,
+    /// Where its gates are, in metres east and north of the airport's
+    /// origin.
+    pub position_m: (i32, i32),
+    /// How many gates it opens with, numbered from 1.
+    pub gates: u16,
+}
+
+/// Gates, taxiing and turnarounds. Without it a flight's life ends when it
+/// lands or takes off.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GroundConfig {
+    /// Every terminal, at least one and at most
+    /// [`MAX_TERMINALS`](crate::data::MAX_TERMINALS).
+    pub terminals: Vec<Terminal>,
+    /// How long a plane stays at its gate.
+    #[serde(default = "default_turnaround")]
+    pub turnaround_ms: Ms,
+}
+
+impl GroundConfig {
+    /// Terminals named `T1`, `T2` and so on at `positions`, each with
+    /// `gates` gates, and the default turnaround.
+    #[must_use]
+    pub fn new(positions: &[(i32, i32)], gates: u16) -> Self {
+        Self {
+            terminals: positions
+                .iter()
+                .enumerate()
+                .map(|(i, &position_m)| Terminal {
+                    name: format!("T{}", i + 1),
+                    position_m,
+                    gates,
+                })
+                .collect(),
+            turnaround_ms: DEFAULT_TURNAROUND_MS,
+        }
+    }
+
+    /// Position of the terminal called `name`.
+    #[must_use]
+    pub fn terminal_index(&self, name: &str) -> Option<usize> {
+        self.terminals.iter().position(|t| t.name == name)
+    }
+}
+
+fn default_turnaround() -> Ms {
+    DEFAULT_TURNAROUND_MS
+}
+
 /// An airport as configured before the run starts.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AirportConfig {
@@ -121,6 +176,9 @@ pub struct AirportConfig {
     /// `None` means arrivals wait for ever.
     #[serde(default = "default_hold")]
     pub max_arrival_hold_ms: Option<Ms>,
+    /// Gates and taxiing. Needs every runway to have a position.
+    #[serde(default)]
+    pub ground: Option<GroundConfig>,
 }
 
 /// What is wrong with an [`AirportConfig`].
@@ -148,6 +206,10 @@ pub enum ConfigError {
     /// The runways have positions, so crossings are worked out from them and
     /// the hand-written list must be empty.
     CrossingsWithPositions,
+    /// The airport has gates but its runways have no positions.
+    GroundWithoutPositions,
+    /// This terminal name is empty or used more than once.
+    BadTerminalName(String),
 }
 
 impl fmt::Display for ConfigError {
@@ -162,12 +224,18 @@ impl fmt::Display for ConfigError {
             Self::BadRunwayName(n) => {
                 write!(f, "runway end name {n:?} is empty or contains '/'")
             }
-            Self::OutOfRange(field) => write!(f, "{field} is above its limit"),
+            Self::OutOfRange(field) => write!(f, "{field} is outside its limits"),
             Self::MixedPositions => {
                 write!(f, "either every runway has a position or none does")
             }
             Self::CrossingsWithPositions => {
                 write!(f, "crossings are worked out from positions, so list none")
+            }
+            Self::GroundWithoutPositions => {
+                write!(f, "an airport with gates needs runway positions")
+            }
+            Self::BadTerminalName(n) => {
+                write!(f, "terminal name {n:?} is empty or used twice")
             }
         }
     }
@@ -186,6 +254,7 @@ impl AirportConfig {
             final_approach_nm: DEFAULT_FINAL_APPROACH_NM,
             mayday_inspection_ms: DEFAULT_MAYDAY_INSPECTION_MS,
             max_arrival_hold_ms: Some(DEFAULT_MAX_ARRIVAL_HOLD_MS),
+            ground: None,
         }
     }
 
@@ -283,6 +352,12 @@ impl AirportConfig {
             let (x, y) = (i64::from(x), i64::from(y));
             within(x * x + y * y <= limit * limit, "centre_m")?;
         }
+        if let Some(ground) = &self.ground {
+            if positioned == 0 {
+                return Err(ConfigError::GroundWithoutPositions);
+            }
+            ground.validate(&within)?;
+        }
         let masks = if positioned == 0 {
             self.hand_written_masks()?
         } else if self.crossings.is_empty() {
@@ -304,6 +379,20 @@ impl AirportConfig {
         Ok(masks)
     }
 
+    /// The demonstration airport laid out on the ground: the runways placed
+    /// as in [`AirportConfig::demo`] lists their crossings, and two
+    /// terminals of 20 gates between the parallels.
+    #[must_use]
+    pub fn demo_with_ground() -> Self {
+        let mut config = Self::demo();
+        config.runways[0].centre_m = Some((0, 700));
+        config.runways[1].centre_m = Some((0, -700));
+        config.runways[2].centre_m = Some((500, 0));
+        config.crossings.clear();
+        config.ground = Some(GroundConfig::new(&[(-1_000, 0), (1_500, 0)], 20));
+        config
+    }
+
     fn hand_written_masks(&self) -> Result<Vec<u16>, ConfigError> {
         let mut masks = vec![0u16; self.runways.len()];
         for (a, b) in &self.crossings {
@@ -320,6 +409,39 @@ impl AirportConfig {
             masks[ib] |= 1 << ia;
         }
         Ok(masks)
+    }
+}
+
+impl GroundConfig {
+    fn validate(
+        &self,
+        within: &dyn Fn(bool, &'static str) -> Result<(), ConfigError>,
+    ) -> Result<(), ConfigError> {
+        within(
+            (1..=MAX_TERMINALS).contains(&self.terminals.len()),
+            "terminals",
+        )?;
+        within(
+            (MIN_TURNAROUND_MS..=MAX_TURNAROUND_MS).contains(&self.turnaround_ms),
+            "turnaround_ms",
+        )?;
+        let limit = i64::from(MAX_POSITION_M);
+        let mut names = BTreeSet::new();
+        for terminal in &self.terminals {
+            if terminal.name.is_empty() || !names.insert(terminal.name.as_str()) {
+                return Err(ConfigError::BadTerminalName(terminal.name.clone()));
+            }
+            within((1..=MAX_GATES).contains(&terminal.gates), "gates")?;
+            let (x, y) = terminal.position_m;
+            let (x, y) = (i64::from(x), i64::from(y));
+            within(x * x + y * y <= limit * limit, "position_m")?;
+        }
+        // G1
+        assert!(
+            names.len() == self.terminals.len() && names.len() <= MAX_TERMINALS,
+            "G1: terminal names not unique"
+        );
+        Ok(())
     }
 }
 
@@ -512,7 +634,15 @@ mod tests {
             ),
             (
                 ConfigError::OutOfRange("exit_extra_ms"),
-                "exit_extra_ms is above its limit",
+                "exit_extra_ms is outside its limits",
+            ),
+            (
+                ConfigError::GroundWithoutPositions,
+                "an airport with gates needs runway positions",
+            ),
+            (
+                ConfigError::BadTerminalName("T1".into()),
+                "terminal name \"T1\" is empty or used twice",
             ),
         ];
         for (error, text) in cases {
@@ -590,5 +720,71 @@ mod tests {
         let json = r#"{"low":"09","high":"27","heading_deg":90,"length_m":3000,"centre_m":[5,-7]}"#;
         let runway: RunwayConfig = serde_json::from_str(json).unwrap();
         assert_eq!(runway.centre_m, Some((5, -7)));
+    }
+
+    #[test]
+    fn the_demo_with_gates_is_laid_out_as_the_demo_lists_its_crossings() {
+        let config = AirportConfig::demo_with_ground();
+        assert_eq!(config.validate(), AirportConfig::demo().validate());
+        assert_eq!(config.ground.unwrap().turnaround_ms, 3_600_000);
+    }
+
+    #[test]
+    fn gates_need_runway_positions() {
+        let mut config = AirportConfig::demo();
+        config.ground = Some(GroundConfig::new(&[(0, 0)], 4));
+        assert_eq!(config.validate(), Err(ConfigError::GroundWithoutPositions));
+    }
+
+    #[test]
+    fn the_ground_is_checked_against_its_limits() {
+        let check = |change: &dyn Fn(&mut GroundConfig)| {
+            let mut config = AirportConfig::demo_with_ground();
+            change(config.ground.as_mut().unwrap());
+            config.validate().map(|_| ())
+        };
+        assert_eq!(check(&|_| {}), Ok(()));
+        let out = |field| Err(ConfigError::OutOfRange(field));
+        assert_eq!(check(&|g| g.terminals.clear()), out("terminals"));
+        assert_eq!(
+            check(&|g| g.terminals = GroundConfig::new(&[(0, 0); 9], 1).terminals),
+            out("terminals")
+        );
+        assert_eq!(
+            check(&|g| g.terminals = GroundConfig::new(&[(0, 0); 8], 1).terminals),
+            Ok(())
+        );
+        assert_eq!(check(&|g| g.turnaround_ms = 59_999), out("turnaround_ms"));
+        assert_eq!(check(&|g| g.turnaround_ms = 60_000), Ok(()));
+        assert_eq!(
+            check(&|g| g.turnaround_ms = 86_400_001),
+            out("turnaround_ms")
+        );
+        assert_eq!(check(&|g| g.terminals[0].gates = 0), out("gates"));
+        assert_eq!(check(&|g| g.terminals[0].gates = 200), Ok(()));
+        assert_eq!(check(&|g| g.terminals[0].gates = 201), out("gates"));
+        assert_eq!(
+            check(&|g| g.terminals[0].position_m = (0, 20_001)),
+            out("position_m")
+        );
+        assert_eq!(
+            check(&|g| g.terminals[1].name = "T1".into()),
+            Err(ConfigError::BadTerminalName("T1".into()))
+        );
+        assert_eq!(
+            check(&|g| g.terminals[0].name = String::new()),
+            Err(ConfigError::BadTerminalName(String::new()))
+        );
+    }
+
+    #[test]
+    fn a_json_airport_without_ground_still_loads() {
+        let json =
+            r#"{"name":"X","runways":[{"low":"09","high":"27","heading_deg":90,"length_m":3000}]}"#;
+        let config: AirportConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.ground, None);
+        let json = r#"{"terminals":[{"name":"T1","position_m":[0,0],"gates":3}]}"#;
+        let ground: GroundConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(ground.turnaround_ms, 3_600_000);
     }
 }

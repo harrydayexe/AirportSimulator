@@ -59,7 +59,8 @@ pub enum Command {
     },
     /// A flight wants to take off, no earlier than `earliest_ms`, which may
     /// be at most [`MAX_FILING_AHEAD_MS`](crate::data::MAX_FILING_AHEAD_MS)
-    /// ahead.
+    /// ahead. At an airport with gates, `earliest_ms` is when it leaves its
+    /// stand rather than when it reaches the runway.
     RequestDeparture {
         /// The flight identifier; must not have been used before.
         flight: String,
@@ -113,6 +114,15 @@ pub enum Command {
         /// The ground stop to lift.
         reason: Reason,
     },
+    /// `terminal` now has gates 1 to `gates` open, from 0 to
+    /// [`MAX_GATES`](crate::data::MAX_GATES). A plane at a gate that closes
+    /// stays until it leaves.
+    SetGates {
+        /// The terminal's name.
+        terminal: String,
+        /// How many gates are open.
+        gates: u16,
+    },
 }
 
 /// Why a command was refused.
@@ -137,6 +147,10 @@ pub enum RejectReason {
     /// closure would not end after the clock or would last more than
     /// [`MAX_CLOSURE_MS`](crate::data::MAX_CLOSURE_MS).
     InvalidTime,
+    /// The airport has no terminal with that name.
+    UnknownTerminal,
+    /// More gates than [`MAX_GATES`](crate::data::MAX_GATES).
+    TooManyGates,
 }
 
 /// Why an arrival diverted.
@@ -326,6 +340,83 @@ pub enum Output {
         at_ms: Ms,
         /// Why movements stopped.
         reason: Reason,
+    },
+    /// A plane clear of the runway was given a gate and starts to taxi
+    /// there.
+    GateAssigned {
+        /// The flight that landed.
+        flight: String,
+        /// The terminal's name.
+        terminal: String,
+        /// The gate number, from 1.
+        gate: u16,
+        /// When it was given the gate.
+        at_ms: Ms,
+        /// When it will reach the gate.
+        parks_ms: Ms,
+    },
+    /// The plane reached its gate.
+    Parked {
+        /// The flight that landed.
+        flight: String,
+        /// The terminal's name.
+        terminal: String,
+        /// The gate number, from 1.
+        gate: u16,
+        /// When it arrived at the gate.
+        at_ms: Ms,
+    },
+    /// The plane is clear of the runway but no gate is free. It waits in
+    /// line for one, first come, first served.
+    WaitingForGate {
+        /// The flight that landed.
+        flight: String,
+        /// When it started waiting.
+        at_ms: Ms,
+    },
+    /// The plane finished its turnaround and left its gate, which is free
+    /// again.
+    LeftGate {
+        /// The flight that landed.
+        flight: String,
+        /// The terminal's name.
+        terminal: String,
+        /// The gate number, from 1.
+        gate: u16,
+        /// When it left.
+        at_ms: Ms,
+    },
+    /// A departure left its stand and was given a runway. It can take off
+    /// from `ready_ms`, once started up and taxied there.
+    PushedBack {
+        /// The departing flight.
+        flight: String,
+        /// The runway direction it taxis to.
+        runway: String,
+        /// When it pushed back.
+        at_ms: Ms,
+        /// When it reaches the runway.
+        ready_ms: Ms,
+    },
+    /// A departure's runway went out of use, so it taxis to another.
+    Rerouted {
+        /// The departing flight.
+        flight: String,
+        /// The runway direction it now taxis to.
+        runway: String,
+        /// When it was rerouted.
+        at_ms: Ms,
+        /// When it reaches the new runway.
+        ready_ms: Ms,
+    },
+    /// A terminal's number of open gates changed.
+    GatesChanged {
+        /// The terminal's name.
+        terminal: String,
+        /// When it changed.
+        at_ms: Ms,
+        /// Gates 1 to this are open.
+        gates: u16,
     },
     /// A ground stop was lifted. `clear` says whether movements may resume
     /// or another ground stop is still in force.

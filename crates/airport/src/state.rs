@@ -24,6 +24,8 @@
 //! point: it may make a plane on approach go around, and the next walk of the
 //! queue decides again.
 
+mod ground;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
@@ -41,6 +43,7 @@ use crate::data::{
     departure_separation_ms,
 };
 use crate::fingerprint::fingerprint;
+use crate::layout::Point;
 use crate::separation::{approach_gap_ms, gap_ms};
 use crate::wind::{Wind, components};
 
@@ -84,6 +87,20 @@ struct QueueKey {
     seq: u64,
 }
 
+/// Which runways a flight may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Route {
+    /// Any runway that can take it: every flight at an airport without
+    /// gates, and every arrival.
+    Any,
+    /// Only this runway, whose take-off point is `to_m`: a departure that
+    /// has pushed back.
+    Runway { runway: u8, to_m: Point },
+    /// None until a runway comes into use: a departure whose runway went
+    /// out of use with no other to go to, waiting at `at_m`.
+    Waiting { at_m: Point },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Flight {
     id: String,
@@ -101,10 +118,13 @@ struct Flight {
     /// declared.
     seq: u64,
     emergency: Option<Emergency>,
+    route: Route,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum FlightStatus {
+    /// A departure at its stand, not yet pushed back.
+    AtStand,
     Queued(QueueKey),
     /// On final approach to the runway at this position.
     Approach(u8),
@@ -205,6 +225,8 @@ pub struct Airport {
     flights: BTreeMap<String, FlightStatus>,
     next_seq: u64,
     stats: Stats,
+    /// Gates and taxiing, if the configuration has them.
+    ground: Option<ground::Ground>,
 }
 
 impl Airport {
@@ -240,7 +262,13 @@ impl Airport {
             flights: BTreeMap::new(),
             next_seq: 0,
             stats: Stats::default(),
+            ground: None,
         };
+        airport.ground = airport
+            .config
+            .ground
+            .as_ref()
+            .map(|g| ground::Ground::new(g.terminals.iter().map(|t| t.gates)));
         airport.longest_approach_ms = (0..AIRCRAFT_TYPES.len())
             .map(|i| airport.approach_ms(index_of(i)))
             .max()
@@ -409,6 +437,7 @@ impl Airport {
                     });
                 }
             }
+            Command::SetGates { terminal, gates } => self.set_gates(terminal, *gates, &mut out),
         }
         out
     }
@@ -432,11 +461,17 @@ impl Airport {
         loop {
             self.land_due(out);
             self.reopen_due(out);
+            self.ground_step(out);
             self.divert_stranded(out);
+            let scheduled = self.schedule(out);
+            if self.ground.is_some() {
+                self.land_due(out);
+            }
             let next = [
-                self.schedule(out),
+                scheduled,
                 self.next_reopening(),
                 self.next_stranded(),
+                self.next_ground_event(),
             ]
             .into_iter()
             .flatten()
@@ -499,7 +534,7 @@ impl Airport {
             return self.reject(id, RejectReason::NoSuitableRunway, out);
         }
         let asked_ms = earliest_ms.max(self.now_ms);
-        let flight = Flight {
+        let mut flight = Flight {
             id: id.to_owned(),
             kind,
             aircraft: index,
@@ -508,20 +543,28 @@ impl Airport {
             ready_ms: asked_ms,
             seq: 0,
             emergency: None,
+            route: Route::Any,
         };
-        let sizes = (self.queue.len(), self.flights.len(), self.stats.accepted);
-        self.enqueue(flight);
+        let sizes = (self.flights.len(), self.stats.accepted);
+        if kind == Kind::Departure && self.ground.is_some() {
+            flight.seq = self.next_seq;
+            self.next_seq += 1;
+            self.wait_at_stand(flight, asked_ms);
+        } else {
+            self.enqueue(flight);
+        }
         self.stats.accepted += 1;
         // A15
         assert_eq!(
-            (self.queue.len(), self.flights.len(), self.stats.accepted),
-            (sizes.0 + 1, sizes.1 + 1, sizes.2 + 1),
+            (self.flights.len(), self.stats.accepted),
+            (sizes.0 + 1, sizes.1 + 1),
             "request: {id} not added exactly once"
         );
         out.push(Output::Accepted {
             flight: id.to_owned(),
             at_ms: self.now_ms,
         });
+        self.push_back_due(out);
         self.divert_stranded(out);
     }
 
@@ -929,6 +972,8 @@ impl Airport {
                 self.abandon_approaches(r, reason, out);
             }
         }
+        self.reroute(out);
+        self.push_back_due(out);
     }
 
     /// Every plane on approach to runway `r` goes around.
@@ -1100,6 +1145,11 @@ impl Airport {
         if !runway.active || self.config.runways[r].length_m < aircraft(flight.aircraft).runway_m {
             return None;
         }
+        match flight.route {
+            Route::Any => {}
+            Route::Runway { runway, .. } if usize::from(runway) == r => {}
+            Route::Runway { .. } | Route::Waiting { .. } => return None,
+        }
         let floor_ms = self.now_ms;
         let mut t = flight
             .ready_ms
@@ -1152,7 +1202,7 @@ impl Airport {
         let later_ms = floor_ms + self.longest_gap_ms;
         let count = self.runways.len();
         let mut plan: Vec<Vec<Slot>> = (0..count).map(|r| self.committed_plan(r)).collect();
-        let mut closed: BTreeSet<(Kind, u16)> = BTreeSet::new();
+        let mut closed: BTreeSet<(Kind, u16, Option<u8>)> = BTreeSet::new();
         let mut next: Option<Ms> = None;
         let mut note = |at_ms: Ms| next = Some(next.map_or(at_ms, |n: Ms| n.min(at_ms)));
         let mut cursor: Option<QueueKey> = None;
@@ -1171,7 +1221,11 @@ impl Airport {
                 note(later_ms);
                 break;
             }
-            let class = (flight.kind, flight.aircraft);
+            let only = match flight.route {
+                Route::Runway { runway, .. } => Some(runway),
+                Route::Any | Route::Waiting { .. } => None,
+            };
+            let class = (flight.kind, flight.aircraft, only);
             if ordinary && floor_ms != flight.filed_ms && closed.contains(&class) {
                 note(later_ms);
                 continue;
@@ -1350,6 +1404,9 @@ impl Airport {
                 );
                 self.stats.landed += 1;
                 self.stats.arrival_delay_ms += delay_ms;
+                if self.ground.is_some() {
+                    self.roll_out(&flight.id, r, vacated_ms);
+                }
                 out.push(Output::Landed {
                     flight: flight.id.clone(),
                     aircraft: ty.icao.to_owned(),
@@ -1478,11 +1535,45 @@ impl Airport {
                     emergency: flight.emergency,
                 })
                 .collect(),
+            ground: self.ground_snapshot(),
             stats: self.stats,
             fingerprint: format!("{:016x}", self.fingerprint()),
         };
         assert_eq!(snapshot.fingerprint.len(), 16);
         snapshot
+    }
+
+    /// A2, A4: every status is counted where it should be.
+    fn check_counts(&self, on_approach: u64) {
+        // A2, A4
+        let mut counts = [0u64; 6];
+        for status in self.flights.values() {
+            let i = match status {
+                FlightStatus::Queued(_) => 0,
+                FlightStatus::Approach(_) => 1,
+                FlightStatus::Landed => 2,
+                FlightStatus::Departed => 3,
+                FlightStatus::Diverted => 4,
+                FlightStatus::AtStand => 5,
+            };
+            counts[i] += 1;
+        }
+        let stats = self.stats;
+        let at_stands = self.ground.as_ref().map_or(0, |g| g.stands.len() as u64);
+        assert_eq!(counts[0], self.queue.len() as u64, "A2: queued count");
+        assert_eq!(
+            counts,
+            [
+                self.queue.len() as u64,
+                on_approach,
+                stats.landed,
+                stats.departed,
+                stats.diverted,
+                at_stands,
+            ],
+            "A4: statuses do not match the stats"
+        );
+        self.check_ground();
     }
 
     /// A41: no arrival holds, or flies an approach, with no runway it could
@@ -1557,32 +1648,12 @@ impl Airport {
         let on_approach = self.check_approaches();
         self.check_stranded();
 
-        // A2, A4
-        let mut counts = [0u64; 5];
-        for status in self.flights.values() {
-            let i = match status {
-                FlightStatus::Queued(_) => 0,
-                FlightStatus::Approach(_) => 1,
-                FlightStatus::Landed => 2,
-                FlightStatus::Departed => 3,
-                FlightStatus::Diverted => 4,
-            };
-            counts[i] += 1;
-        }
-        let stats = self.stats;
-        assert_eq!(counts[0], self.queue.len() as u64, "A2: queued count");
+        self.check_counts(on_approach);
         assert_eq!(
-            counts,
-            [
-                self.queue.len() as u64,
-                on_approach,
-                stats.landed,
-                stats.departed,
-                stats.diverted
-            ],
-            "A4: statuses do not match the stats"
+            self.stats.accepted,
+            self.flights.len() as u64,
+            "A4: accepted"
         );
-        assert_eq!(stats.accepted, self.flights.len() as u64, "A4: accepted");
 
         // A6
         assert!(self.wind.direction_deg < 360, "A6: wind {:?}", self.wind);
@@ -1770,7 +1841,28 @@ impl Airport {
                 | Output::ActiveRunways { at_ms, .. }
                 | Output::WindChanged { at_ms, .. }
                 | Output::GroundStopStarted { at_ms, .. }
-                | Output::GroundStopLifted { at_ms, .. } => *at_ms,
+                | Output::GroundStopLifted { at_ms, .. }
+                | Output::Parked { at_ms, .. }
+                | Output::WaitingForGate { at_ms, .. }
+                | Output::LeftGate { at_ms, .. }
+                | Output::GatesChanged { at_ms, .. } => *at_ms,
+                Output::GateAssigned {
+                    at_ms,
+                    parks_ms: ready_ms,
+                    ..
+                }
+                | Output::PushedBack {
+                    at_ms, ready_ms, ..
+                }
+                | Output::Rerouted {
+                    at_ms, ready_ms, ..
+                } => {
+                    assert!(
+                        ready_ms >= at_ms && *at_ms >= before.now_ms,
+                        "A13: {output:?}"
+                    );
+                    *at_ms
+                }
                 Output::RunwayInspection { from_ms, .. } => *from_ms,
                 Output::ApproachStarted {
                     at_ms, lands_ms, ..
@@ -1805,6 +1897,9 @@ pub struct Snapshot {
     pub runways: Vec<RunwaySnapshot>,
     /// Waiting flights, front of the queue first.
     pub queue: Vec<QueuedFlight>,
+    /// Gates and the planes on the ground, at an airport that has them.
+    #[serde(default)]
+    pub ground: Option<GroundSnapshot>,
     /// Running totals since time zero.
     pub stats: Stats,
     /// The state fingerprint as 16 hexadecimal digits.
@@ -1841,6 +1936,52 @@ pub struct ApproachSnapshot {
     pub lands_ms: Ms,
     /// The emergency it has declared, if any.
     pub emergency: Option<Emergency>,
+}
+
+/// The ground in a [`Snapshot`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroundSnapshot {
+    /// Every terminal, in configuration order.
+    pub terminals: Vec<TerminalSnapshot>,
+    /// Planes clear of the runway waiting for a gate, first in line first.
+    pub waiting: Vec<String>,
+    /// Departures not yet pushed back, first to leave first.
+    pub stands: Vec<StandSnapshot>,
+}
+
+/// One terminal in a [`Snapshot`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSnapshot {
+    /// The terminal's name.
+    pub name: String,
+    /// Gates 1 to this are open.
+    pub open: u16,
+    /// Every gate holding a plane, lowest number first.
+    pub gates: Vec<GateSnapshot>,
+}
+
+/// One gate holding a plane in a [`Snapshot`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateSnapshot {
+    /// The gate number, from 1.
+    pub gate: u16,
+    /// The flight that landed.
+    pub flight: String,
+    /// When it reaches, or reached, the gate.
+    pub parks_ms: Ms,
+    /// When it leaves.
+    pub leaves_ms: Ms,
+}
+
+/// One departure at its stand in a [`Snapshot`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandSnapshot {
+    /// The flight identifier.
+    pub flight: String,
+    /// ICAO type designator, e.g. `A320`.
+    pub aircraft: String,
+    /// When it asked to push back.
+    pub leaves_ms: Ms,
 }
 
 /// One waiting flight in a [`Snapshot`].

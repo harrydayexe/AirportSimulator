@@ -125,6 +125,27 @@ pub const MAX_POSITION_M: i32 = 20_000;
 /// (ignoring which way round each is) count as near parallel.
 pub const NEAR_PARALLEL_DEG: u16 = 15;
 
+/// Taxi speed on the ground, in knots.
+pub const TAXI_KT: u64 = 15;
+/// Metres in a nautical mile.
+pub const METRES_PER_NM: u64 = 1_852;
+/// Time from pushback to the start of the taxi: engines started, checks
+/// done.
+pub const START_UP_MS: Ms = 4 * 60_000;
+/// What each departure already given a runway, and not yet gone, adds to
+/// that runway's cost when the next departure chooses one.
+pub const RUNWAY_QUEUE_PENALTY_MS: Ms = 60_000;
+/// Most terminals one airport may have.
+pub const MAX_TERMINALS: usize = 8;
+/// Most gates one terminal may have.
+pub const MAX_GATES: u16 = 200;
+/// How long a plane stays at its gate unless the airport sets otherwise.
+pub const DEFAULT_TURNAROUND_MS: Ms = 60 * 60_000;
+/// Shortest turnaround an airport may set.
+pub const MIN_TURNAROUND_MS: Ms = 60_000;
+/// Longest turnaround an airport may set.
+pub const MAX_TURNAROUND_MS: Ms = 24 * 3_600_000;
+
 /// Latest simulated time an airport accepts: about 100 years. Every time the
 /// rules add to stays far enough below `u64::MAX` that no sum can overflow.
 pub const MAX_TIME_MS: Ms = 100 * 365 * 24 * 3_600_000;
@@ -143,6 +164,10 @@ pub const MAX_MAYDAY_INSPECTION_MS: Ms = 24 * 3_600_000;
 pub const MAX_ARRIVAL_HOLD_MS: Ms = 24 * 3_600_000;
 /// See [`MAX_EXIT_EXTRA_MS`].
 pub const MAX_FINAL_APPROACH_NM: u32 = 50;
+/// The longest single taxi, at [`TAXI_KT`]: no two positions are more than
+/// `4 * MAX_POSITION_M` apart by `x` plus `y`. See [`MAX_EXIT_EXTRA_MS`].
+pub const MAX_TAXI_MS: Ms =
+    (4 * MAX_POSITION_M.unsigned_abs() as u64 * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
 
 /// The short performance table kept for each aircraft type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,6 +305,9 @@ const _: () = {
                 - MAX_EXIT_EXTRA_MS
                 - MAX_CLOSURE_MS
                 - GO_AROUND_MS
+                - START_UP_MS
+                - MAX_TURNAROUND_MS
+                - MAX_TAXI_MS
     );
 };
 

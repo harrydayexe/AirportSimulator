@@ -26,6 +26,19 @@ export interface RunwayConfig {
   length_m: number;
   exit_extra_ms: number;
   crosswind_limit_kt: number;
+  /** Metres east and north of the airport's origin, if the airport is laid out. */
+  centre_m?: [number, number] | null;
+}
+
+export interface Terminal {
+  name: string;
+  position_m: [number, number];
+  gates: number;
+}
+
+export interface GroundConfig {
+  terminals: Terminal[];
+  turnaround_ms: number;
 }
 
 export interface AirportConfig {
@@ -35,6 +48,7 @@ export interface AirportConfig {
   final_approach_nm: number;
   mayday_inspection_ms: number;
   max_arrival_hold_ms: number | null;
+  ground?: GroundConfig | null;
 }
 
 interface Movement {
@@ -66,7 +80,14 @@ export type Output =
   | { type: "active_runways"; at_ms: number; runways: string[] }
   | { type: "wind_changed"; at_ms: number; direction_deg: number; speed_kt: number }
   | { type: "ground_stop_started"; at_ms: number; reason: Reason }
-  | { type: "ground_stop_lifted"; at_ms: number; reason: Reason; clear: boolean };
+  | { type: "ground_stop_lifted"; at_ms: number; reason: Reason; clear: boolean }
+  | { type: "gate_assigned"; flight: string; terminal: string; gate: number; at_ms: number; parks_ms: number }
+  | { type: "parked"; flight: string; terminal: string; gate: number; at_ms: number }
+  | { type: "waiting_for_gate"; flight: string; at_ms: number }
+  | { type: "left_gate"; flight: string; terminal: string; gate: number; at_ms: number }
+  | { type: "pushed_back"; flight: string; runway: string; at_ms: number; ready_ms: number }
+  | { type: "rerouted"; flight: string; runway: string; at_ms: number; ready_ms: number }
+  | { type: "gates_changed"; terminal: string; at_ms: number; gates: number };
 
 export interface Stats {
   accepted: number;
@@ -97,6 +118,15 @@ export interface Snapshot {
     }[];
   }[];
   queue: unknown[];
+  ground?: {
+    terminals: {
+      name: string;
+      open: number;
+      gates: { gate: number; flight: string; parks_ms: number; leaves_ms: number }[];
+    }[];
+    waiting: string[];
+    stands: { flight: string; aircraft: string; leaves_ms: number }[];
+  } | null;
   stats: Stats;
   fingerprint: string;
 }

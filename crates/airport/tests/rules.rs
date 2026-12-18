@@ -4,8 +4,8 @@
 
 use airport::command::{DivertReason, GoAroundReason};
 use airport::{
-    Airport, AirportConfig, Command, Emergency, MS_PER_DAY, MS_PER_HOUR, MS_PER_MINUTE, Ms, Output,
-    Reason, RejectReason, RunwayConfig,
+    Airport, AirportConfig, Command, Emergency, GroundConfig, MS_PER_DAY, MS_PER_HOUR,
+    MS_PER_MINUTE, Ms, Output, Reason, RejectReason, RunwayConfig,
 };
 
 fn land(flight: &str, aircraft: &str, earliest_ms: Ms) -> Command {
@@ -1875,4 +1875,317 @@ fn a_closure_needs_a_reopening_time_after_the_clock_and_within_a_day() {
         }
     );
     assert_eq!(a.active_runways(), ["09"]);
+}
+
+// ---------------------------------------------------------------------------
+// Gates and taxiing.
+// ---------------------------------------------------------------------------
+
+/// Runway 09/27, 3 500 m, centred on the origin, and one terminal of
+/// `gates` gates 700 m east of it: a 90 713 ms taxi
+/// (700 * 3 600 000 / (15 * 1 852) = 90 712.7). Turnarounds take an hour.
+fn gated(gates: u16) -> Airport {
+    let mut config = AirportConfig::new(
+        "Gated",
+        vec![RunwayConfig::new("09", "27", 90, 3_500).at(0, 0)],
+    );
+    config.max_arrival_hold_ms = None;
+    config.ground = Some(GroundConfig::new(&[(700, 0)], gates));
+    Airport::new(config).unwrap()
+}
+
+fn set_gates(terminal: &str, gates: u16) -> Command {
+    Command::SetGates {
+        terminal: terminal.into(),
+        gates,
+    }
+}
+
+/// `(flight, what, time)` of every ground event, in output order.
+fn ground_events(outputs: &[Output]) -> Vec<(&str, String, Ms)> {
+    outputs
+        .iter()
+        .filter_map(|o| match o {
+            Output::GateAssigned {
+                flight,
+                gate,
+                at_ms,
+                ..
+            } => Some((flight.as_str(), format!("gate {gate}"), *at_ms)),
+            Output::Parked {
+                flight,
+                gate,
+                at_ms,
+                ..
+            } => Some((flight.as_str(), format!("parked {gate}"), *at_ms)),
+            Output::LeftGate {
+                flight,
+                gate,
+                at_ms,
+                ..
+            } => Some((flight.as_str(), format!("left {gate}"), *at_ms)),
+            Output::WaitingForGate { flight, at_ms } => {
+                Some((flight.as_str(), "waiting".to_owned(), *at_ms))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_third_arrival_waits_for_the_first_to_leave() {
+    // A320s land at 0, 300 000 and 600 000 and are clear 50 000 ms later.
+    // A and B take the two gates and park 90 713 ms after that; each stays
+    // an hour. C finds both gates taken, so it waits until A leaves at
+    // 140 713 + 3 600 000 = 3 740 713, then taxis to gate 1.
+    // C leaves an hour after parking, at 7 431 426.
+    let mut a = gated(2);
+    send(
+        &mut a,
+        &[
+            land("A", "A320", 0),
+            land("B", "A320", 300_000),
+            land("C", "A320", 600_000),
+        ],
+    );
+    let out = advance(&mut a, 5 * MS_PER_HOUR, 60_000);
+    assert_eq!(times(&out), [0, 300_000, 600_000]);
+    let events = ground_events(&out);
+    let expected: Vec<(&str, String, Ms)> = vec![
+        ("A", "gate 1".into(), 50_000),
+        ("A", "parked 1".into(), 140_713),
+        ("B", "gate 2".into(), 350_000),
+        ("B", "parked 2".into(), 440_713),
+        ("C", "waiting".into(), 650_000),
+        ("A", "left 1".into(), 3_740_713),
+        ("C", "gate 1".into(), 3_740_713),
+        ("C", "parked 1".into(), 3_831_426),
+        ("B", "left 2".into(), 4_040_713),
+        ("C", "left 1".into(), 7_431_426),
+    ];
+    assert_eq!(events, expected);
+}
+
+#[test]
+fn closed_gates_park_nobody_new_and_reopening_clears_the_line_in_order() {
+    // With every gate shut, all three wait as they clear the runway. At
+    // 1 000 000 two gates open: A and B take them at once, in the order
+    // they joined the line, and C takes gate 1 when A leaves, at
+    // 1 000 000 + 90 713 + 3 600 000 = 4 690 713.
+    let mut a = gated(2);
+    let out = send(&mut a, &[set_gates("T1", 0)]);
+    assert_eq!(
+        out,
+        [Output::GatesChanged {
+            terminal: "T1".into(),
+            at_ms: 0,
+            gates: 0
+        }]
+    );
+    send(
+        &mut a,
+        &[
+            land("A", "A320", 0),
+            land("B", "A320", 300_000),
+            land("C", "A320", 600_000),
+        ],
+    );
+    let out = advance(&mut a, 1_000_000, 60_000);
+    let waits: Vec<(&str, String, Ms)> = vec![
+        ("A", "waiting".into(), 50_000),
+        ("B", "waiting".into(), 350_000),
+        ("C", "waiting".into(), 650_000),
+    ];
+    assert_eq!(ground_events(&out), waits);
+    assert_eq!(a.snapshot().ground.unwrap().waiting, ["A", "B", "C"]);
+    let out = send(&mut a, &[set_gates("T1", 2)]);
+    assert_eq!(
+        ground_events(&out),
+        [
+            ("A", "gate 1".into(), 1_000_000),
+            ("B", "gate 2".into(), 1_000_000)
+        ]
+    );
+    let out = advance(&mut a, 6 * MS_PER_HOUR, 60_000);
+    assert!(ground_events(&out).contains(&("C", "gate 1".into(), 4_690_713)));
+    assert!(a.snapshot().ground.unwrap().waiting.is_empty());
+}
+
+#[test]
+fn a_plane_at_a_gate_that_closes_stays_until_it_leaves() {
+    // A parks at gate 1 at 140 713. The gate closes under it; A still
+    // leaves at 3 740 713, and B, clear at 350 000, waits all along.
+    let mut a = gated(1);
+    send(&mut a, &[land("A", "A320", 0), land("B", "A320", 300_000)]);
+    advance(&mut a, 200_000, 60_000);
+    send(&mut a, &[set_gates("T1", 0)]);
+    let out = advance(&mut a, 5 * MS_PER_HOUR, 60_000);
+    let events: Vec<(&str, String, Ms)> = vec![
+        ("B", "waiting".into(), 350_000),
+        ("A", "left 1".into(), 3_740_713),
+    ];
+    assert_eq!(ground_events(&out), events);
+}
+
+#[test]
+fn bad_gate_commands_are_rejected() {
+    let mut a = gated(2);
+    for (command, reason) in [
+        (set_gates("T9", 1), RejectReason::UnknownTerminal),
+        (set_gates("T1", 201), RejectReason::TooManyGates),
+    ] {
+        assert!(matches!(
+            a.apply(&command)[..],
+            [Output::Rejected { reason: r, .. }] if r == reason
+        ));
+    }
+    assert!(matches!(
+        single().apply(&set_gates("T1", 1))[..],
+        [Output::Rejected {
+            reason: RejectReason::UnknownTerminal,
+            ..
+        }]
+    ));
+    // The same number again says nothing.
+    assert_no_trace(&mut a, &set_gates("T1", 2));
+}
+
+/// Parallel runways 09L/27R and 09R/27L, 3 500 m, centred 700 m north and
+/// south of the origin, and terminal T1 at (-1 000, 600). Taking off to
+/// the east, the planes start from the west thresholds, (-1 750, 700) and
+/// (-1 750, -700): 850 m from the terminal to 09L, a taxi of
+/// 850 * 3 600 000 / 27 780 = 110 151.2, so 110 152 ms; and 2 050 m to
+/// 09R, 265 658.7, so 265 659 ms.
+fn gated_parallels() -> Airport {
+    let mut config = AirportConfig::new(
+        "Gated parallels",
+        vec![
+            RunwayConfig::new("09L", "27R", 90, 3_500).at(0, 700),
+            RunwayConfig::new("09R", "27L", 90, 3_500).at(0, -700),
+        ],
+    );
+    config.ground = Some(GroundConfig::new(&[(-1_000, 600)], 10));
+    Airport::new(config).unwrap()
+}
+
+/// `(flight, runway, at, ready)` of every pushback and reroute.
+fn taxis(outputs: &[Output]) -> Vec<(&str, &str, Ms, Ms)> {
+    outputs
+        .iter()
+        .filter_map(|o| match o {
+            Output::PushedBack {
+                flight,
+                runway,
+                at_ms,
+                ready_ms,
+            }
+            | Output::Rerouted {
+                flight,
+                runway,
+                at_ms,
+                ready_ms,
+            } => Some((flight.as_str(), runway.as_str(), *at_ms, *ready_ms)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn departures_spread_over_the_runways_by_taxi_time_and_queue() {
+    // Each departure already heading for a runway adds a minute to it. 09L
+    // costs 110 152, then 170 152, then 230 152, then 290 152, which is more
+    // than 09R's 265 659. Each reaches its runway after 4 minutes' start-up
+    // and its taxi: 240 000 + 110 152 = 350 152 for 09L.
+    let mut a = gated_parallels();
+    let out = send(
+        &mut a,
+        &[
+            depart("D1", "A320", 0),
+            depart("D2", "A320", 0),
+            depart("D3", "A320", 0),
+            depart("D4", "A320", 0),
+        ],
+    );
+    assert_eq!(
+        taxis(&out),
+        [
+            ("D1", "09L", 0, 350_152),
+            ("D2", "09L", 0, 350_152),
+            ("D3", "09L", 0, 350_152),
+            ("D4", "09R", 0, 505_659),
+        ]
+    );
+    let out = advance(&mut a, MS_PER_HOUR, 60_000);
+    let firsts: Vec<_> = movements(&out)
+        .into_iter()
+        .filter(|m| m.0 == "D1" || m.0 == "D4")
+        .collect();
+    assert_eq!(firsts, [("D1", "09L", 350_152), ("D4", "09R", 505_659)]);
+    // Its delay counts from when it reached the runway.
+    assert!(out.iter().any(|o| matches!(
+        o,
+        Output::Departed { flight, delay_ms: 0, .. } if flight == "D1"
+    )));
+}
+
+#[test]
+fn a_departure_stays_at_its_stand_until_a_runway_is_open() {
+    // Both runways shut until 600 000: the departure pushes back then, and
+    // reaches 09L at 600 000 + 240 000 + 110 152 = 950 152.
+    let mut a = gated_parallels();
+    send(
+        &mut a,
+        &[
+            close_until("09L", Reason::Storm, 600_000),
+            close_until("09R", Reason::Storm, 600_000),
+            depart("D", "A320", 0),
+        ],
+    );
+    assert_eq!(a.snapshot().ground.unwrap().stands.len(), 1);
+    // Not yet pushed back, so it cannot declare an emergency.
+    assert!(matches!(
+        a.apply(&emergency("D", Emergency::Mayday))[..],
+        [Output::Rejected {
+            reason: RejectReason::UnknownFlight,
+            ..
+        }]
+    ));
+    let out = advance(&mut a, MS_PER_HOUR, 60_000);
+    assert_eq!(taxis(&out), [("D", "09L", 600_000, 950_152)]);
+    assert_eq!(movements(&out), [("D", "09L", 950_152)]);
+}
+
+#[test]
+fn a_departure_whose_runway_closes_taxis_on_to_another() {
+    // D heads for 09L, due at 350 152. At 100 000 09L closes, so it taxis
+    // on from 09L's threshold to 09R's, 1 400 m: 5 040 000 000 / 27 780 =
+    // 181 425.5, so 181 426 ms, and arrives at 350 152 + 181 426 = 531 578.
+    let mut a = gated_parallels();
+    send(&mut a, &[depart("D", "A320", 0)]);
+    advance(&mut a, 100_000, 60_000);
+    let out = send(&mut a, &[close("09L", Reason::Incident)]);
+    assert_eq!(taxis(&out), [("D", "09R", 100_000, 531_578)]);
+    let out = advance(&mut a, MS_PER_HOUR, 60_000);
+    assert_eq!(movements(&out), [("D", "09R", 531_578)]);
+}
+
+#[test]
+fn a_departure_with_nowhere_to_go_waits_and_goes_when_a_runway_opens() {
+    // 09R closes, then 09L while D is on its way there, so D waits at 09L's
+    // threshold. When 09R reopens at 1 000 000, D taxis over: 1 000 000 +
+    // 181 426.
+    let mut a = gated_parallels();
+    send(&mut a, &[depart("D", "A320", 0)]);
+    advance(&mut a, 100_000, 60_000);
+    let out = send(
+        &mut a,
+        &[
+            close_until("09R", Reason::Incident, 1_000_000),
+            close_until("09L", Reason::Incident, 2 * MS_PER_HOUR),
+        ],
+    );
+    assert!(taxis(&out).is_empty());
+    let out = advance(&mut a, MS_PER_HOUR, 60_000);
+    assert_eq!(taxis(&out), [("D", "09R", 1_000_000, 1_181_426)]);
+    assert_eq!(movements(&out), [("D", "09R", 1_181_426)]);
 }

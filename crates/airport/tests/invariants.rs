@@ -25,7 +25,11 @@
 //! A12) also runs after every command here, because the tests build the
 //! crate with the `paranoid` feature.
 
+mod ground_model;
+
 use std::collections::BTreeMap;
+
+use ground_model::GroundModel;
 
 use airport::command::{DivertReason, GoAroundReason};
 use airport::data::{
@@ -36,8 +40,8 @@ use airport::data::{
 use airport::rng::Rng;
 use airport::scenario::{Scenario, Timed, run, script};
 use airport::{
-    Airport, AirportConfig, Command, Emergency, MS_PER_HOUR, MS_PER_MINUTE, Ms, Output, Reason,
-    RunwayConfig, policy,
+    Airport, AirportConfig, Command, Emergency, GroundConfig, MS_PER_HOUR, MS_PER_MINUTE, Ms,
+    Output, Reason, RunwayConfig, policy,
 };
 
 const REASONS: [Reason; 5] = [
@@ -62,9 +66,10 @@ fn index(rng: &mut Rng, len: usize) -> usize {
 }
 
 fn random_airport(rng: &mut Rng) -> AirportConfig {
-    let mut config = match rng.below(4) {
+    let mut config = match rng.below(6) {
         0 => AirportConfig::single_runway(),
         1 => AirportConfig::demo(),
+        2 => AirportConfig::demo_with_ground(),
         _ => {
             // Up to the most an airport may have, so `reconfigure` searches
             // the largest sets it ever will.
@@ -83,16 +88,32 @@ fn random_airport(rng: &mut Rng) -> AirportConfig {
                 runways.push(runway);
             }
             let mut config = AirportConfig::new("Random", runways);
-            for a in 0..count {
-                for b in a + 1..count {
-                    if rng.below(3) == 0 {
-                        config.crossings.push((format!("L{a}"), format!("H{b}")));
+            if rng.below(2) == 0 {
+                // Laid out on the ground: crossings come from the positions.
+                for runway in &mut config.runways {
+                    runway.centre_m = Some((position(rng), position(rng)));
+                }
+                if rng.below(3) != 0 {
+                    let terminals: Vec<(i32, i32)> = (0..=rng.below(3))
+                        .map(|_| (position(rng), position(rng)))
+                        .collect();
+                    config.ground = Some(GroundConfig::new(&terminals, 1 + below::<u16>(rng, 12)));
+                }
+            } else {
+                for a in 0..count {
+                    for b in a + 1..count {
+                        if rng.below(3) == 0 {
+                            config.crossings.push((format!("L{a}"), format!("H{b}")));
+                        }
                     }
                 }
             }
             config
         }
     };
+    if let Some(ground) = &mut config.ground {
+        ground.turnaround_ms = (1 + rng.below(90)) * MS_PER_MINUTE;
+    }
     config.final_approach_nm = 3 + below::<u32>(rng, 10);
     config.mayday_inspection_ms = rng.below(20) * MS_PER_MINUTE;
     config.max_arrival_hold_ms = match rng.below(3) {
@@ -100,6 +121,11 @@ fn random_airport(rng: &mut Rng) -> AirportConfig {
         _ => Some((10 + rng.below(60)) * MS_PER_MINUTE),
     };
     config
+}
+
+/// A coordinate within 3 km of the origin.
+fn position(rng: &mut Rng) -> i32 {
+    below::<i32>(rng, 6_001) - 3_000
 }
 
 /// A name the airport has never heard of, now and then empty or very long.
@@ -123,7 +149,7 @@ fn disruption(
     let mut timed = Vec::new();
     let runway = &airport.runways[index(rng, airport.runways.len())];
     let reason = REASONS[index(rng, REASONS.len())];
-    let command = match rng.below(10) {
+    let command = match rng.below(11) {
         0 | 1 => Command::CloseRunway {
             runway: runway.low.clone(),
             reason,
@@ -139,6 +165,13 @@ fn disruption(
         },
         6 => Command::GroundStop { reason },
         7 => Command::LiftGroundStop { reason },
+        9 if airport.ground.is_some() => {
+            let terminals = &airport.ground.as_ref().unwrap().terminals;
+            Command::SetGates {
+                terminal: terminals[index(rng, terminals.len())].name.clone(),
+                gates: below(rng, 13),
+            }
+        }
         8 if !flights.is_empty() => {
             let (flight, filed_ms) = &flights[index(rng, flights.len())];
             let declared_ms = filed_ms + rng.below(40 * MS_PER_MINUTE);
@@ -164,7 +197,7 @@ fn disruption(
             return timed;
         }
         // Commands the airport must refuse.
-        _ => match rng.below(6) {
+        _ => match rng.below(7) {
             0 => Command::RequestLanding {
                 flight: format!("X{}", rng.below(1_000)),
                 aircraft: unknown_name(rng),
@@ -178,6 +211,14 @@ fn disruption(
                 runway: unknown_name(rng),
                 reason,
                 reopens_ms: at_ms + 1,
+            },
+            6 => Command::SetGates {
+                terminal: if rng.below(2) == 0 {
+                    unknown_name(rng)
+                } else {
+                    "T1".to_owned()
+                },
+                gates: 201 + below::<u16>(rng, u64::from(u16::MAX - 201)),
             },
             5 => Command::CloseRunway {
                 runway: runway.high.clone(),
@@ -203,8 +244,7 @@ fn disruption(
 }
 
 fn random_scenario(seed: u64) -> Scenario {
-    let (airport, timed, end_ms, mut rng) = random_timed(seed);
-    let clear_ms = end_ms - 30 * MS_PER_HOUR;
+    let (airport, timed, (clear_ms, end_ms), mut rng) = random_timed(seed);
     let tick_ms = [1_000, 5_000, 30_000, 4 * MS_PER_MINUTE][index(&mut rng, 4)];
     let mut commands = script(timed, tick_ms, end_ms);
 
@@ -219,9 +259,10 @@ fn random_scenario(seed: u64) -> Scenario {
     Scenario { airport, commands }
 }
 
-/// A random airport, the commands to send it and when, and when the run
-/// ends, with the generator ready for any further choices.
-fn random_timed(seed: u64) -> (AirportConfig, Vec<Timed>, Ms, Rng) {
+/// A random airport, the commands to send it and when, when every
+/// disruption is undone and when the run ends, with the generator ready for
+/// any further choices.
+fn random_timed(seed: u64) -> (AirportConfig, Vec<Timed>, (Ms, Ms), Rng) {
     let mut rng = Rng::new(seed);
     let airport = random_airport(&mut rng);
     let duration = (1 + rng.below(6)) * MS_PER_HOUR;
@@ -308,8 +349,23 @@ fn random_timed(seed: u64) -> (AirportConfig, Vec<Timed>, Ms, Rng) {
             speed_kt: 0,
         },
     });
+    // With gates, the line for them drains at the rate they turn round.
+    let mut drain_ms = 30 * MS_PER_HOUR;
+    if let Some(ground) = &airport.ground {
+        let gates: u64 = ground.terminals.iter().map(|t| u64::from(t.gates)).sum();
+        drain_ms += flights.len() as u64 * ground.turnaround_ms / gates;
+        for terminal in &ground.terminals {
+            timed.push(Timed {
+                at_ms: clear_ms,
+                command: Command::SetGates {
+                    terminal: terminal.name.clone(),
+                    gates: terminal.gates,
+                },
+            });
+        }
+    }
 
-    (airport, timed, clear_ms + 30 * MS_PER_HOUR, rng)
+    (airport, timed, (clear_ms, clear_ms + drain_ms), rng)
 }
 
 #[derive(Clone, Copy)]
@@ -441,6 +497,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         })
         .collect();
     let mut active: Vec<String> = Airport::new(config.clone()).unwrap().active_runways();
+    let mut ground = GroundModel::new(config);
     let mut ground_stopped = false;
     let mut ground_clear_since: Ms = 0;
     let mut flights: BTreeMap<&str, FlightRecord> = BTreeMap::new();
@@ -494,7 +551,14 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                 | Output::ActiveRunways { at_ms, .. }
                 | Output::WindChanged { at_ms, .. }
                 | Output::GroundStopStarted { at_ms, .. }
-                | Output::GroundStopLifted { at_ms, .. } => Some(*at_ms),
+                | Output::GroundStopLifted { at_ms, .. }
+                | Output::GateAssigned { at_ms, .. }
+                | Output::Parked { at_ms, .. }
+                | Output::WaitingForGate { at_ms, .. }
+                | Output::LeftGate { at_ms, .. }
+                | Output::PushedBack { at_ms, .. }
+                | Output::Rerouted { at_ms, .. }
+                | Output::GatesChanged { at_ms, .. } => Some(*at_ms),
             };
             if at_ms.is_some_and(|t| t > clock) {
                 fail("output dated after the clock", output);
@@ -527,8 +591,34 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         emergency: None,
                         ended: 0,
                     };
+                    if !landing && let Some(model) = &mut ground {
+                        model.accepted_departure(flight, record.ty, record.ready_ms);
+                    }
                     if flights.insert(flight, record).is_some() {
                         fail("flight accepted twice", output);
+                    }
+                }
+                Output::GateAssigned { .. }
+                | Output::Parked { .. }
+                | Output::WaitingForGate { .. }
+                | Output::LeftGate { .. }
+                | Output::GatesChanged { .. }
+                | Output::PushedBack { .. }
+                | Output::Rerouted { .. } => {
+                    let Some(model) = &mut ground else {
+                        fail("ground output at an airport without gates", output)
+                    };
+                    if let Err(why) = model.output(output, command, &active) {
+                        fail(&why, output);
+                    }
+                    if let Output::PushedBack {
+                        flight, ready_ms, ..
+                    } = output
+                    {
+                        // A departure's delay counts from when it reaches
+                        // its runway.
+                        let record = flights.get_mut(flight.as_str()).unwrap();
+                        record.ready_ms = *ready_ms;
                     }
                 }
                 Output::Rejected { .. } => rejected += 1,
@@ -537,6 +627,9 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     kind,
                     at_ms,
                 } => {
+                    if ground.as_ref().is_some_and(|m| m.at_stand(flight)) {
+                        fail("emergency for a flight still at its stand", output);
+                    }
                     let Some(record) = flights.get_mut(flight.as_str()) else {
                         fail("emergency for an unknown flight", output)
                     };
@@ -762,6 +855,14 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         step,
                         approach_step: None,
                     };
+                    let taxied_ready = ground.as_ref().and_then(|m| m.ready(flight));
+                    if let Some(model) = &mut ground {
+                        if landing {
+                            model.landed(flight, runway, *vacated_ms);
+                        } else if let Err(why) = model.departed(flight, runway, *at_ms) {
+                            fail(&why, output);
+                        }
+                    }
 
                     let Some(flight_record) = flights.get_mut(flight.as_str()) else {
                         fail("unknown flight moved", output)
@@ -913,6 +1014,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         let back_ms = flight_record.went_around_ms.map_or(0, |t| t + GO_AROUND_MS);
                         let mut earliest = ready_ms
                             .max(back_ms)
+                            .max(taxied_ready.unwrap_or(0))
                             .max(declared_ms + flying)
                             .max(ground_clear_since + flying)
                             .max(record.open_since.unwrap_or(0) + flying)
@@ -951,6 +1053,11 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         }
         if pending_inspection.is_some() {
             fail("mayday landing without its inspection", command);
+        }
+        if let Some(model) = &mut ground
+            && let Err(why) = model.end_of_step(clock, &active)
+        {
+            fail(&why, command);
         }
         // A closure ends while its reopening time is still ahead.
         for record in &runways {
@@ -997,6 +1104,9 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
     if complete {
         if end.queue_len() != 0 || end.approach_count() != 0 {
             fail("flights left in the queue", &end.snapshot().queue);
+        }
+        if ground.as_ref().is_some_and(|m| !m.is_empty()) {
+            fail("planes left on the ground", &end.snapshot().ground);
         }
         assert_eq!(
             stats.accepted,
@@ -1096,8 +1206,7 @@ fn no_rule_is_broken_at_any_point_in_a_run() {
 /// disruptive command, many times over, while the flights are due. The
 /// run's own clearing step then undoes them all.
 fn storm(seed: u64) -> Scenario {
-    let (airport, mut timed, end_ms, mut rng) = random_timed(seed);
-    let clear_ms = end_ms - 30 * MS_PER_HOUR;
+    let (airport, mut timed, (clear_ms, end_ms), mut rng) = random_timed(seed);
     let flights: Vec<(String, Ms)> = timed
         .iter()
         .filter_map(|t| match &t.command {
@@ -1295,7 +1404,14 @@ fn in_time_order(outputs: Vec<Output>) -> Vec<Output> {
                 | Output::ActiveRunways { at_ms, .. }
                 | Output::WindChanged { at_ms, .. }
                 | Output::GroundStopStarted { at_ms, .. }
-                | Output::GroundStopLifted { at_ms, .. } => *at_ms,
+                | Output::GroundStopLifted { at_ms, .. }
+                | Output::GateAssigned { at_ms, .. }
+                | Output::Parked { at_ms, .. }
+                | Output::WaitingForGate { at_ms, .. }
+                | Output::LeftGate { at_ms, .. }
+                | Output::PushedBack { at_ms, .. }
+                | Output::Rerouted { at_ms, .. }
+                | Output::GatesChanged { at_ms, .. } => *at_ms,
             };
             (at_ms, format!("{o:?}"), o)
         })
@@ -1310,7 +1426,7 @@ fn the_tick_never_changes_the_outcome() {
     // second, every 7 s, every minute, or only when a command is due. Each
     // seed plays its run four times with fine ticks, so fewer by default.
     for seed in seeds_or(0..25) {
-        let (config, timed, end_ms, _) = random_timed(seed);
+        let (config, timed, (_, end_ms), _) = random_timed(seed);
         let mut runs = [1_000, 7_000, MS_PER_MINUTE, end_ms].map(|tick_ms| {
             let scenario = Scenario {
                 airport: config.clone(),

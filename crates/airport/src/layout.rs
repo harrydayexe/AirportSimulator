@@ -1,8 +1,9 @@
 //! Where runways lie and which of them cross, in whole metres and integer
 //! arithmetic. `x` is east and `y` north; heading 0 is north and 90 is east.
 
+use crate::Ms;
 use crate::config::RunwayConfig;
-use crate::data::{NEAR_PARALLEL_DEG, SIN_E4};
+use crate::data::{MAX_POSITION_M, MAX_TAXI_MS, METRES_PER_NM, NEAR_PARALLEL_DEG, SIN_E4, TAXI_KT};
 
 /// A point in metres east and north of the airport's origin.
 pub type Point = (i64, i64);
@@ -113,6 +114,25 @@ pub fn spacing_m(a: &RunwayConfig, b: &RunwayConfig) -> Option<u64> {
     let from_a = distance_to_centreline((i64::from(ax), i64::from(ay)), b)?;
     let from_b = distance_to_centreline((i64::from(bx), i64::from(by)), a)?;
     Some(from_a.min(from_b))
+}
+
+/// Time to taxi from `from` to `to` at [`TAXI_KT`], rounded up: the distance
+/// is the difference in `x` plus the difference in `y`.
+///
+/// # Panics
+/// If the points are further apart than any two within
+/// [`MAX_POSITION_M`] of the origin can be.
+#[must_use]
+pub fn taxi_ms(from: Point, to: Point) -> Ms {
+    let metres = from.0.abs_diff(to.0) + from.1.abs_diff(to.1);
+    // Y2: every position is within `MAX_POSITION_M` of the origin.
+    assert!(
+        metres <= 4 * u64::from(MAX_POSITION_M.unsigned_abs()),
+        "taxi_ms: {metres} m between {from:?} and {to:?}"
+    );
+    let ms = (metres * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
+    assert!(ms <= MAX_TAXI_MS, "taxi_ms: {ms} ms");
+    ms
 }
 
 /// For each runway, the bit mask of the other runways whose segments meet
@@ -244,6 +264,14 @@ mod tests {
             spacing_m(&config.runways[1], &config.runways[0]),
             Some(1_400)
         );
+    }
+
+    #[test]
+    fn taxi_time_is_the_distance_by_x_plus_y_at_taxi_speed() {
+        // 700 m at 15 kt: 700 * 3 600 000 / (15 * 1 852) = 90 712.7, so 90 713.
+        assert_eq!(taxi_ms((0, 0), (700, 0)), 90_713);
+        assert_eq!(taxi_ms((300, -200), (0, 200)), 90_713);
+        assert_eq!(taxi_ms((5, 5), (5, 5)), 0);
     }
 
     #[test]

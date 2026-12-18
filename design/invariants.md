@@ -291,7 +291,7 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A1 | `runways.len() == config.runways.len() == crossing.len()`, between 1 and `MAX_RUNWAYS`. |
 | A2 | Queue, approaches and index agree: for every `(key, flight)` in `queue`, `flights[flight.id] == Queued(key)`; for every approach on runway `r`, `flights[id] == Approach(r)`; and the number of `Queued` entries in `flights` equals `queue.len()`. A flight is in the queue or in one approach list, never both. |
 | A3 | For every queued flight: `key.priority == priority(flight.emergency)`, `key.asked_ms == flight.asked_ms`, `key.seq == flight.seq < next_seq`, no two keys share a `seq`, and `filed_ms <= asked_ms <= ready_ms`. |
-| A4 | `stats.accepted == flights.len()`, and the counts of `Landed`, `Departed`, `Diverted`, `Queued` and `Approach` statuses equal `stats.landed`, `stats.departed`, `stats.diverted`, `queue.len()` and the number of approaches. |
+| A4 | `stats.accepted == flights.len()`, and the counts of `Landed`, `Departed`, `Diverted`, `Queued`, `Approach` and `AtStand` statuses equal `stats.landed`, `stats.departed`, `stats.diverted`, `queue.len()`, the number of approaches and the number of departures at their stands. |
 | A5 | Every queued flight's `aircraft` index is in the table, and some runway is long enough for it. Otherwise it would wait for ever. |
 | A6 | `wind.direction_deg < 360`. |
 | A7 | The active set is legal: every active runway has no closures and a crosswind within its limit; no two active runways cross; and if any runway is a candidate, the active set is non-empty and contains one of the longest candidates. |
@@ -303,6 +303,9 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A37 | Committed landings on a runway are in time order and far enough apart: each is at least `gap_after` (the gap, plus the inspection behind a mayday) behind every earlier one. |
 | A38 | Every approach is by an arrival, to the runway end in use on an active runway, outside any ground stop, no earlier than the flight's `ready_ms`, and due after the clock. |
 | A41 | No arrival holds past the time it asked for, or flies an approach, without a usable runway: one with no closures, a crosswind within its limit and long enough for it. An inspection does not make a runway unusable. |
+| A39 | (AL5) Each plane is in one stage: a departure at its stand has status `AtStand` and is nowhere else; an arrival rolling out, waiting for a gate or at a gate has status `Landed` and is in exactly one of those places. Each gate holds at most one plane, numbered 1 to `MAX_GATES`. A plane at a gate has `parks_ms < leaves_ms`, has parked exactly when `parks_ms <= now_ms`, and leaves after the clock. Every plane in the line has been told it is waiting. |
+| A40 | (AL5) No plane waits for a gate while an open gate is free. |
+| A45 | (AL5) Without gates every queued flight may use any runway. With them, every queued arrival may use any runway, and every queued departure is routed to one runway that is active and long enough for it, or waits only while there is none. A departure stays at its stand past the time it asked to leave only while no runway can take it. |
 | A42 | Every closure ends after the clock: `reopens_ms > now_ms` for every entry of every runway's `closures`. A closure due now has already ended. |
 
 ### `state.rs`: per function
@@ -336,6 +339,17 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A34 | `divert_overdue`, `divert_stranded` | LOOP | `divert_overdue` removes only ordinary arrivals with `asked_ms + hold <= now_ms`; `divert_stranded` only arrivals with no usable runway (A41). `queue.remove` returning `None` is impossible; the `Diverted.at_ms` is `<= now_ms`. |
 | A35 | `end_name`, `busy_until` | PRE | `r < runways.len()`. Already enforced by indexing; no change needed. |
 | A36 | `snapshot` | POST | `fingerprint.len() == 16`. |
+
+### `state/ground.rs` (AL5)
+
+| ID | Function | Kind | Invariant |
+|---|---|---|---|
+| G0 | `centre_point`, `take_off_point` | PRE | An airport with gates has runway positions (`validate` refuses one without, `GroundWithoutPositions`). |
+| G1 | `GroundConfig::validate` | REJECT | 1 to `MAX_TERMINALS` terminals with unique, non-empty names (`BadTerminalName`), 1 to `MAX_GATES` gates each, positions within `MAX_POSITION_M`, and a turnaround from `MIN_TURNAROUND_MS` to `MAX_TURNAROUND_MS` (`OutOfRange`). |
+| G2 | `free_gate` | POST | The gate found is open and holds no plane. |
+| G3 | `park_due`, `leave_due`, `clear_runways`, `next_ground_event` | LOOP | Every parking, leaving and clearing time is reached exactly: `advance_time` stops at each one, so none is handled late. With gates, committed landings are stops too, and a landing committed for now is performed in the same step. |
+| G4 | `set_gates` | REJECT | An unknown terminal (or any terminal at an airport without gates) is rejected with `UnknownTerminal`, more than `MAX_GATES` with `TooManyGates`. The same number again is a no-op. |
+| Y2 | `layout::taxi_ms` | PRE/POST | The two points are no more than `4 * MAX_POSITION_M` apart by `x` plus `y`, so the time is at most `MAX_TAXI_MS`. |
 
 ### `scenario.rs`, `traffic.rs`, `policy.rs`
 

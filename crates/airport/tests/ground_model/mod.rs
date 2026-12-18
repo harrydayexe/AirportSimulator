@@ -1,0 +1,469 @@
+//! The checker's own model of gates and taxiing (design ticket AL5), worked
+//! out from the outputs alone. It shares the tables in `data.rs` with the
+//! airport but none of its logic: taxi times, thresholds and every choice
+//! are worked out again here.
+
+use std::collections::BTreeMap;
+
+use airport::data::{
+    AircraftType, METRES_PER_NM, RUNWAY_QUEUE_PENALTY_MS, SIN_E4, START_UP_MS, TAXI_KT,
+};
+use airport::{AirportConfig, Command, GroundConfig, Ms, Output};
+
+type Point = (i64, i64);
+
+fn sin(deg: u16) -> i64 {
+    let d = usize::from(deg % 360);
+    let s = |i: usize| i64::from(SIN_E4[i]);
+    match d {
+        0..=90 => s(d),
+        91..=180 => s(180 - d),
+        181..=270 => -s(d - 180),
+        _ => -s(360 - d),
+    }
+}
+
+fn taxi(from: Point, to: Point) -> Ms {
+    let metres = (from.0 - to.0).unsigned_abs() + (from.1 - to.1).unsigned_abs();
+    (metres * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM)
+}
+
+struct Gate {
+    flight: String,
+    parks_ms: Ms,
+    parked: bool,
+}
+
+/// An arrival that has landed and has not yet been given a gate.
+struct Landed {
+    flight: String,
+    runway: usize,
+    vacated_ms: Ms,
+    told: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Departure {
+    Stand {
+        leaves_ms: Ms,
+    },
+    Runway {
+        runway: usize,
+        to: Point,
+        ready_ms: Ms,
+    },
+    Waiting {
+        at: Point,
+        ready_ms: Ms,
+    },
+}
+
+pub struct GroundModel {
+    config: AirportConfig,
+    ground: GroundConfig,
+    open: Vec<u16>,
+    gates: BTreeMap<(usize, u16), Gate>,
+    /// Landed arrivals without a gate, in the order they landed.
+    landed: Vec<Landed>,
+    departures: BTreeMap<String, (Departure, &'static AircraftType)>,
+}
+
+impl GroundModel {
+    pub fn new(config: &AirportConfig) -> Option<Self> {
+        let ground = config.ground.clone()?;
+        Some(Self {
+            config: config.clone(),
+            open: ground.terminals.iter().map(|t| t.gates).collect(),
+            ground,
+            gates: BTreeMap::new(),
+            landed: Vec::new(),
+            departures: BTreeMap::new(),
+        })
+    }
+
+    fn terminal(&self, name: &str) -> usize {
+        self.ground
+            .terminals
+            .iter()
+            .position(|t| t.name == name)
+            .expect("an output named an unknown terminal")
+    }
+
+    fn terminal_point(&self, t: usize) -> Point {
+        let (x, y) = self.ground.terminals[t].position_m;
+        (i64::from(x), i64::from(y))
+    }
+
+    fn centre(&self, r: usize) -> Point {
+        let (x, y) = self.config.runways[r]
+            .centre_m
+            .expect("ground without positions");
+        (i64::from(x), i64::from(y))
+    }
+
+    /// Where a take-off from `end` starts: half the runway back from the
+    /// centre for the `low` end, half forward for the `high` end.
+    fn start_of(&self, end: &str) -> (usize, Point) {
+        let r = self.config.runway_index(end).expect("unknown runway end");
+        let runway = &self.config.runways[r];
+        let length = i64::from(runway.length_m);
+        let half = (
+            sin(runway.heading_deg) * length / 20_000,
+            sin(runway.heading_deg + 90) * length / 20_000,
+        );
+        let (cx, cy) = self.centre(r);
+        if runway.low == end {
+            (r, (cx - half.0, cy - half.1))
+        } else {
+            (r, (cx + half.0, cy + half.1))
+        }
+    }
+
+    fn free(&self, t: usize) -> Option<u16> {
+        (1..=self.open[t]).find(|g| !self.gates.contains_key(&(t, *g)))
+    }
+
+    fn any_free(&self) -> bool {
+        (0..self.open.len()).any(|t| self.free(t).is_some())
+    }
+
+    /// The runway a departure of type `ty` at `from` should go to, and the
+    /// taxi time, given the runway ends in use.
+    fn best_runway(
+        &self,
+        ty: &AircraftType,
+        from: Point,
+        active: &[String],
+        except: &str,
+    ) -> Option<(String, usize, Point, Ms)> {
+        active
+            .iter()
+            .filter_map(|end| {
+                let (r, start) = self.start_of(end);
+                if self.config.runways[r].length_m < ty.runway_m {
+                    return None;
+                }
+                let heading = self
+                    .departures
+                    .iter()
+                    .filter(|(id, (d, _))| {
+                        id.as_str() != except
+                            && matches!(d, Departure::Runway { runway, .. } if *runway == r)
+                    })
+                    .count() as u64;
+                let time = taxi(from, start);
+                Some((
+                    time + heading * RUNWAY_QUEUE_PENALTY_MS,
+                    r,
+                    end.clone(),
+                    start,
+                    time,
+                ))
+            })
+            .min_by_key(|c| (c.0, c.1))
+            .map(|(_, r, end, start, time)| (end, r, start, time))
+    }
+
+    pub fn accepted_departure(&mut self, flight: &str, ty: &'static AircraftType, leaves_ms: Ms) {
+        self.departures
+            .insert(flight.to_owned(), (Departure::Stand { leaves_ms }, ty));
+    }
+
+    pub fn landed(&mut self, flight: &str, runway: &str, vacated_ms: Ms) {
+        self.landed.push(Landed {
+            flight: flight.to_owned(),
+            runway: self
+                .config
+                .runway_index(runway)
+                .expect("landed on an unknown runway"),
+            vacated_ms,
+            told: false,
+        });
+    }
+
+    /// Checks a departure leaving `runway` at `at_ms`.
+    pub fn departed(&mut self, flight: &str, runway: &str, at_ms: Ms) -> Result<(), String> {
+        let r = self.config.runway_index(runway).expect("unknown runway");
+        match self.departures.remove(flight) {
+            Some((
+                Departure::Runway {
+                    runway, ready_ms, ..
+                },
+                _,
+            )) if runway == r && at_ms >= ready_ms => Ok(()),
+            other => Err(format!("departed from {runway} at {at_ms} when {other:?}")),
+        }
+    }
+
+    /// When a departure that has pushed back can reach its runway.
+    pub fn ready(&self, flight: &str) -> Option<Ms> {
+        match self.departures.get(flight)?.0 {
+            Departure::Runway { ready_ms, .. } | Departure::Waiting { ready_ms, .. } => {
+                Some(ready_ms)
+            }
+            Departure::Stand { .. } => None,
+        }
+    }
+
+    pub fn at_stand(&self, flight: &str) -> bool {
+        matches!(
+            self.departures.get(flight),
+            Some((Departure::Stand { .. }, _))
+        )
+    }
+
+    /// Checks one ground output against the model and updates it. Returns
+    /// an error saying what was wrong.
+    pub fn output(
+        &mut self,
+        output: &Output,
+        command: &Command,
+        active: &[String],
+    ) -> Result<(), String> {
+        match output {
+            Output::GateAssigned {
+                flight,
+                terminal,
+                gate,
+                at_ms,
+                parks_ms,
+            } => {
+                let t = self.terminal(terminal);
+                let first = self
+                    .landed
+                    .iter()
+                    .filter(|l| l.vacated_ms <= *at_ms)
+                    .min_by_key(|l| l.vacated_ms);
+                let Some(first) = first else {
+                    return Err("a gate for nobody clear of a runway".into());
+                };
+                if first.flight != *flight {
+                    return Err(format!("{flight} took a gate ahead of {}", first.flight));
+                }
+                let from = self.centre(first.runway);
+                if !first.told && first.vacated_ms != *at_ms {
+                    return Err("given a gate later than it was clear, without waiting".into());
+                }
+                let best = (0..self.open.len())
+                    .filter_map(|t| Some((taxi(from, self.terminal_point(t)), t, self.free(t)?)))
+                    .min();
+                if best != Some((parks_ms - at_ms, t, *gate)) {
+                    return Err(format!("not the nearest free gate: best {best:?}"));
+                }
+                let i = self
+                    .landed
+                    .iter()
+                    .position(|l| l.flight == *flight)
+                    .unwrap();
+                self.landed.remove(i);
+                self.gates.insert(
+                    (t, *gate),
+                    Gate {
+                        flight: flight.clone(),
+                        parks_ms: *parks_ms,
+                        parked: false,
+                    },
+                );
+            }
+            Output::WaitingForGate { flight, at_ms } => {
+                if self.any_free() {
+                    return Err("waits while a gate is free".into());
+                }
+                let Some(plane) = self.landed.iter_mut().find(|l| l.flight == *flight) else {
+                    return Err("waits without having landed".into());
+                };
+                if plane.told || plane.vacated_ms != *at_ms {
+                    return Err("told to wait twice, or not as it was clear".into());
+                }
+                plane.told = true;
+            }
+            Output::Parked {
+                flight,
+                terminal,
+                gate,
+                at_ms,
+            } => {
+                let t = self.terminal(terminal);
+                match self.gates.get_mut(&(t, *gate)) {
+                    Some(g) if g.flight == *flight && !g.parked && g.parks_ms == *at_ms => {
+                        g.parked = true;
+                    }
+                    _ => return Err("parked where it was not going".into()),
+                }
+            }
+            Output::LeftGate {
+                flight,
+                terminal,
+                gate,
+                at_ms,
+            } => {
+                let t = self.terminal(terminal);
+                match self.gates.remove(&(t, *gate)) {
+                    Some(g)
+                        if g.flight == *flight
+                            && g.parked
+                            && g.parks_ms + self.ground.turnaround_ms == *at_ms => {}
+                    _ => return Err("left a gate at the wrong time".into()),
+                }
+            }
+            Output::GatesChanged {
+                terminal, gates, ..
+            } => {
+                let t = self.terminal(terminal);
+                if !matches!(command, Command::SetGates { terminal: asked, gates: n } if asked == terminal && n == gates)
+                {
+                    return Err("gates changed without being asked".into());
+                }
+                self.open[t] = *gates;
+            }
+            _ => return self.departure_output(output, active),
+        }
+        Ok(())
+    }
+
+    /// The departures' part of [`GroundModel::output`].
+    fn departure_output(&mut self, output: &Output, active: &[String]) -> Result<(), String> {
+        match output {
+            Output::PushedBack {
+                flight,
+                runway,
+                at_ms,
+                ready_ms,
+            } => {
+                let Some((Departure::Stand { leaves_ms }, ty)) =
+                    self.departures.get(flight).copied()
+                else {
+                    return Err("pushed back from no stand".into());
+                };
+                if *at_ms < leaves_ms {
+                    return Err("pushed back early".into());
+                }
+                let from = self.terminal_point(0);
+                let Some((end, r, start, time)) = self.best_runway(ty, from, active, flight) else {
+                    return Err("pushed back with no runway".into());
+                };
+                if end != *runway || *ready_ms != at_ms + START_UP_MS + time {
+                    return Err(format!(
+                        "expected {end} ready at {}",
+                        at_ms + START_UP_MS + time
+                    ));
+                }
+                self.departures.insert(
+                    flight.clone(),
+                    (
+                        Departure::Runway {
+                            runway: r,
+                            to: start,
+                            ready_ms: *ready_ms,
+                        },
+                        ty,
+                    ),
+                );
+            }
+            Output::Rerouted {
+                flight,
+                runway,
+                at_ms,
+                ready_ms,
+            } => {
+                let (from, before) = match self.departures.get(flight) {
+                    Some((
+                        Departure::Runway {
+                            runway,
+                            to,
+                            ready_ms,
+                        },
+                        _,
+                    )) if !active
+                        .iter()
+                        .any(|end| self.config.runway_index(end) == Some(*runway)) =>
+                    {
+                        (*to, *ready_ms)
+                    }
+                    Some((Departure::Waiting { at, ready_ms }, _)) => (*at, *ready_ms),
+                    other => return Err(format!("rerouted from {other:?}")),
+                };
+                let ty = self.departures[flight].1;
+                let Some((end, r, start, time)) = self.best_runway(ty, from, active, flight) else {
+                    return Err("rerouted with no runway".into());
+                };
+                if end != *runway || *ready_ms != before.max(*at_ms) + time {
+                    return Err(format!(
+                        "expected {end} ready at {}",
+                        before.max(*at_ms) + time
+                    ));
+                }
+                self.departures.insert(
+                    flight.clone(),
+                    (
+                        Departure::Runway {
+                            runway: r,
+                            to: start,
+                            ready_ms: *ready_ms,
+                        },
+                        ty,
+                    ),
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Checks what must be true once a command's outputs are all in.
+    pub fn end_of_step(&mut self, clock: Ms, active: &[String]) -> Result<(), String> {
+        for plane in &self.landed {
+            if plane.vacated_ms <= clock && !plane.told {
+                return Err(format!("{} clear with neither gate nor wait", plane.flight));
+            }
+        }
+        if self.landed.iter().any(|l| l.told) && self.any_free() {
+            return Err("a plane waits while a gate is free".into());
+        }
+        for ((t, gate), g) in &self.gates {
+            let leaves = g.parks_ms + self.ground.turnaround_ms;
+            if (g.parks_ms <= clock) != g.parked || leaves <= clock {
+                return Err(format!(
+                    "{} at gate {gate} of terminal {t} out of time",
+                    g.flight
+                ));
+            }
+        }
+        let in_use = |model: &Self, r: usize| {
+            active
+                .iter()
+                .any(|end| model.config.runway_index(end) == Some(r))
+        };
+        let ids: Vec<String> = self.departures.keys().cloned().collect();
+        for id in ids {
+            let (departure, ty) = self.departures[&id];
+            let can_go = self.best_runway(ty, (0, 0), active, &id).is_some();
+            match departure {
+                Departure::Stand { leaves_ms } if leaves_ms <= clock && can_go => {
+                    return Err(format!("{id} still at its stand with a runway to go to"));
+                }
+                Departure::Runway {
+                    runway,
+                    to,
+                    ready_ms,
+                } if !in_use(self, runway) => {
+                    if can_go {
+                        return Err(format!("{id} heads for a runway out of use"));
+                    }
+                    self.departures
+                        .insert(id, (Departure::Waiting { at: to, ready_ms }, ty));
+                }
+                Departure::Waiting { .. } if can_go => {
+                    return Err(format!("{id} waits with a runway to go to"));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every plane has left: no stands, gates or waiting planes.
+    pub fn is_empty(&self) -> bool {
+        self.gates.is_empty() && self.landed.is_empty() && self.departures.is_empty()
+    }
+}
