@@ -199,17 +199,19 @@ Rough size is given as small, medium or large. These are relative guesses, not e
 | Command | What it means |
 |---|---|
 | Advance time | "The simulated time is now X." |
-| Request landing | A flight of a given aircraft type wants to land, no earlier than a given time. |
+| Request landing | A flight of a given aircraft type wants to land, no earlier than a given time, and with gates, perhaps to leave again as an onward flight. |
 | Request departure | A flight of a given aircraft type wants to take off, no earlier than a given time. |
 | Declare emergency | A flight has declared an emergency, either urgent ("pan-pan") or life-threatening ("mayday"). |
-| Close runway | A runway is unusable until further notice, with a reason (maintenance, storm). |
+| Close runway | A runway is unusable until a given time, with a reason (maintenance, storm). |
 | Open runway | A runway is usable again. |
 | Set wind | The wind is now a given speed and direction, with gusts if any. |
 | Ground stop | No movements at all until lifted. |
+| Set runway mode | A runway takes landings only, take-offs only, or both. |
+| Set gates | How many of a terminal's gates are open. |
 
 Inside, the airport keeps a queue of waiting flights and hands out runway slots first come, first served, subject to the separation rules below. Every open runway within its wind limits is in use; runways that affect each other (crossing, or near-parallel and close) are kept apart by gaps between their movements rather than by never using them together (Phase 3.1, AL7). A runway keeps its direction until more than 5 knots blow from behind, and near-parallel runways face the way the first listed does (AL9).
 
-**What "shallow but accurate" means.** Four aspects of real operations are modelled, using real rules and published numbers. Everything else about aviation is left out.
+**What "shallow but accurate" means.** Four aspects of real operations are modelled, using real rules and published numbers. Phase 3.1 adds a few more where they change how many aircraft get through: go-arounds, runways that affect each other by layout, runway modes and gusts, and gates, taxiing and turnarounds on the ground. Everything else about aviation is left out.
 
 1. **Landing separation.** Every aircraft leaves turbulent air behind it, called wake, and heavier aircraft leave more. Aircraft are sorted into the standard international weight classes (light, medium, heavy, and super for the Airbus A380), and the required gap behind an aircraft depends on both its class and the class of the one following. For example, a light aircraft must stay 6 nautical miles behind a heavy one, while a heavy behind a heavy needs 4. Where wake is not the limit, a general minimum of 3 nautical miles applies. Departures use time gaps instead, such as 2 minutes behind a heavy.
 2. **Flight performance.** Each aircraft type has a final approach speed. This is what turns a gap in miles into a gap in seconds: 5 nautical miles at 140 knots is about 129 seconds. So a slow aircraft following a fast one opens the gap up, and the order of the queue changes how many aircraft get through. Performance is kept to a short table per aircraft type: weight class, approach speed, and the runway length it needs.

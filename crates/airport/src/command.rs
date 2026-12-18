@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::Ms;
 
-/// Why a runway is closed or movements are stopped. Closures and ground
 /// What a runway is used for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,29 +24,17 @@ pub enum RunwayMode {
 impl RunwayMode {
     /// Whether an ordinary flight landing (`true`) or taking off may use a
     /// runway in this mode.
-    ///
-    /// # Panics
-    /// Never, unless a check on its own result fails, which would be a bug here.
     #[must_use]
     pub fn allows(self, landing: bool) -> bool {
-        let allowed = match self {
+        match self {
             Self::Mixed => true,
             Self::Landings => landing,
             Self::TakeOffs => !landing,
-        };
-        // A46
-        assert!(
-            allowed || self != Self::Mixed,
-            "RunwayMode::allows: a mixed runway turned a movement away"
-        );
-        assert!(
-            allowed == (self == Self::Mixed || (self == Self::Landings) == landing),
-            "RunwayMode::allows: {self:?} gave {allowed} for landing={landing}"
-        );
-        allowed
+        }
     }
 }
 
+/// Why a runway is closed or movements are stopped. Closures and ground
 /// stops are tracked per reason, so a storm closure and a maintenance
 /// closure of the same runway can overlap and be lifted separately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

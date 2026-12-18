@@ -740,9 +740,12 @@ impl Airport {
             .queue
             .iter()
             .filter(|(_, f)| match f.route {
-                Route::Runway { runway, .. } => {
-                    let state = &self.runways[usize::from(runway)];
-                    !state.active || (f.emergency.is_none() && !state.mode.allows(false))
+                Route::Runway { runway, to_m } => {
+                    let r = usize::from(runway);
+                    let state = &self.runways[r];
+                    !state.active
+                        || (f.emergency.is_none() && !state.mode.allows(false))
+                        || to_m != self.take_off_point(r)
                 }
                 Route::Waiting { .. } => true,
                 Route::Any => false,
@@ -757,7 +760,14 @@ impl Airport {
                 Route::Waiting { at_m } => at_m,
                 Route::Any => unreachable!("reroute: a flight with any runway"),
             };
-            let choice = self.choose_runway(flight.aircraft, from, flight.emergency.is_some());
+            let (aircraft, emergency) = (flight.aircraft, flight.emergency.is_some());
+            // Not counted among the departures already heading for a runway.
+            self.queue
+                .get_mut(&key)
+                .expect("reroute: key just read")
+                .route = Route::Waiting { at_m: from };
+            let choice = self.choose_runway(aircraft, from, emergency);
+            let flight = &self.queue[&key];
             assert!(
                 choice.is_none_or(|(r, taxi)| r < self.runways.len() && taxi <= MAX_TAXI_MS),
                 "reroute: {} sent to a runway that does not exist",
@@ -1032,11 +1042,23 @@ impl Airport {
                 flight.id
             );
         }
+        self.check_routes();
+    }
+
+    /// A45: every queued departure is routed to a runway that can take it,
+    /// starting from the end in use, or waits only while there is none.
+    fn check_routes(&self) {
         for flight in self.queue.values() {
             match flight.route {
                 Route::Any => assert_eq!(flight.kind, Kind::Arrival, "A45: {}", flight.id),
-                Route::Runway { runway, .. } => {
+                Route::Runway { runway, to_m } => {
                     let r = usize::from(runway);
+                    assert_eq!(
+                        to_m,
+                        self.take_off_point(r),
+                        "A45: {} taxis to the end runway {r} turned from",
+                        flight.id
+                    );
                     assert!(
                         self.runways[r].active
                             && self.config.runways[r].length_m

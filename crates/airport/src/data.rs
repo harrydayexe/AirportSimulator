@@ -166,6 +166,13 @@ pub const DEFAULT_FINAL_APPROACH_NM: u32 = 6;
 pub const DEFAULT_CROSSWIND_LIMIT_KT: u16 = 25;
 /// Farthest a runway's centre may be from the airport's origin, in metres.
 pub const MAX_POSITION_M: i32 = 20_000;
+/// Longest runway a configuration may have, in metres. The longest in
+/// civil use is about 5 500 m.
+pub const MAX_RUNWAY_LENGTH_M: u32 = 6_000;
+/// Farthest any point an aircraft taxis to or from may be from the origin
+/// along either axis, in metres: a threshold of the longest runway at the
+/// edge of the airport.
+pub const MAX_REACH_M: u64 = MAX_POSITION_M.unsigned_abs() as u64 + MAX_RUNWAY_LENGTH_M as u64 / 2;
 /// A runway keeps its end until the tailwind there, gusts included, is
 /// above this many knots, then turns round.
 pub const END_CHANGE_TAILWIND_KT: i64 = 5;
@@ -225,10 +232,9 @@ pub const MAX_MAYDAY_INSPECTION_MS: Ms = 24 * 3_600_000;
 pub const MAX_ARRIVAL_HOLD_MS: Ms = 24 * 3_600_000;
 /// See [`MAX_EXIT_EXTRA_MS`].
 pub const MAX_FINAL_APPROACH_NM: u32 = 50;
-/// The longest single taxi, at [`TAXI_KT`]: no two positions are more than
-/// `4 * MAX_POSITION_M` apart by `x` plus `y`. See [`MAX_EXIT_EXTRA_MS`].
-pub const MAX_TAXI_MS: Ms =
-    (4 * MAX_POSITION_M.unsigned_abs() as u64 * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
+/// The longest single taxi, at [`TAXI_KT`]: no two points are more than
+/// `4 * MAX_REACH_M` apart by `x` plus `y`. See [`MAX_EXIT_EXTRA_MS`].
+pub const MAX_TAXI_MS: Ms = (4 * MAX_REACH_M * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
 
 /// The short performance table kept for each aircraft type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,8 +10,8 @@ use crate::command::RunwayMode;
 use crate::data::{
     DEFAULT_CROSSWIND_LIMIT_KT, DEFAULT_FINAL_APPROACH_NM, DEFAULT_MAX_ARRIVAL_HOLD_MS,
     DEFAULT_MAYDAY_INSPECTION_MS, DEFAULT_TURNAROUND_MS, MAX_ARRIVAL_HOLD_MS, MAX_EXIT_EXTRA_MS,
-    MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_MAYDAY_INSPECTION_MS, MAX_POSITION_M, MAX_TERMINALS,
-    MAX_TURNAROUND_MS, MIN_TURNAROUND_MS,
+    MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_MAYDAY_INSPECTION_MS, MAX_POSITION_M,
+    MAX_RUNWAY_LENGTH_M, MAX_TERMINALS, MAX_TURNAROUND_MS, MIN_TURNAROUND_MS,
 };
 use crate::layout;
 
@@ -339,6 +339,7 @@ impl AirportConfig {
                 return Err(ConfigError::BadHeading(runway.name()));
             }
             within(runway.exit_extra_ms <= MAX_EXIT_EXTRA_MS, "exit_extra_ms")?;
+            within(runway.length_m <= MAX_RUNWAY_LENGTH_M, "length_m")?;
             for end in [&runway.low, &runway.high] {
                 if end.is_empty() || end.contains('/') {
                     return Err(ConfigError::BadRunwayName(end.clone()));
@@ -589,6 +590,13 @@ mod tests {
             config.validate(),
             Err(ConfigError::OutOfRange("final_approach_nm"))
         );
+        // A runway as long as the airport is wide would put its thresholds
+        // further apart than any taxi can be.
+        let mut config = AirportConfig::demo();
+        config.runways[0].length_m = 6_001;
+        assert_eq!(config.validate(), Err(ConfigError::OutOfRange("length_m")));
+        config.runways[0].length_m = 6_000;
+        assert_eq!(config.validate().map(|_| ()), Ok(()));
     }
 
     #[test]

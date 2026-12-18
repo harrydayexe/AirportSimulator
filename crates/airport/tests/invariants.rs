@@ -33,9 +33,9 @@ use ground_model::GroundModel;
 
 use airport::command::{DivertReason, GoAroundReason, Onward};
 use airport::data::{
-    AIRCRAFT_TYPES, AircraftType, GO_AROUND_MS, MAX_CLOSURE_MS, MAX_TIME_MS, SIN_E4, aircraft,
-    aircraft_index, approach_separation_nm, arrival_occupancy_ms, departure_occupancy_ms,
-    departure_separation_ms,
+    AIRCRAFT_TYPES, AircraftType, GO_AROUND_MS, MAX_CLOSURE_MS, MAX_FINAL_APPROACH_NM, MAX_GATES,
+    MAX_RUNWAY_LENGTH_M, MAX_TIME_MS, SIN_E4, aircraft, aircraft_index, approach_separation_nm,
+    arrival_occupancy_ms, departure_occupancy_ms, departure_separation_ms,
 };
 use airport::rng::Rng;
 use airport::scenario::{Scenario, Timed, run, script};
@@ -154,13 +154,54 @@ fn random_airport(rng: &mut Rng) -> AirportConfig {
             runway.mode = MODES[index(rng, MODES.len())];
         }
     }
-    config.final_approach_nm = 3 + below::<u32>(rng, 10);
+    // Now and then a final so long that flying it takes more than the 12
+    // minutes of a go-around.
+    config.final_approach_nm = if rng.below(8) == 0 {
+        13 + below::<u32>(rng, 38)
+    } else {
+        3 + below::<u32>(rng, 10)
+    };
     config.mayday_inspection_ms = rng.below(20) * MS_PER_MINUTE;
     config.max_arrival_hold_ms = match rng.below(3) {
         0 => None,
         _ => Some((10 + rng.below(60)) * MS_PER_MINUTE),
     };
     config
+}
+
+/// Every name a runway answers to, and every terminal's name.
+fn names(config: &AirportConfig) -> (Vec<String>, Vec<String>) {
+    let runways = config
+        .runways
+        .iter()
+        .flat_map(|r| [r.low.clone(), r.high.clone(), r.name()])
+        .collect();
+    let terminals = config
+        .ground
+        .iter()
+        .flat_map(|g| g.terminals.iter().map(|t| t.name.clone()))
+        .collect();
+    (runways, terminals)
+}
+
+/// Pushes a valid configuration to its limits: the longest final, runways
+/// up to the longest allowed, and everything spread out to the edge of the
+/// airport.
+fn stretch(rng: &mut Rng, config: &mut AirportConfig) {
+    let far = |rng: &mut Rng| below::<i32>(rng, 28_285) - 14_142;
+    config.final_approach_nm = MAX_FINAL_APPROACH_NM - below::<u32>(rng, 40);
+    for runway in &mut config.runways {
+        runway.length_m = MAX_RUNWAY_LENGTH_M - below::<u32>(rng, 3_000);
+        if runway.centre_m.is_some() {
+            runway.centre_m = Some((far(rng), far(rng)));
+        }
+    }
+    if let Some(ground) = &mut config.ground {
+        for terminal in &mut ground.terminals {
+            terminal.position_m = (far(rng), far(rng));
+        }
+    }
+    config.validate().unwrap();
 }
 
 /// A coordinate within 3 km of the origin.
@@ -573,6 +614,12 @@ fn arrival_gap(leader: &AircraftType, follower: &AircraftType, final_nm: u64) ->
 
 /// Time to fly the final approach at the type's approach speed, worked out
 /// without the airport's own code.
+/// How long a plane that goes around takes to be back: 12 minutes, or its
+/// whole final approach again if that is longer.
+fn fly_round(ty: &AircraftType, final_nm: u64) -> Ms {
+    GO_AROUND_MS.max(approach_time(ty, final_nm))
+}
+
 fn approach_time(ty: &AircraftType, final_nm: u64) -> Ms {
     (final_nm * MS_PER_HOUR).div_ceil(u64::from(ty.approach_speed_kt))
 }
@@ -600,7 +647,7 @@ fn gap_after(
 }
 
 /// How two runways affect each other, worked out without the airport's
-/// own code (apart from which runways cross, which `validate` reports).
+/// own code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rel {
     Crossing,
@@ -618,6 +665,105 @@ fn sin_e4(deg: u16) -> i64 {
         181..=270 => -s(d - 180),
         _ => -s(360 - d),
     }
+}
+
+/// Whether two runway headings are within 15 degrees, whichever way round.
+fn near_parallel(a: u16, b: u16) -> bool {
+    let apart = (a % 180).abs_diff(b % 180);
+    apart.min(180 - apart) <= 15
+}
+
+/// The ends in use in calm air with nothing closed: the low end of each
+/// runway, except that one within 15 degrees of an earlier listed runway
+/// faces the way the first of those does.
+fn calm_ends(config: &AirportConfig) -> Vec<String> {
+    let mut facing: Vec<u16> = Vec::new();
+    for runway in &config.runways {
+        let leader = facing
+            .iter()
+            .zip(&config.runways)
+            .find(|(_, earlier)| near_parallel(earlier.heading_deg, runway.heading_deg))
+            .map(|(&f, _)| f);
+        let low = runway.heading_deg % 360;
+        let turned = leader.is_some_and(|f| {
+            let apart = (low + 360 - f) % 360;
+            apart.min(360 - apart) > 90
+        });
+        facing.push(if turned { (low + 180) % 360 } else { low });
+    }
+    config
+        .runways
+        .iter()
+        .zip(&facing)
+        .map(|(r, &f)| {
+            if f == r.heading_deg % 360 {
+                r.low.clone()
+            } else {
+                r.high.clone()
+            }
+        })
+        .collect()
+}
+
+/// For each runway, the bit mask of the runways it crosses: those named in
+/// `crossings`, or with positions, those whose centrelines meet, from
+/// threshold to threshold (half a length either side of the centre,
+/// rounded towards the centre).
+fn crossing_masks(config: &AirportConfig) -> Vec<u16> {
+    let runways = &config.runways;
+    let mut masks = vec![0u16; runways.len()];
+    let mut join = |a: usize, b: usize| {
+        masks[a] |= 1 << b;
+        masks[b] |= 1 << a;
+    };
+    for (x, y) in &config.crossings {
+        join(
+            config.runway_index(x).unwrap(),
+            config.runway_index(y).unwrap(),
+        );
+    }
+    let ends = |r: &RunwayConfig| {
+        let (cx, cy) = r.centre_m.map(|(x, y)| (i64::from(x), i64::from(y)))?;
+        let length = i64::from(r.length_m);
+        let hx = sin_e4(r.heading_deg) * length / 20_000;
+        let hy = sin_e4(r.heading_deg + 90) * length / 20_000;
+        Some(((cx - hx, cy - hy), (cx + hx, cy + hy)))
+    };
+    for a in 0..runways.len() {
+        for b in a + 1..runways.len() {
+            if let (Some(p), Some(q)) = (ends(&runways[a]), ends(&runways[b]))
+                && meet(p, q)
+            {
+                join(a, b);
+            }
+        }
+    }
+    masks
+}
+
+type Seg = ((i64, i64), (i64, i64));
+
+/// Whether two segments share a point, touching included.
+fn meet((p1, p2): Seg, (q1, q2): Seg) -> bool {
+    let side = |a: (i64, i64), b: (i64, i64), c: (i64, i64)| {
+        let v = i128::from(b.0 - a.0) * i128::from(c.1 - a.1)
+            - i128::from(b.1 - a.1) * i128::from(c.0 - a.0);
+        v.signum()
+    };
+    let on = |a: (i64, i64), b: (i64, i64), c: (i64, i64)| {
+        side(a, b, c) == 0
+            && c.0 >= a.0.min(b.0)
+            && c.0 <= a.0.max(b.0)
+            && c.1 >= a.1.min(b.1)
+            && c.1 <= a.1.max(b.1)
+    };
+    let (d1, d2) = (side(q1, q2, p1), side(q1, q2, p2));
+    let (d3, d4) = (side(p1, p2, q1), side(p1, p2, q2));
+    (d1 * d2 < 0 && d3 * d4 < 0)
+        || on(q1, q2, p1)
+        || on(q1, q2, p2)
+        || on(p1, p2, q1)
+        || on(p1, p2, q2)
 }
 
 /// Distance in metres from `point` to the centreline of `runway`.
@@ -749,8 +895,8 @@ type Steps<'a> = [(&'a Command, Vec<Output>)];
     reason = "one pass over the outputs checks every rule; splitting it scatters the shared state"
 )]
 fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, complete: bool) {
-    let crossing = config.validate().unwrap();
-    let rel = relations(config, &crossing);
+    config.validate().unwrap();
+    let rel = relations(config, &crossing_masks(config));
     let final_nm = u64::from(config.final_approach_nm);
     let fail = |what: &str, detail: &dyn std::fmt::Debug| -> ! {
         panic!("seed {seed}: {what}: {detail:?}");
@@ -764,7 +910,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
             ..RunwayRecord::default()
         })
         .collect();
-    let mut active: Vec<String> = Airport::new(config.clone()).unwrap().active_runways();
+    let mut active = calm_ends(config);
     // Direction, speed and gust, as last reported.
     let mut wind: (u16, u16, Option<u16>) = (0, 0, None);
     let mut ground = GroundModel::new(config);
@@ -1018,7 +1164,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     }
                     if record
                         .went_around_ms
-                        .is_some_and(|t| *lands_ms < t + GO_AROUND_MS)
+                        .is_some_and(|t| *lands_ms < t + fly_round(record.ty, final_nm))
                     {
                         fail("lands before it could fly round", output);
                     }
@@ -1101,7 +1247,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                             }
                             let deadline = record.ready_ms + hold;
                             let after_going_around = record.went_around_ms == Some(*at_ms)
-                                && *at_ms + GO_AROUND_MS > deadline;
+                                && *at_ms + fly_round(record.ty, final_nm) > deadline;
                             if *at_ms != deadline && !after_going_around {
                                 fail("diverted at the wrong time", output);
                             }
@@ -1440,7 +1586,9 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                             }
                             _ => 0,
                         };
-                        let back_ms = flight_record.went_around_ms.map_or(0, |t| t + GO_AROUND_MS);
+                        let back_ms = flight_record
+                            .went_around_ms
+                            .map_or(0, |t| t + fly_round(ty, final_nm));
                         let own = &runways[r];
                         let mut earliest = ready_ms
                             .max(back_ms)
@@ -1770,12 +1918,11 @@ fn some_name(rng: &mut Rng, known: &[String]) -> String {
 fn no_command_can_crash_the_airport() {
     for seed in seeds() {
         let mut rng = Rng::new(seed);
-        let config = random_airport(&mut rng);
-        let runway_names: Vec<String> = config
-            .runways
-            .iter()
-            .flat_map(|r| [r.low.clone(), r.high.clone(), r.name()])
-            .collect();
+        let mut config = random_airport(&mut rng);
+        if rng.below(2) == 0 {
+            stretch(&mut rng, &mut config);
+        }
+        let (runway_names, terminal_names) = names(&config);
         let codes: Vec<String> = AIRCRAFT_TYPES.iter().map(|t| t.icao.to_owned()).collect();
         let mut airport = Airport::new(config).unwrap();
         let mut flights: Vec<String> = Vec::new();
@@ -1830,11 +1977,18 @@ fn no_command_can_crash_the_airport() {
                 6 => Command::SetWind {
                     direction_deg: below(&mut rng, u64::from(u16::MAX) + 1),
                     speed_kt: below(&mut rng, u64::from(u16::MAX) + 1),
-                    gust_kt: None,
+                    gust_kt: (rng.below(2) == 0).then(|| below(&mut rng, u64::from(u16::MAX) + 1)),
                 },
                 7 if rng.below(2) == 0 => Command::SetRunwayMode {
                     runway: some_name(&mut rng, &runway_names),
                     mode: MODES[index(&mut rng, MODES.len())],
+                },
+                7 if rng.below(2) == 0 => Command::SetGates {
+                    terminal: some_name(&mut rng, &terminal_names),
+                    gates: match rng.below(3) {
+                        0 => u16::MAX,
+                        _ => below(&mut rng, u64::from(MAX_GATES) + 2),
+                    },
                 },
                 _ if rng.below(2) == 0 => Command::GroundStop { reason },
                 _ => Command::LiftGroundStop { reason },

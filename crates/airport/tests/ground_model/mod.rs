@@ -492,7 +492,8 @@ impl GroundModel {
                         .iter()
                         .any(|end| self.config.runway_index(end) == Some(*runway))
                         || (!self.emergencies.contains(flight)
-                            && !self.modes[*runway].allows(false)) =>
+                            && !self.modes[*runway].allows(false))
+                        || self.turned_from(*runway, *to, active) =>
                     {
                         (*to, *ready_ms)
                     }
@@ -577,10 +578,20 @@ impl GroundModel {
                 Departure::Waiting { .. } if can_go => {
                     return Err(format!("{id} waits with a runway to go to"));
                 }
+                Departure::Runway { runway, to, .. } if self.turned_from(runway, to, active) => {
+                    return Err(format!("{id} heads for the end its runway turned from"));
+                }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Whether runway `r` is in use from an end that does not start at `to`.
+    fn turned_from(&self, r: usize, to: Point, active: &[String]) -> bool {
+        active
+            .iter()
+            .any(|end| self.config.runway_index(end) == Some(r) && self.start_of(end).1 != to)
     }
 
     /// Whether every plane has left: no stands, gates or waiting planes.

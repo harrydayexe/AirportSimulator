@@ -1865,6 +1865,23 @@ fn turning_the_runway_round_sends_a_plane_on_approach_round() {
 }
 
 #[test]
+fn after_going_around_a_plane_flies_a_long_final_all_over_again() {
+    // A 50 nm final at the PC12's 85 kt takes 50 * 3 600 000 / 85 =
+    // 2 117 648 ms, longer than the 12 minute go-around. P, due at
+    // 3 000 000, starts its approach at 882 352 and goes around at 900 000:
+    // it lands a whole final later, at 3 017 648, not before it asked.
+    let mut config = AirportConfig::single_runway();
+    config.final_approach_nm = 50;
+    let mut a = Airport::new(config).unwrap();
+    send(&mut a, &[land("P", "PC12", 3_000_000)]);
+    advance(&mut a, 900_000, 900_000);
+    let out = send(&mut a, &[stop(Reason::Storm), lift(Reason::Storm)]);
+    assert_eq!(went_around(&out), [("P", GoAroundReason::Stopped)]);
+    let out = advance(&mut a, 10_000_000, 60_000);
+    assert_eq!(movements(&out), [("P", "09", 3_017_648)]);
+}
+
+#[test]
 fn a_ground_stop_sends_a_plane_on_approach_round() {
     let mut a = single();
     send(&mut a, &[land("A", "A320", 300_000)]);
@@ -2837,6 +2854,23 @@ fn a_departure_waiting_for_a_runway_goes_at_once_when_it_declares() {
     assert_eq!(taxis(&out), [("D", "09L", 600_000, 600_000)]);
     let out = advance(&mut a, MS_PER_HOUR, 60_000);
     assert_eq!(movements(&out), [("D", "09L", 600_000)]);
+}
+
+#[test]
+fn a_departure_taxiing_to_a_runway_that_turns_round_heads_for_the_new_end() {
+    // D pushes back at 0 for 09, whose threshold is 1 750 m west of the
+    // centre, 2 450 m from the terminal: 240 000 to start up and
+    // 2 450 * 3 600 000 / (15 * 1 852) = 317 495 to taxi, ready at 557 495.
+    // At 100 000 the runway turns to 27: D goes on to the 09 threshold,
+    // then taxis the 3 500 m runway length to 27's, 453 564 ms more.
+    let mut a = gated(5);
+    let out = send(&mut a, &[depart("D", "A320", 0)]);
+    assert_eq!(taxis(&out), [("D", "09", 0, 557_495)]);
+    advance(&mut a, 100_000, 100_000);
+    let out = send(&mut a, &[wind(270, 10)]);
+    assert_eq!(taxis(&out), [("D", "27", 100_000, 1_011_059)]);
+    let out = advance(&mut a, MS_PER_HOUR, 60_000);
+    assert_eq!(movements(&out), [("D", "27", 1_011_059)]);
 }
 
 #[test]

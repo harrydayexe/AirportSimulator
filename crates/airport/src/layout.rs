@@ -4,7 +4,7 @@
 use crate::Ms;
 use crate::config::RunwayConfig;
 use crate::data::{
-    CLOSE_PARALLEL_M, MAX_POSITION_M, MAX_TAXI_MS, MEDIUM_PARALLEL_M, METRES_PER_NM,
+    CLOSE_PARALLEL_M, MAX_REACH_M, MAX_TAXI_MS, MEDIUM_PARALLEL_M, METRES_PER_NM,
     NEAR_PARALLEL_DEG, SIN_E4, TAXI_KT,
 };
 
@@ -176,13 +176,13 @@ pub fn spacing_m(a: &RunwayConfig, b: &RunwayConfig) -> Option<u64> {
 ///
 /// # Panics
 /// If the points are further apart than any two within
-/// [`MAX_POSITION_M`] of the origin can be.
+/// [`MAX_REACH_M`] of the origin on each axis can be.
 #[must_use]
 pub fn taxi_ms(from: Point, to: Point) -> Ms {
     let metres = from.0.abs_diff(to.0) + from.1.abs_diff(to.1);
-    // Y2: every position is within `MAX_POSITION_M` of the origin.
+    // Y2: every point is within `MAX_REACH_M` of the origin on each axis.
     assert!(
-        metres <= 4 * u64::from(MAX_POSITION_M.unsigned_abs()),
+        metres <= 4 * MAX_REACH_M,
         "taxi_ms: {metres} m between {from:?} and {to:?}"
     );
     let ms = (metres * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);

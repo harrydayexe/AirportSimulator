@@ -970,7 +970,7 @@ impl Airport {
             }
         }
         if changed {
-            self.reconfigure(out);
+            self.choose_runways(out);
         }
         // A42
         assert!(
@@ -1178,6 +1178,14 @@ impl Airport {
     /// [`NEAR_PARALLEL_DEG`](crate::data::NEAR_PARALLEL_DEG) of an earlier
     /// listed one face the way it does.
     fn reconfigure(&mut self, out: &mut Vec<Output>) {
+        self.choose_runways(out);
+        self.push_back_due(out);
+    }
+
+    /// As [`reconfigure`](Self::reconfigure), leaving pushbacks to the
+    /// ground step that follows in `advance_time`, so that at one instant
+    /// planes park and leave their gates before any departure pushes back.
+    fn choose_runways(&mut self, out: &mut Vec<Output>) {
         let before = self.active_runways();
         let count = self.runways.len();
         assert_eq!(count, self.config.runways.len(), "A1: reconfigure");
@@ -1241,7 +1249,6 @@ impl Airport {
             "A19: reconfigure left a closed runway in use"
         );
         self.reroute(out);
-        self.push_back_due(out);
     }
 
     /// Whether runway `r` should use its high end, given the ends already
@@ -1338,7 +1345,9 @@ impl Airport {
 
     /// The plane on approach to runway `r` as `id` goes around. It rejoins
     /// the queue in the place it had, and can land again once it has flown
-    /// round, unless that is past its hold limit: then it diverts.
+    /// round, unless that is past its hold limit: then it diverts. Flying
+    /// round takes [`GO_AROUND_MS`], or the whole final approach again if
+    /// that is longer.
     fn go_around(&mut self, r: usize, id: &str, reason: GoAroundReason, out: &mut Vec<Output>) {
         assert!(r < self.runways.len(), "go_around: runway {r}");
         let end = self.runways[r]
@@ -1356,7 +1365,13 @@ impl Airport {
             at_ms: self.now_ms,
             reason,
         });
-        flight.ready_ms = self.now_ms + GO_AROUND_MS;
+        flight.ready_ms = self.now_ms + GO_AROUND_MS.max(self.approach_ms(flight.aircraft));
+        // A3: an approach starts no earlier than one approach before the
+        // time asked, so flying round never lands it before then.
+        assert!(
+            flight.asked_ms <= flight.ready_ms,
+            "go_around: {id} ready before it asked"
+        );
         if self
             .hold_deadline(&flight)
             .is_some_and(|deadline| flight.ready_ms > deadline)
@@ -2667,7 +2682,8 @@ pub struct QueuedFlight {
     /// ICAO type designator, e.g. `A320`.
     pub aircraft: String,
     /// The time the flight asked for, or the time it asked if that was
-    /// later. It cannot move before this.
+    /// later. It cannot move before this, nor, after a go-around, before
+    /// it has flown round.
     pub ready_ms: Ms,
     /// The emergency it has declared, if any.
     pub emergency: Option<Emergency>,
