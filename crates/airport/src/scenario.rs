@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, Emergency, Output};
 use crate::config::{AirportConfig, ConfigError};
+use crate::data::MAX_CLOSURE_MS;
 use crate::state::{Airport, Snapshot};
 use crate::traffic::{TrafficParams, generate};
 use crate::{MS_PER_HOUR, Ms, policy};
@@ -140,7 +141,8 @@ pub const DEMO_TICK_MS: Ms = 5_000;
 /// hours, interrupted by a little of everything.
 ///
 /// - A westerly wind to begin with, so the two parallel runways are in use.
-/// - Maintenance closes runway 09R/27L from 20% to 35% of the way through.
+/// - Maintenance closes runway 09R/27L from 20% to 35% of the way through,
+///   or for [`MAX_CLOSURE_MS`] from 20% if that is shorter.
 /// - From 50% to 66% a southerly gale puts the parallels out of crosswind
 ///   limits, leaving only the short crossing runway. Aircraft that need a
 ///   longer one hold, and divert if it lasts too long for them.
@@ -182,7 +184,7 @@ pub fn demo(seed: u64, hours: u32, arrivals_per_hour: u32, departures_per_hour: 
     timed.extend(policy::maintenance(
         "09R/27L",
         percent(20),
-        percent(15),
+        percent(15).min(MAX_CLOSURE_MS),
         0,
         duration,
     ));
@@ -304,6 +306,43 @@ mod tests {
         }
         assert_eq!(result.end.stats.arrival_delay_ms, arrivals);
         assert_eq!(result.end.stats.departure_delay_ms, departures);
+    }
+
+    fn maintenance_reopening(scenario: &Scenario) -> Vec<Ms> {
+        scenario
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::CloseRunway {
+                    reason: crate::Reason::Maintenance,
+                    reopens_ms,
+                    ..
+                } => Some(*reopens_ms),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_short_demo_closes_for_fifteen_percent_of_the_run() {
+        let hours = 10;
+        let duration = Ms::from(hours) * MS_PER_HOUR;
+        assert_eq!(
+            maintenance_reopening(&demo(1, hours, 20, 20)),
+            [duration / 100 * 35]
+        );
+    }
+
+    #[test]
+    fn a_long_demo_closes_for_at_most_a_day() {
+        let hours = 200;
+        let duration = Ms::from(hours) * MS_PER_HOUR;
+        let scenario = demo(1, hours, 20, 20);
+        assert_eq!(
+            maintenance_reopening(&scenario),
+            [duration / 100 * 20 + MAX_CLOSURE_MS]
+        );
+        run(&scenario).unwrap();
     }
 
     #[test]
