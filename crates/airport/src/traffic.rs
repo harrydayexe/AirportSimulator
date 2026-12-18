@@ -30,6 +30,14 @@ pub struct TrafficParams {
     /// milliseconds, both ends included, rather than for as long as the
     /// airport allows.
     pub hold_ms: Option<(Ms, Ms)>,
+    /// Rush hours: the relative share of flights asking for each hour of
+    /// the window, the first starting at `start_ms`. Empty spreads them
+    /// evenly. Otherwise it covers every hour, the last even if partial,
+    /// with some weight among them; a flight picks an hour in proportion to
+    /// its weight, then a time within it. The number of flights is the
+    /// same either way. Departures of their own when flights are `linked`
+    /// still spread evenly over the first hour.
+    pub hourly_weights: Vec<u32>,
 }
 
 /// A typical mix for a large airport: mostly medium jets, some heavies.
@@ -75,6 +83,7 @@ impl TrafficParams {
             mix: default_mix(),
             linked: false,
             hold_ms: None,
+            hourly_weights: Vec::new(),
         }
     }
 }
@@ -88,10 +97,12 @@ const AIRLINES: [&str; 10] = [
 /// The same parameters always give the same list, ordered by filing time.
 ///
 /// # Panics
-/// If flights are to be generated but the mix has no weight (T1), or if the
-/// result is out of order or reuses an identifier (T3).
+/// If flights are to be generated but the mix has no weight (T1), if the
+/// hourly weights are given but miss an hour of the window or are all zero
+/// (T4), or if the result is out of order or reuses an identifier (T3).
 #[must_use]
 pub fn generate(params: &TrafficParams) -> Vec<Timed> {
+    check_hourly_weights(params);
     let mut rng = Rng::new(params.seed);
     let total_weight: u64 = params.mix.iter().map(|(_, w)| u64::from(*w)).sum();
     let mut flights = Vec::new();
@@ -100,7 +111,8 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
         (true, params.arrivals_per_hour),
         (false, params.departures_per_hour),
     ] {
-        let window_ms = if params.linked && !landing {
+        let first_hour_only = params.linked && !landing;
+        let window_ms = if first_hour_only {
             params.duration_ms.min(MS_PER_HOUR)
         } else {
             params.duration_ms
@@ -113,8 +125,7 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
             );
         }
         for _ in 0..count {
-            let earliest_ms = params.start_ms + rng.below(window_ms);
-            assert!(earliest_ms >= params.start_ms, "traffic: before window");
+            let earliest_ms = ask_time(params, &mut rng, window_ms, !first_hour_only);
             let aircraft = pick(&params.mix, rng.below(total_weight));
             #[expect(
                 clippy::cast_possible_truncation,
@@ -164,6 +175,68 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
     flights.sort_by_key(|timed| timed.at_ms);
     check_generated(params, &flights);
     flights
+}
+
+/// T4: hourly weights, if given, cover every hour of the window, the last
+/// even if partial, and give some of them a weight.
+fn check_hourly_weights(params: &TrafficParams) {
+    let weights = &params.hourly_weights;
+    if weights.is_empty() {
+        return;
+    }
+    let hours = params.duration_ms.div_ceil(MS_PER_HOUR);
+    assert!(
+        weights.len() as u64 >= hours,
+        "traffic: {} hourly weights for a window of {hours} hours",
+        weights.len()
+    );
+    assert!(
+        weights.iter().any(|w| *w > 0),
+        "traffic: hourly weights are all zero"
+    );
+    assert!(
+        hours == 0 || weights.iter().take(hour_count(hours)).any(|w| *w > 0),
+        "traffic: hourly weights are all zero within the window"
+    );
+}
+
+/// `hours` as a count of list entries.
+fn hour_count(hours: u64) -> usize {
+    usize::try_from(hours).unwrap_or(usize::MAX)
+}
+
+/// A time to ask for, in the window of `window_ms` from `params.start_ms`:
+/// anywhere in it with equal chance, or, if `weighted` and hourly weights
+/// are given, at any time in an hour picked in proportion to its weight.
+fn ask_time(params: &TrafficParams, rng: &mut Rng, window_ms: Ms, weighted: bool) -> Ms {
+    assert!(window_ms > 0, "traffic: a time in an empty window");
+    let weights = &params.hourly_weights;
+    let offset = if !weighted || weights.is_empty() {
+        rng.below(window_ms)
+    } else {
+        let hours = hour_count(window_ms.div_ceil(MS_PER_HOUR));
+        let total: u64 = weights.iter().take(hours).map(|w| u64::from(*w)).sum();
+        // T4: checked by `check_hourly_weights` before any flight is made.
+        assert!(total > 0, "traffic: no weight within the window");
+        let hour = pick_hour(&weights[..hours], rng.below(total));
+        let from = hour * MS_PER_HOUR;
+        from + rng.below((window_ms - from).min(MS_PER_HOUR))
+    };
+    assert!(offset < window_ms, "traffic: {offset} ms past the window");
+    params.start_ms + offset
+}
+
+/// The hour `roll` lands on, with each hour covering its weight in values.
+fn pick_hour(weights: &[u32], mut roll: u64) -> u64 {
+    for (hour, weight) in (0u64..).zip(weights) {
+        let weight = u64::from(*weight);
+        if roll < weight {
+            return hour;
+        }
+        roll -= weight;
+    }
+    // T4: `ask_time` rolls below the total weight of these hours.
+    unreachable!("traffic: roll beyond the total hourly weight")
 }
 
 /// T3: in filing order, filed no later than the time asked for, and every
@@ -425,6 +498,102 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    /// How many flights ask for a time in each hour of the window.
+    fn per_hour(traffic: &[Timed], hours: usize) -> Vec<u32> {
+        let mut counts = vec![0; hours];
+        for request in requests(traffic) {
+            counts[usize::try_from(request.1 / MS_PER_HOUR).unwrap()] += 1;
+        }
+        counts
+    }
+
+    #[test]
+    fn no_hourly_weights_give_todays_traffic() {
+        // The times `unlinked_traffic_is_what_it_was_before_flights_were_linked`
+        // recorded before rush hours existed.
+        let mut params = TrafficParams::new(4, MS_PER_HOUR, 3, 2);
+        params.hourly_weights = Vec::new();
+        let filed: Vec<Ms> = generate(&params).iter().map(|t| t.at_ms).collect();
+        assert_eq!(filed, [0, 14_578, 542_508, 569_904, 2_319_192]);
+        // Weights move flights between hours but never change how many.
+        params.duration_ms = 3 * MS_PER_HOUR;
+        let even = generate(&params).len();
+        params.hourly_weights = vec![5, 0, 1];
+        assert_eq!(generate(&params).len(), even);
+    }
+
+    #[test]
+    fn rush_hours_take_their_share_and_quiet_hours_none() {
+        // 40 arrivals an hour for 4 hours is 160, weighted 0 : 3 : 0 : 1,
+        // so about 120 in the second hour and 40 in the fourth.
+        let mut params = TrafficParams::new(11, 4 * MS_PER_HOUR, 40, 0);
+        params.hourly_weights = vec![0, 3, 0, 1];
+        let traffic = generate(&params);
+        assert_eq!(traffic.len(), 160);
+        let counts = per_hour(&traffic, 4);
+        assert_eq!((counts[0], counts[2]), (0, 0));
+        assert_eq!(counts[1] + counts[3], 160);
+        assert!((100..=140).contains(&counts[1]), "{counts:?}");
+    }
+
+    #[test]
+    fn a_partial_last_hour_keeps_its_flights_inside_the_window() {
+        // A 90-minute window with all the weight on its last half hour.
+        let mut params = TrafficParams::new(12, 90 * MS_PER_MINUTE, 20, 20);
+        params.hourly_weights = vec![0, 1];
+        let traffic = generate(&params);
+        assert_eq!(traffic.len(), 60);
+        assert!(
+            requests(&traffic)
+                .iter()
+                .all(|r| (MS_PER_HOUR..90 * MS_PER_MINUTE).contains(&r.1))
+        );
+    }
+
+    #[test]
+    fn linked_departures_of_their_own_still_fill_the_first_hour() {
+        let mut params = TrafficParams::new(13, 3 * MS_PER_HOUR, 10, 10);
+        params.linked = true;
+        params.hourly_weights = vec![0, 1, 1];
+        let traffic = requests(&generate(&params));
+        let arrivals: Vec<_> = traffic.iter().filter(|r| r.3).collect();
+        let departures: Vec<_> = traffic.iter().filter(|r| !r.3).collect();
+        assert_eq!((arrivals.len(), departures.len()), (30, 10));
+        assert!(arrivals.iter().all(|r| r.1 >= MS_PER_HOUR));
+        assert!(departures.iter().all(|r| r.1 < MS_PER_HOUR));
+    }
+
+    #[test]
+    #[should_panic(expected = "all zero")]
+    fn hourly_weights_all_zero_are_a_bug() {
+        let mut params = TrafficParams::new(1, 2 * MS_PER_HOUR, 5, 5);
+        params.hourly_weights = vec![0, 0];
+        let _ = generate(&params);
+    }
+
+    #[test]
+    #[should_panic(expected = "all zero within the window")]
+    fn hourly_weights_only_past_the_window_are_a_bug() {
+        let mut params = TrafficParams::new(1, 2 * MS_PER_HOUR, 5, 5);
+        params.hourly_weights = vec![0, 0, 4];
+        let _ = generate(&params);
+    }
+
+    #[test]
+    #[should_panic(expected = "hourly weights for a window of 3 hours")]
+    fn hourly_weights_shorter_than_the_window_are_a_bug() {
+        let mut params = TrafficParams::new(1, 150 * MS_PER_MINUTE, 5, 5);
+        params.hourly_weights = vec![1, 1];
+        let _ = generate(&params);
+    }
+
+    #[test]
+    fn pick_hour_lands_on_the_right_side_of_each_boundary() {
+        let weights = [2, 0, 1];
+        let hours: Vec<u64> = [0, 1, 2].iter().map(|r| pick_hour(&weights, *r)).collect();
+        assert_eq!(hours, [0, 0, 2]);
     }
 
     #[test]

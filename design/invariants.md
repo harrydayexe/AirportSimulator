@@ -372,6 +372,7 @@ These are built by code, not by users, so assertions on their arguments are appr
 | T1 | `traffic::generate` | PRE | If any flights are to be generated: `mix` is non-empty, `total_weight > 0` and `duration_ms > 0`. **Today** an empty mix silently generates A320s through the fallback at the end of `pick`. |
 | T2 | `pick` | PRE | `roll < total weight`. The final line becomes `unreachable!`. |
 | T3 | `traffic::generate` | POST | The result is sorted by `at_ms`, every `at_ms <= earliest_ms`, and flight identifiers, onward ones included, are unique. With `linked` (AL6) every onward flight is due at least `ONWARD_AFTER_MS` after its arrival asks to land; without it there are none. |
+| T4 | `traffic::generate`, `ask_time` | PRE | (AL13) `hourly_weights` is empty, or covers every hour of the window (the last even if partial) and gives at least one of them a weight; anything else is a bug in the caller. An empty list draws exactly the times it did before rush hours. A weighted time falls in its hour and inside the window, and the number of flights never depends on the weights. |
 | P1 | `policy::curfew` | PRE | `start_of_day_ms < MS_PER_DAY` and `end_of_day_ms <= MS_PER_DAY`. POST: `0 < length <= MS_PER_DAY`. |
 | P2 | `policy::maintenance` | PRE | `0 < duration_ms <= MAX_CLOSURE_MS`, and `every_ms == 0 \|\| every_ms >= duration_ms`. Each closure carries its own reopening time, so no `OpenRunway` is sent. |
 | P3 | `policy::wind_schedule` | PRE | Every direction `<= 360`. Otherwise the schedule is rejected at run time, one command at a time. |
