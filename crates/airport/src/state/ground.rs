@@ -370,6 +370,7 @@ impl Airport {
             route: Route::Any,
             due_ms: onward.earliest_ms,
             onward: None,
+            hold_ms: None,
         };
         let key = (leaves_ms, seq);
         let id = flight.id.clone();

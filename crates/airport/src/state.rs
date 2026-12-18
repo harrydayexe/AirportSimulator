@@ -39,9 +39,10 @@ use crate::command::{
 use crate::config::MAX_RUNWAYS;
 use crate::config::{AirportConfig, ConfigError};
 use crate::data::{
-    AIRCRAFT_TYPES, END_CHANGE_TAILWIND_KT, GO_AROUND_MS, MAX_APPROACH_TAILWIND_KT, MAX_CLOSURE_MS,
-    MAX_FILING_AHEAD_MS, MAX_TIME_MS, MIN_OCCUPANCY_MS, TAKE_OFF_AHEAD_OF_LANDING_NM, aircraft,
-    aircraft_index, arrival_occupancy_ms, departure_occupancy_ms, departure_separation_ms,
+    AIRCRAFT_TYPES, END_CHANGE_TAILWIND_KT, GO_AROUND_MS, MAX_APPROACH_TAILWIND_KT,
+    MAX_ARRIVAL_HOLD_MS, MAX_CLOSURE_MS, MAX_FILING_AHEAD_MS, MAX_TIME_MS, MIN_OCCUPANCY_MS,
+    TAKE_OFF_AHEAD_OF_LANDING_NM, aircraft, aircraft_index, arrival_occupancy_ms,
+    departure_occupancy_ms, departure_separation_ms,
 };
 use crate::fingerprint::fingerprint;
 use crate::layout::{self, Point, Relation};
@@ -127,6 +128,9 @@ struct Flight {
     due_ms: Ms,
     /// The flight this arrival leaves as after its turnaround, if any.
     onward: Option<ground::Turnaround>,
+    /// How long past `asked_ms` an arrival can hold before it diverts: its
+    /// own fuel, or the airport's limit. `None` for departures.
+    hold_ms: Option<Ms>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -454,11 +458,12 @@ impl Airport {
                 aircraft,
                 earliest_ms,
                 onward,
+                hold_ms,
             } => self.request(
                 flight,
                 aircraft,
                 *earliest_ms,
-                (Kind::Arrival, onward.as_ref()),
+                (Kind::Arrival, onward.as_ref(), *hold_ms),
                 &mut out,
             ),
             Command::RequestDeparture {
@@ -469,7 +474,7 @@ impl Airport {
                 flight,
                 aircraft,
                 *earliest_ms,
-                (Kind::Departure, None),
+                (Kind::Departure, None, None),
                 &mut out,
             ),
             Command::DeclareEmergency { flight, kind } => {
@@ -688,13 +693,15 @@ impl Airport {
         id: &str,
         aircraft_code: &str,
         earliest_ms: Ms,
-        (kind, onward): (Kind, Option<&Onward>),
+        (kind, onward, hold_ms): (Kind, Option<&Onward>, Option<Ms>),
         out: &mut Vec<Output>,
     ) {
         if self.flights.contains_key(id) {
             return self.reject(id, RejectReason::DuplicateFlight, out);
         }
-        if earliest_ms > self.now_ms + MAX_FILING_AHEAD_MS {
+        if earliest_ms > self.now_ms + MAX_FILING_AHEAD_MS
+            || hold_ms.is_some_and(|hold| hold > MAX_ARRIVAL_HOLD_MS)
+        {
             return self.reject(id, RejectReason::InvalidTime, out);
         }
         let Some(index) = aircraft_index(aircraft_code) else {
@@ -740,7 +747,17 @@ impl Airport {
                 earliest_ms: o.earliest_ms,
                 aircraft: index,
             }),
+            hold_ms: match kind {
+                Kind::Arrival => hold_ms.or(self.config.max_arrival_hold_ms),
+                Kind::Departure => None,
+            },
         };
+        assert!(
+            flight
+                .hold_ms
+                .is_none_or(|hold| hold <= MAX_ARRIVAL_HOLD_MS),
+            "request: {id} holds for too long"
+        );
         let added = 1 + u64::from(onward.is_some());
         let sizes = (self.flights.len() as u64, self.stats.accepted);
         if kind == Kind::Departure && self.ground.is_some() {
@@ -1441,9 +1458,10 @@ impl Airport {
 
     /// The plane on approach to runway `r` as `id` goes around. It rejoins
     /// the queue in the place it had, and can land again once it has flown
-    /// round, unless that is past its hold limit: then it diverts. Flying
-    /// round takes [`GO_AROUND_MS`], or the whole final approach again if
-    /// that is longer.
+    /// round. Flying round takes [`GO_AROUND_MS`], or the whole final
+    /// approach again if that is longer. If that brings it back past its
+    /// hold limit, it has burnt the fuel it would need to go elsewhere, so
+    /// it declares a pan-pan and rejoins ahead of ordinary traffic.
     fn go_around(&mut self, r: usize, id: &str, reason: GoAroundReason, out: &mut Vec<Output>) {
         assert!(r < self.runways.len(), "go_around: runway {r}");
         let end = self.runways[r]
@@ -1468,21 +1486,28 @@ impl Airport {
             flight.asked_ms <= flight.ready_ms,
             "go_around: {id} ready before it asked"
         );
-        if self
-            .hold_deadline(&flight)
-            .is_some_and(|deadline| flight.ready_ms > deadline)
-        {
-            self.divert(flight, self.now_ms, DivertReason::HoldLimit, out);
+        if Self::hold_deadline(&flight).is_some_and(|deadline| flight.ready_ms > deadline) {
+            flight.emergency = Some(Emergency::PanPan);
+            out.push(Output::EmergencyDeclared {
+                flight: id.to_owned(),
+                at_ms: self.now_ms,
+                kind: Emergency::PanPan,
+            });
+            self.enqueue(flight);
         } else {
             self.requeue(flight);
         }
-        // A19c
+        // A19c, A50
         assert!(
-            matches!(
-                self.flights.get(id),
-                Some(FlightStatus::Queued(_) | FlightStatus::Diverted)
-            ),
-            "go_around: {id} neither queued nor diverted"
+            matches!(self.flights.get(id), Some(FlightStatus::Queued(_))),
+            "go_around: {id} not back in the queue"
+        );
+        assert!(
+            self.queue
+                .values()
+                .find(|f| f.id == id)
+                .is_some_and(|f| Self::hold_deadline(f).is_none_or(|d| f.ready_ms <= d)),
+            "A50: {id} queued and due back after its hold limit"
         );
     }
 
@@ -1841,7 +1866,7 @@ impl Airport {
                 .filter_map(|r| Some((self.earliest(r, flight, &plan)?, r)))
                 .min();
             let Some((t, r)) = best else { continue };
-            if self.hold_deadline(flight).is_some_and(|d| t > d) {
+            if Self::hold_deadline(flight).is_some_and(|d| t > d) {
                 continue;
             }
             if ordinary && t > limit_ms {
@@ -1974,9 +1999,9 @@ impl Airport {
 
     /// The moment an ordinary arrival gives up waiting, if there is one
     /// (A33: only ordinary arrivals have one).
-    fn hold_deadline(&self, flight: &Flight) -> Option<Ms> {
+    fn hold_deadline(flight: &Flight) -> Option<Ms> {
         let deadline = if flight.kind == Kind::Arrival && flight.emergency.is_none() {
-            self.config.max_arrival_hold_ms.map(|hold| {
+            flight.hold_ms.map(|hold| {
                 flight
                     .asked_ms
                     .checked_add(hold)
@@ -2070,7 +2095,7 @@ impl Airport {
         let id = &flight.id;
         assert!(at_ms >= flight.ready_ms, "perform: {id} before it is ready");
         self.check_spacing(flight, r, at_ms);
-        if let Some(deadline) = self.hold_deadline(flight) {
+        if let Some(deadline) = Self::hold_deadline(flight) {
             assert!(at_ms <= deadline, "perform: {id} after its hold limit");
         }
         assert!(
@@ -2160,9 +2185,6 @@ impl Airport {
 
     /// Diverts every ordinary arrival that has run out of holding time.
     fn divert_overdue(&mut self, out: &mut Vec<Output>) {
-        let Some(hold) = self.config.max_arrival_hold_ms else {
-            return;
-        };
         let first_normal = QueueKey {
             priority: PRIORITY_NORMAL,
             asked_ms: 0,
@@ -2171,8 +2193,10 @@ impl Airport {
         let overdue: Vec<QueueKey> = self
             .queue
             .range(first_normal..)
-            .take_while(|(key, _)| key.asked_ms + hold <= self.now_ms)
-            .filter(|(_, flight)| flight.kind == Kind::Arrival)
+            .take_while(|(key, _)| key.asked_ms <= self.now_ms)
+            .filter(|(_, flight)| {
+                Self::hold_deadline(flight).is_some_and(|deadline| deadline <= self.now_ms)
+            })
             .map(|(key, _)| *key)
             .collect();
         for key in overdue {
@@ -2186,7 +2210,8 @@ impl Airport {
                 "divert_overdue: {} is an emergency",
                 flight.id
             );
-            let at_ms = flight.asked_ms + hold;
+            let at_ms = Self::hold_deadline(&flight)
+                .expect("divert_overdue: an overdue flight has a deadline");
             assert!(
                 key.priority == PRIORITY_NORMAL && at_ms <= self.now_ms,
                 "divert_overdue: {} is not due at {at_ms} ms",
@@ -2247,6 +2272,7 @@ impl Airport {
                     aircraft: aircraft(flight.aircraft).icao.to_owned(),
                     ready_ms: flight.asked_ms,
                     emergency: flight.emergency,
+                    diverts_ms: Self::hold_deadline(flight),
                 })
                 .collect(),
             ground: self.ground_snapshot(),
@@ -2554,22 +2580,21 @@ impl Airport {
         }
 
         // A10: nobody still waiting who should have diverted. Ordinary
-        // flights sort last.
-        if let Some(hold) = self.config.max_arrival_hold_ms {
-            let first_normal = QueueKey {
-                priority: PRIORITY_NORMAL,
-                asked_ms: 0,
-                seq: 0,
-            };
-            for flight in self.queue.range(first_normal..).map(|(_, f)| f) {
-                if flight.kind == Kind::Arrival {
-                    assert!(
-                        flight.asked_ms + hold > self.now_ms,
-                        "A10: {} overdue but still queued",
-                        flight.id
-                    );
-                }
-            }
+        // flights sort last. One filed just now with no time to hold is
+        // decided at the next tick.
+        let first_normal = QueueKey {
+            priority: PRIORITY_NORMAL,
+            asked_ms: 0,
+            seq: 0,
+        };
+        for flight in self.queue.range(first_normal..).map(|(_, f)| f) {
+            assert!(
+                Self::hold_deadline(flight).is_none_or(
+                    |d| d > self.now_ms || (d == self.now_ms && flight.filed_ms == self.now_ms)
+                ),
+                "A10: {} overdue but still queued",
+                flight.id
+            );
         }
 
         // A12
@@ -2806,4 +2831,8 @@ pub struct QueuedFlight {
     pub ready_ms: Ms,
     /// The emergency it has declared, if any.
     pub emergency: Option<Emergency>,
+    /// When it diverts if it has not started its approach by then: the end
+    /// of its holding time, for an ordinary arrival that has one.
+    #[serde(default)]
+    pub diverts_ms: Option<Ms>,
 }

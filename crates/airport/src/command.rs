@@ -126,6 +126,11 @@ pub enum Command {
         /// gates. It is accepted along with the landing.
         #[serde(default)]
         onward: Option<Onward>,
+        /// How long past `earliest_ms` it can hold before it must divert, at
+        /// most [`MAX_ARRIVAL_HOLD_MS`](crate::data::MAX_ARRIVAL_HOLD_MS).
+        /// Without it, the airport's `max_arrival_hold_ms` applies.
+        #[serde(default)]
+        hold_ms: Option<Ms>,
     },
     /// A flight wants to take off, no earlier than `earliest_ms`, which may
     /// be at most [`MAX_FILING_AHEAD_MS`](crate::data::MAX_FILING_AHEAD_MS)
@@ -230,7 +235,9 @@ pub enum RejectReason {
     InvalidWind,
     /// The time is past [`MAX_TIME_MS`](crate::data::MAX_TIME_MS), a
     /// request asks for a slot more than
-    /// [`MAX_FILING_AHEAD_MS`](crate::data::MAX_FILING_AHEAD_MS) ahead, or a
+    /// [`MAX_FILING_AHEAD_MS`](crate::data::MAX_FILING_AHEAD_MS) ahead or can
+    /// hold for more than
+    /// [`MAX_ARRIVAL_HOLD_MS`](crate::data::MAX_ARRIVAL_HOLD_MS), or a
     /// closure would not end after the clock or would last more than
     /// [`MAX_CLOSURE_MS`](crate::data::MAX_CLOSURE_MS).
     InvalidTime,
@@ -246,8 +253,7 @@ pub enum RejectReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DivertReason {
-    /// It held for as long as the airport allows without getting a slot,
-    /// or went around and could not be back in time.
+    /// It held for as long as it could without getting a slot.
     HoldLimit,
     /// No runway it could use was open and within its wind limits.
     NoRunway,

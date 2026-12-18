@@ -26,6 +26,10 @@ pub struct TrafficParams {
     /// 90 minutes after it asks to land. Departures of their own are then
     /// generated only for the first hour. Needs an airport with gates.
     pub linked: bool,
+    /// If set, each arrival can hold for a time drawn from this range, in
+    /// milliseconds, both ends included, rather than for as long as the
+    /// airport allows.
+    pub hold_ms: Option<(Ms, Ms)>,
 }
 
 /// A typical mix for a large airport: mostly medium jets, some heavies.
@@ -70,6 +74,7 @@ impl TrafficParams {
             notice_ms: 20 * 60_000,
             mix: default_mix(),
             linked: false,
+            hold_ms: None,
         }
     }
 }
@@ -129,11 +134,19 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
                     number += 1;
                     onward
                 });
+                let hold_ms = params.hold_ms.map(|(shortest, longest)| {
+                    assert!(
+                        shortest <= longest,
+                        "traffic: holds from {shortest} to {longest} ms"
+                    );
+                    shortest + rng.below(longest - shortest + 1)
+                });
                 Command::RequestLanding {
                     flight,
                     aircraft,
                     earliest_ms,
                     onward,
+                    hold_ms,
                 }
             } else {
                 Command::RequestDeparture {
@@ -149,11 +162,15 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
         }
     }
     flights.sort_by_key(|timed| timed.at_ms);
+    check_generated(params, &flights);
+    flights
+}
 
-    // T3: in filing order, filed no later than the time asked for, and every
-    // identifier used once.
+/// T3: in filing order, filed no later than the time asked for, and every
+/// identifier used once.
+fn check_generated(params: &TrafficParams, flights: &[Timed]) {
     let mut ids = std::collections::BTreeSet::new();
-    for timed in &flights {
+    for timed in flights {
         let (Command::RequestLanding {
             flight,
             earliest_ms,
@@ -188,7 +205,6 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
     }
     assert!(flights.is_sorted_by_key(|timed| timed.at_ms));
     assert!(ids.len() >= flights.len(), "traffic: lost an identifier");
-    flights
 }
 
 /// The least time from an arrival asking to land to its onward flight's
@@ -378,6 +394,37 @@ mod tests {
         }
         // 20 an hour for 4 hours; 12 departures in the first hour only.
         assert_eq!((arrivals, departures), (80, 12));
+    }
+
+    #[test]
+    fn arrivals_can_be_given_their_own_holding_times() {
+        let mut params = TrafficParams::new(3, 2 * MS_PER_HOUR, 20, 20);
+        let plain = generate(&params);
+        params.hold_ms = Some((10 * MS_PER_MINUTE, 30 * MS_PER_MINUTE));
+        let fuelled = generate(&params);
+        assert_eq!(plain.len(), fuelled.len());
+        let mut holds = Vec::new();
+        for timed in &fuelled {
+            match &timed.command {
+                Command::RequestLanding { hold_ms, .. } => holds.push(hold_ms.unwrap()),
+                Command::RequestDeparture { .. } => {}
+                other => panic!("unexpected command {other:?}"),
+            }
+        }
+        assert_eq!(holds.len(), 40);
+        assert!(
+            holds
+                .iter()
+                .all(|h| (10 * MS_PER_MINUTE..=30 * MS_PER_MINUTE).contains(h))
+        );
+        assert!(holds.iter().any(|h| *h != holds[0]));
+        assert!(plain.iter().all(|t| !matches!(
+            t.command,
+            Command::RequestLanding {
+                hold_ms: Some(_),
+                ..
+            }
+        )));
     }
 
     #[test]

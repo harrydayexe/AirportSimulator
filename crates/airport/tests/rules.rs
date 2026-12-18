@@ -14,6 +14,18 @@ fn land(flight: &str, aircraft: &str, earliest_ms: Ms) -> Command {
         aircraft: aircraft.into(),
         earliest_ms,
         onward: None,
+        hold_ms: None,
+    }
+}
+
+/// A landing that can hold for only `hold_ms` past `earliest_ms`.
+fn land_holding(flight: &str, aircraft: &str, earliest_ms: Ms, hold_ms: Ms) -> Command {
+    Command::RequestLanding {
+        flight: flight.into(),
+        aircraft: aircraft.into(),
+        earliest_ms,
+        onward: None,
+        hold_ms: Some(hold_ms),
     }
 }
 
@@ -1814,31 +1826,109 @@ fn closing_a_runway_sends_its_plane_round_to_the_other() {
 }
 
 #[test]
-fn a_plane_that_cannot_be_back_in_time_diverts_after_going_around() {
-    // Holding at most 10 minutes: back at 200 000 + 720 000 is after its
-    // limit of 300 000 + 600 000, so it diverts at once.
+fn a_low_fuel_plane_that_goes_around_declares_a_pan_pan_and_lands_first() {
+    // 09L is too short for a B738, so sixteen of them, all asking for 0,
+    // use 09R one behind the other: 3 nm at 144 kt is 75 000 ms, so F12 is
+    // due at 900 000. A, an A320 that can hold for only 10 minutes, asks for
+    // 300 000 and takes 09L, on approach from 142 335.
+    //
+    // 09L closes at 200 000. A goes round and could be back at 200 000 +
+    // 720 000 = 920 000, past its limit of 300 000 + 600 000. It has burnt
+    // the fuel to go elsewhere, so it declares a pan-pan instead of
+    // diverting, and takes 09R at 920 000: 78 833 behind F11 at 825 000
+    // (3 nm at 137 kt) is 903 833, early enough. F12, which asked before A,
+    // now lands behind it: 3 nm at 144 kt after 920 000 is 995 000.
     let mut config = AirportConfig::new(
         "Two",
         vec![
-            RunwayConfig::new("09L", "27R", 90, 3_500),
+            RunwayConfig::new("09L", "27R", 90, 2_100),
             RunwayConfig::new("09R", "27L", 90, 3_500),
         ],
     );
-    config.max_arrival_hold_ms = Some(10 * MS_PER_MINUTE);
+    config.max_arrival_hold_ms = None;
     let mut a = Airport::new(config).unwrap();
-    send(&mut a, &[land("A", "A320", 300_000)]);
-    advance(&mut a, 200_000, 1_000);
-    let out = send(&mut a, &[close("09L", Reason::Incident)]);
-    assert_eq!(went_around(&out), [("A", GoAroundReason::RunwayClosed)]);
+    for i in 0..16 {
+        send(&mut a, &[land(&format!("F{i}"), "B738", 0)]);
+    }
+    send(
+        &mut a,
+        &[land_holding("A", "A320", 300_000, 10 * MS_PER_MINUTE)],
+    );
+    let mut out = advance(&mut a, 200_000, 1_000);
+    let closed = send(&mut a, &[close("09L", Reason::Incident)]);
+    assert_eq!(went_around(&closed), [("A", GoAroundReason::RunwayClosed)]);
     assert_eq!(
-        out.last(),
-        Some(&Output::Diverted {
+        closed.last(),
+        Some(&Output::EmergencyDeclared {
             flight: "A".into(),
             at_ms: 200_000,
-            delay_ms: 0,
-            reason: DivertReason::HoldLimit
+            kind: Emergency::PanPan,
         })
     );
+    assert_eq!(diverted(&closed), []);
+    out.extend(advance(&mut a, MS_PER_HOUR, 1_000));
+    let landed = movements(&out);
+    let near: Vec<_> = landed
+        .iter()
+        .filter(|m| ["F11", "A", "F12"].contains(&m.0))
+        .collect();
+    assert_eq!(
+        near,
+        [
+            &("F11", "09R", 825_000),
+            &("A", "09R", 920_000),
+            &("F12", "09R", 995_000)
+        ]
+    );
+}
+
+#[test]
+fn a_plane_with_its_own_fuel_diverts_when_that_runs_out() {
+    // The airport lets planes hold for 45 minutes, but B can hold for only
+    // 2 minutes. Behind A, B could land at 78 833, but it diverts at
+    // 120 000. C, with as much fuel as it likes, waits as long as it must.
+    let mut config = AirportConfig::single_runway();
+    config.max_arrival_hold_ms = Some(45 * MS_PER_MINUTE);
+    let mut a = Airport::new(config).unwrap();
+    send(
+        &mut a,
+        &[
+            land("A", "A320", 0),
+            emergency("A", Emergency::Mayday),
+            land_holding("B", "A320", 0, 2 * MS_PER_MINUTE),
+            land_holding("C", "A320", 0, 24 * MS_PER_HOUR),
+        ],
+    );
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(diverted(&out), [("B", 120_000)]);
+    // The inspection after A's mayday runs from 50 000 to 950 000.
+    assert_eq!(movements(&out), [("A", "09", 0), ("C", "09", 950_000)]);
+    let snapshot_holds: Vec<Option<Ms>> = {
+        let mut b = Airport::new(AirportConfig::single_runway()).unwrap();
+        send(
+            &mut b,
+            &[
+                land_holding("D", "A320", 60_000, MS_PER_MINUTE),
+                land("E", "A320", 60_000),
+            ],
+        );
+        b.snapshot().queue.iter().map(|q| q.diverts_ms).collect()
+    };
+    assert_eq!(snapshot_holds, [Some(120_000), None]);
+}
+
+#[test]
+fn a_plane_cannot_say_it_holds_for_more_than_a_day() {
+    let mut a = single();
+    let out = a.apply(&land_holding("A", "A320", 0, 24 * MS_PER_HOUR + 1));
+    assert!(matches!(
+        out[..],
+        [Output::Rejected {
+            reason: RejectReason::InvalidTime,
+            ..
+        }]
+    ));
+    assert_eq!(a.queue_len(), 0);
 }
 
 #[test]
@@ -2315,6 +2405,7 @@ fn land_then(flight: &str, earliest_ms: Ms, onward: &str, leaves_ms: Ms) -> Comm
             flight: onward.into(),
             earliest_ms: leaves_ms,
         }),
+        hold_ms: None,
     }
 }
 

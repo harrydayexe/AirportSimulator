@@ -391,6 +391,7 @@ mod tests {
                     aircraft: "A320".into(),
                     earliest_ms: 0,
                     onward: None,
+                    hold_ms: None,
                 },
                 Command::AdvanceTime { now_ms: 600_000 },
             ],
