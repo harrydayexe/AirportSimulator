@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use host::DemoOptions;
 use host::airport::command::DivertReason;
 use host::airport::scenario::RunResult;
-use host::airport::{Output, RunwayMode, StopScope};
+use host::airport::{Output, RunwayMode, StopScope, Surface, Visibility};
 use host::faults::Level;
 use host::mistakes::Switches;
 use host::run::Report;
@@ -730,6 +730,22 @@ fn describe(output: &Output) -> Option<String> {
             clock(*at_ms),
             gust_kt.map_or_else(String::new, |gust| format!(" gusting {gust}"))
         ),
+        Output::ConditionsChanged {
+            at_ms,
+            visibility,
+            surface,
+        } => format!(
+            "{} {} visibility, {} runways",
+            clock(*at_ms),
+            match visibility {
+                Visibility::Good => "good",
+                Visibility::Low => "low",
+            },
+            match surface {
+                Surface::Dry => "dry",
+                Surface::Wet => "wet",
+            }
+        ),
         Output::GroundStopStarted {
             at_ms,
             reason,
@@ -1311,6 +1327,14 @@ mod tests {
                 gust_kt: Some(25),
             }),
             "00:00:00 wind 005 at 10 kt gusting 25"
+        );
+        assert_eq!(
+            line(Output::ConditionsChanged {
+                at_ms: 0,
+                visibility: Visibility::Low,
+                surface: Surface::Wet,
+            }),
+            "00:00:00 low visibility, wet runways"
         );
         assert!(
             line(Output::RunwayOpened {

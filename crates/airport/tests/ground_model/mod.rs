@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use airport::data::{
     AircraftType, METRES_PER_NM, RUNWAY_QUEUE_PENALTY_MS, SIN_E4, START_UP_MS, TAXI_KT,
+    WET_LENGTH_PERCENT,
 };
 use airport::{AirportConfig, Command, GroundConfig, Ms, Output, RunwayMode};
 
@@ -83,6 +84,9 @@ pub struct GroundModel {
     emergencies: BTreeSet<String>,
     /// Whether a ground stop halts departures, so none pushes back (AL10).
     pub departures_stopped: bool,
+    /// Whether the runways are wet, so each aircraft needs more of one
+    /// (AL12).
+    pub wet: bool,
 }
 
 impl GroundModel {
@@ -100,6 +104,7 @@ impl GroundModel {
             modes: config.runways.iter().map(|r| r.mode).collect(),
             emergencies: BTreeSet::new(),
             departures_stopped: false,
+            wet: false,
         })
     }
 
@@ -141,6 +146,15 @@ impl GroundModel {
         }
     }
 
+    /// The runway length `ty` needs: 15% more, rounded up, when wet.
+    fn length_needed(&self, ty: &AircraftType) -> u32 {
+        if self.wet {
+            (ty.runway_m * WET_LENGTH_PERCENT).div_ceil(100)
+        } else {
+            ty.runway_m
+        }
+    }
+
     fn free(&self, t: usize) -> Option<u16> {
         (1..=self.open[t]).find(|g| !self.gates.contains_key(&(t, *g)))
     }
@@ -162,7 +176,7 @@ impl GroundModel {
             .iter()
             .filter_map(|end| {
                 let (r, start) = self.start_of(end);
-                if self.config.runways[r].length_m < ty.runway_m
+                if self.config.runways[r].length_m < self.length_needed(ty)
                     || (!self.emergencies.contains(except) && !self.modes[r].allows(false))
                 {
                     return None;
@@ -490,10 +504,11 @@ impl GroundModel {
                             to,
                             ready_ms,
                         },
-                        _,
+                        ty,
                     )) if !active
                         .iter()
                         .any(|end| self.config.runway_index(end) == Some(*runway))
+                        || self.config.runways[*runway].length_m < self.length_needed(ty)
                         || (!self.emergencies.contains(flight)
                             && !self.modes[*runway].allows(false))
                         || self.turned_from(*runway, *to, active) =>
@@ -553,10 +568,11 @@ impl GroundModel {
                 ));
             }
         }
-        let in_use = |model: &Self, r: usize, id: &str| {
+        let in_use = |model: &Self, r: usize, id: &str, ty: &AircraftType| {
             active
                 .iter()
                 .any(|end| model.config.runway_index(end) == Some(r))
+                && model.config.runways[r].length_m >= model.length_needed(ty)
                 && (model.emergencies.contains(id) || model.modes[r].allows(false))
         };
         let ids: Vec<String> = self.departures.keys().cloned().collect();
@@ -573,7 +589,7 @@ impl GroundModel {
                     runway,
                     to,
                     ready_ms,
-                } if !in_use(self, runway, &id) => {
+                } if !in_use(self, runway, &id, ty) => {
                     if can_go {
                         return Err(format!("{id} heads for a runway out of use"));
                     }

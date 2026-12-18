@@ -41,6 +41,11 @@ impl WakeClass {
 /// nautical miles (Doc 4444, 8.7.3).
 pub const MIN_RADAR_SEPARATION_NM: u32 = 3;
 
+/// Minimum distance between landings in low visibility, in nautical miles,
+/// in place of [`MIN_RADAR_SEPARATION_NM`]. A wake minimum that is larger
+/// still applies. **Assumption. Check.**
+pub const LOW_VISIBILITY_SEPARATION_NM: u32 = 6;
+
 /// Wake separation on approach in nautical miles, `[leader][follower]`.
 /// Zero means wake sets no minimum for that pair (Doc 4444, 8.7.3.4, plus
 /// the A380 guidance).
@@ -53,15 +58,21 @@ const WAKE_APPROACH_NM: [[u32; 4]; 4] = [
 ];
 
 /// Required distance between two arrivals on the same runway, in nautical
-/// miles: the wake minimum or the radar minimum, whichever is greater.
+/// miles: the wake minimum or `min_nm`, whichever is greater. `min_nm` is
+/// [`MIN_RADAR_SEPARATION_NM`], or [`LOW_VISIBILITY_SEPARATION_NM`] in low
+/// visibility.
 ///
 /// # Panics
-/// Never, unless a check on its own result fails, which would be a bug here.
+/// If `min_nm` is neither of those, which would be a bug in the caller.
 #[must_use]
-pub fn approach_separation_nm(leader: WakeClass, follower: WakeClass) -> u32 {
-    let nm = WAKE_APPROACH_NM[leader.index()][follower.index()].max(MIN_RADAR_SEPARATION_NM);
+pub fn approach_separation_nm(leader: WakeClass, follower: WakeClass, min_nm: u32) -> u32 {
     assert!(
-        (MIN_RADAR_SEPARATION_NM..=8).contains(&nm),
+        min_nm == MIN_RADAR_SEPARATION_NM || min_nm == LOW_VISIBILITY_SEPARATION_NM,
+        "approach_separation_nm: a minimum of {min_nm} nm"
+    );
+    let nm = WAKE_APPROACH_NM[leader.index()][follower.index()].max(min_nm);
+    assert!(
+        (min_nm..=8).contains(&nm),
         "approach_separation_nm: {nm} nm for {leader:?} then {follower:?}"
     );
     nm
@@ -107,6 +118,14 @@ const DEPARTURE_OCCUPANCY_MS: [Ms; 4] = [30_000, 40_000, 50_000, 55_000];
 
 /// The shortest time any movement occupies a runway.
 pub const MIN_OCCUPANCY_MS: Ms = 30_000;
+
+/// Time a landing occupies a wet runway beyond what it would dry.
+/// **Assumption. Check.**
+pub const WET_EXTRA_OCCUPANCY_MS: Ms = 10_000;
+
+/// Runway length an aircraft needs on a wet runway, as a percentage of the
+/// length it needs dry. **Assumption. Check.**
+pub const WET_LENGTH_PERCENT: u32 = 115;
 
 /// See [`ARRIVAL_OCCUPANCY_MS`].
 ///
@@ -417,13 +436,44 @@ mod tests {
 
     #[test]
     fn approach_separation_matches_doc_4444() {
-        assert_eq!(approach_separation_nm(Heavy, Light), 6);
-        assert_eq!(approach_separation_nm(Heavy, Medium), 5);
-        assert_eq!(approach_separation_nm(Heavy, Heavy), 4);
-        assert_eq!(approach_separation_nm(Medium, Light), 5);
-        assert_eq!(approach_separation_nm(Super, Heavy), 6);
-        assert_eq!(approach_separation_nm(Super, Medium), 7);
-        assert_eq!(approach_separation_nm(Super, Light), 8);
+        assert_eq!(
+            approach_separation_nm(Heavy, Light, MIN_RADAR_SEPARATION_NM),
+            6
+        );
+        assert_eq!(
+            approach_separation_nm(Heavy, Medium, MIN_RADAR_SEPARATION_NM),
+            5
+        );
+        assert_eq!(
+            approach_separation_nm(Heavy, Heavy, MIN_RADAR_SEPARATION_NM),
+            4
+        );
+        assert_eq!(
+            approach_separation_nm(Medium, Light, MIN_RADAR_SEPARATION_NM),
+            5
+        );
+        assert_eq!(
+            approach_separation_nm(Super, Heavy, MIN_RADAR_SEPARATION_NM),
+            6
+        );
+        assert_eq!(
+            approach_separation_nm(Super, Medium, MIN_RADAR_SEPARATION_NM),
+            7
+        );
+        assert_eq!(
+            approach_separation_nm(Super, Light, MIN_RADAR_SEPARATION_NM),
+            8
+        );
+    }
+
+    #[test]
+    fn low_visibility_raises_only_the_smaller_minimums() {
+        let low = LOW_VISIBILITY_SEPARATION_NM;
+        assert_eq!(approach_separation_nm(Medium, Medium, low), 6);
+        assert_eq!(approach_separation_nm(Heavy, Heavy, low), 6);
+        assert_eq!(approach_separation_nm(Heavy, Light, low), 6);
+        assert_eq!(approach_separation_nm(Super, Medium, low), 7);
+        assert_eq!(approach_separation_nm(Super, Light, low), 8);
     }
 
     #[test]
@@ -436,7 +486,10 @@ mod tests {
             (Heavy, Super),
             (Super, Super),
         ] {
-            assert_eq!(approach_separation_nm(leader, follower), 3);
+            assert_eq!(
+                approach_separation_nm(leader, follower, MIN_RADAR_SEPARATION_NM),
+                3
+            );
         }
     }
 
@@ -475,7 +528,7 @@ mod tests {
         for (l, leader) in CLASSES.iter().enumerate() {
             for (f, follower) in CLASSES.iter().enumerate() {
                 assert_eq!(
-                    approach_separation_nm(*leader, *follower),
+                    approach_separation_nm(*leader, *follower, MIN_RADAR_SEPARATION_NM),
                     expected[l][f],
                     "{follower:?} behind {leader:?}"
                 );

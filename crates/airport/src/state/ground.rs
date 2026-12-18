@@ -588,7 +588,7 @@ impl Airport {
             self.runways.len(),
             self.config.runways.len()
         );
-        let needs_m = aircraft(index).runway_m;
+        let needs_m = self.needs_m(index);
         let mut given = vec![0u64; self.runways.len()];
         for flight in self.queue.values() {
             if let Route::Runway { runway, .. } = flight.route {
@@ -746,6 +746,7 @@ impl Airport {
                     let r = usize::from(runway);
                     let state = &self.runways[r];
                     !state.active
+                        || self.config.runways[r].length_m < self.needs_m(f.aircraft)
                         || (f.emergency.is_none() && !state.mode.allows(false))
                         || to_m != self.take_off_point(r)
                 }
@@ -1064,8 +1065,7 @@ impl Airport {
                     );
                     assert!(
                         self.runways[r].active
-                            && self.config.runways[r].length_m
-                                >= aircraft(flight.aircraft).runway_m
+                            && self.config.runways[r].length_m >= self.needs_m(flight.aircraft)
                             && (flight.emergency.is_some() || self.runways[r].mode.allows(false)),
                         "A45: {} taxis to runway {r}, which cannot take it",
                         flight.id

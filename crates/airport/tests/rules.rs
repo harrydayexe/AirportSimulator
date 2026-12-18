@@ -5,7 +5,8 @@
 use airport::command::{DivertReason, GoAroundReason};
 use airport::{
     Airport, AirportConfig, Command, Emergency, GroundConfig, MS_PER_DAY, MS_PER_HOUR,
-    MS_PER_MINUTE, Ms, Output, Reason, RejectReason, RunwayConfig, RunwayMode, StopScope,
+    MS_PER_MINUTE, Ms, Output, Reason, RejectReason, RunwayConfig, RunwayMode, StopScope, Surface,
+    Visibility,
 };
 
 fn land(flight: &str, aircraft: &str, earliest_ms: Ms) -> Command {
@@ -3164,4 +3165,216 @@ fn stopping_departures_keeps_planes_at_their_gates_so_arrivals_wait() {
         onward_times(&out, "A2"),
         (2_000_000, 2_557_495, 2_557_495, 2_000_000)
     );
+}
+
+// ---------------------------------------------------------------------------
+// AL12: visibility and wet runways.
+// ---------------------------------------------------------------------------
+
+fn conditions(visibility: Visibility, surface: Surface) -> Command {
+    Command::SetConditions {
+        visibility,
+        surface,
+    }
+}
+
+#[test]
+fn low_visibility_spaces_landings_six_miles_apart() {
+    // A320 behind A320 has no wake minimum, so the 3 nm radar minimum
+    // becomes 6 nm: 6 / 137 h = 157 664.2 ms, rounded up.
+    let mut a = single();
+    let out = send(&mut a, &[conditions(Visibility::Low, Surface::Dry)]);
+    assert_eq!(
+        out,
+        [Output::ConditionsChanged {
+            at_ms: 0,
+            visibility: Visibility::Low,
+            surface: Surface::Dry,
+        }]
+    );
+    send(&mut a, &[land("A", "A320", 0), land("B", "A320", 0)]);
+    assert_eq!(times(&advance(&mut a, MS_PER_HOUR, 1_000)), [0, 157_665]);
+}
+
+#[test]
+fn low_visibility_leaves_a_wider_wake_gap_alone() {
+    // A320 behind A388 needs 7 nm of wake, more than 6, so the gap is the
+    // same as in good visibility:
+    // (6 + 7) / 137 h - 6 / 138 h = 341 605.8 - 156 521.7 = 185 084.1 ms.
+    let mut a = single();
+    send(
+        &mut a,
+        &[
+            conditions(Visibility::Low, Surface::Dry),
+            land("S", "A388", 0),
+            land("M", "A320", 0),
+        ],
+    );
+    assert_eq!(times(&advance(&mut a, MS_PER_HOUR, 1_000)), [0, 185_085]);
+}
+
+#[test]
+fn a_wet_runway_keeps_a_landing_ten_seconds_longer() {
+    // A medium landing occupies the runway for 50 s, 60 s when wet, so the
+    // take-off behind it waits until 60 000.
+    let mut a = single();
+    send(
+        &mut a,
+        &[
+            conditions(Visibility::Good, Surface::Wet),
+            land("A", "A320", 0),
+            depart("D", "A320", 0),
+        ],
+    );
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(times(&out), [0, 60_000]);
+    assert!(out.iter().any(|o| matches!(
+        o,
+        Output::Landed {
+            at_ms: 0,
+            vacated_ms: 60_000,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_landing_made_on_a_wet_runway_keeps_it_after_it_dries() {
+    // A lands on the wet runway at 0 and turns off at 60 000. The runway
+    // dries at 1 000, but A is still on it: D, asking for 1 000, waits for
+    // 60 000, not the 50 000 a dry landing would need.
+    let mut a = single();
+    send(
+        &mut a,
+        &[
+            conditions(Visibility::Good, Surface::Wet),
+            land("A", "A320", 0),
+        ],
+    );
+    let mut out = advance(&mut a, 1_000, 1_000);
+    send(
+        &mut a,
+        &[
+            conditions(Visibility::Good, Surface::Dry),
+            depart("D", "A320", 1_000),
+        ],
+    );
+    out.extend(advance(&mut a, MS_PER_HOUR, 1_000));
+    assert_eq!(movements(&out), [("A", "09", 0), ("D", "09", 60_000)]);
+}
+
+#[test]
+fn a_wet_runway_needs_fifteen_percent_more_length() {
+    // A B738 needs 2 300 m dry and 2 300 x 1.15 = 2 645 m wet, more than
+    // the 2 400 m runway, so an arrival has no runway and diverts as soon as
+    // it asks to land. An A320 needs 2 000 x 1.15 = 2 300 m and still lands.
+    // A departing B738 waits until the runway dries at 600 000; the A320 has
+    // long turned off.
+    let config = AirportConfig::new("Short", vec![RunwayConfig::new("09", "27", 90, 2_400)]);
+    let mut a = Airport::new(config).unwrap();
+    send(&mut a, &[conditions(Visibility::Good, Surface::Wet)]);
+    let out = send(
+        &mut a,
+        &[
+            land("B", "B738", 0),
+            land("S", "A320", 0),
+            depart("D", "B738", 0),
+        ],
+    );
+    assert!(out.contains(&Output::Diverted {
+        flight: "B".into(),
+        at_ms: 0,
+        delay_ms: 0,
+        reason: DivertReason::NoRunway,
+    }));
+    let mut out = advance(&mut a, 600_000, 1_000);
+    send(&mut a, &[conditions(Visibility::Good, Surface::Dry)]);
+    out.extend(advance(&mut a, MS_PER_HOUR, 1_000));
+    assert_eq!(movements(&out), [("S", "09", 0), ("D", "09", 600_000)]);
+}
+
+#[test]
+fn worse_visibility_sends_round_an_approach_now_too_close() {
+    // Two A320s ask for 300 000. A lands then; B is 3 nm behind at 300 000
+    // + 78 833 = 378 833. Both are on approach (6 / 137 h = 157 665 ms) by
+    // 250 000, when visibility drops: B now needs 6 nm, 157 665 ms, behind
+    // A, so it goes round. A carries on. B can land again 12 minutes later,
+    // at 250 000 + 720 000 = 970 000.
+    let mut a = single();
+    send(
+        &mut a,
+        &[land("A", "A320", 300_000), land("B", "A320", 300_000)],
+    );
+    let mut out = advance(&mut a, 250_000, 1_000);
+    let changed = send(&mut a, &[conditions(Visibility::Low, Surface::Dry)]);
+    assert_eq!(went_around(&changed), [("B", GoAroundReason::Conditions)]);
+    out.extend(advance(&mut a, MS_PER_HOUR, 1_000));
+    assert_eq!(
+        movements(&out),
+        [("A", "09", 300_000), ("B", "09", 970_000)]
+    );
+}
+
+#[test]
+fn a_runway_too_short_once_wet_sends_its_approach_to_another() {
+    // A B738 asking for 300 000 takes 09L, listed first, on approach from
+    // 300 000 - 6 / 144 h = 150 000. At 200 000 the runways get wet: 09L's
+    // 2 400 m is less than the 2 645 m it now needs, so it goes round and
+    // lands on 09R at 200 000 + 720 000 = 920 000, without diverting.
+    let mut a = Airport::new(AirportConfig::new(
+        "Two",
+        vec![
+            RunwayConfig::new("09L", "27R", 90, 2_400),
+            RunwayConfig::new("09R", "27L", 90, 3_500),
+        ],
+    ))
+    .unwrap();
+    send(&mut a, &[land("B", "B738", 300_000)]);
+    let mut out = advance(&mut a, 200_000, 1_000);
+    assert!(out.iter().any(|o| matches!(
+        o,
+        Output::ApproachStarted { runway, at_ms: 150_000, .. } if runway == "09L"
+    )));
+    let changed = send(&mut a, &[conditions(Visibility::Good, Surface::Wet)]);
+    assert_eq!(went_around(&changed), [("B", GoAroundReason::Conditions)]);
+    assert_eq!(diverted(&changed), []);
+    out.extend(advance(&mut a, MS_PER_HOUR, 1_000));
+    assert_eq!(movements(&out), [("B", "09R", 920_000)]);
+}
+
+#[test]
+fn better_conditions_break_no_approach_and_the_same_ones_change_nothing() {
+    // Planned 6 nm apart in low visibility: A at 300 000, B at 300 000 +
+    // 157 665 = 457 665. Better visibility leaves both where they are.
+    let mut a = single();
+    send(
+        &mut a,
+        &[
+            conditions(Visibility::Low, Surface::Wet),
+            land("A", "A320", 300_000),
+            land("B", "A320", 300_000),
+        ],
+    );
+    let mut out = advance(&mut a, 350_000, 1_000);
+    assert_eq!(
+        a.apply(&conditions(Visibility::Low, Surface::Wet)),
+        [],
+        "the same conditions again"
+    );
+    let changed = send(&mut a, &[conditions(Visibility::Good, Surface::Dry)]);
+    assert_eq!(went_around(&changed), []);
+    out.extend(advance(&mut a, MS_PER_HOUR, 1_000));
+    assert_eq!(
+        movements(&out),
+        [("A", "09", 300_000), ("B", "09", 457_665)]
+    );
+}
+
+#[test]
+fn conditions_are_read_from_json() {
+    let command: Command = serde_json::from_str(
+        r#"{"type": "set_conditions", "visibility": "low", "surface": "wet"}"#,
+    )
+    .unwrap();
+    assert_eq!(command, conditions(Visibility::Low, Surface::Wet));
 }

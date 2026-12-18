@@ -26,6 +26,8 @@ function snapshot(nowMs: number, activeEnds: (string | null)[]): Snapshot {
   return {
     now_ms: nowMs,
     wind: { direction_deg: 0, speed_kt: 0 },
+    visibility: "good",
+    surface: "dry",
     ground_stops: [],
     runways: airport.runways.map((r, i) => ({
       name: `${r.low}/${r.high}`,

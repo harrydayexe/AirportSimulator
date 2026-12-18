@@ -32,7 +32,8 @@ pub fn gap_ms(distance_nm: u32, speed_kt: u32) -> Option<Ms> {
 /// Required time between two arrivals crossing the same runway threshold.
 ///
 /// The separation in miles must hold along the whole final approach, which
-/// is `final_approach_nm` long.
+/// is `final_approach_nm` long, and is at least `min_nm` (see
+/// [`approach_separation_nm`]).
 ///
 /// - If the follower is at least as fast as the leader, the two are closest
 ///   when the leader reaches the threshold, so the gap is the separation
@@ -49,14 +50,15 @@ pub fn approach_gap_ms(
     leader: &AircraftType,
     follower: &AircraftType,
     final_approach_nm: u32,
+    min_nm: u32,
 ) -> Ms {
-    let sep = u64::from(approach_separation_nm(leader.wake, follower.wake));
+    let sep = u64::from(approach_separation_nm(leader.wake, follower.wake, min_nm));
     let path = u64::from(final_approach_nm);
     let vl = u64::from(leader.approach_speed_kt);
     let vf = u64::from(follower.approach_speed_kt);
     assert!(
-        sep >= u64::from(MIN_RADAR_SEPARATION_NM),
-        "approach_gap_ms: {sep} nm is below the radar minimum"
+        sep >= u64::from(MIN_RADAR_SEPARATION_NM) && sep >= u64::from(min_nm),
+        "approach_gap_ms: {sep} nm is below the minimum"
     );
     // P-S1: also a build-time check on the table in `data.rs`.
     assert!(vl > 0 && vf > 0, "approach speed of zero");
@@ -111,16 +113,16 @@ mod tests {
     #[test]
     fn same_type_gap_is_separation_at_approach_speed() {
         // A320 behind A320: 3 nm at 137 kt = 78 832.1 ms.
-        assert_eq!(approach_gap_ms(ty("A320"), ty("A320"), 6), 78_833);
+        assert_eq!(approach_gap_ms(ty("A320"), ty("A320"), 6, 3), 78_833);
         // B77W behind B77W: 4 nm at 149 kt = 96 644.3 ms.
-        assert_eq!(approach_gap_ms(ty("B77W"), ty("B77W"), 6), 96_645);
+        assert_eq!(approach_gap_ms(ty("B77W"), ty("B77W"), 6, 3), 96_645);
     }
 
     #[test]
     fn light_behind_heavy_needs_six_miles() {
         // PC12 (85 kt) behind B77W (149 kt), 6 nm final: the slow follower
         // case. (6 + 6) / 85 h - 6 / 149 h = 508 235.29 - 144 966.44 ms.
-        assert_eq!(approach_gap_ms(ty("B77W"), ty("PC12"), 6), 363_269);
+        assert_eq!(approach_gap_ms(ty("B77W"), ty("PC12"), 6, 3), 363_269);
     }
 
     #[test]
@@ -128,12 +130,12 @@ mod tests {
         // AT76 (113 kt) behind B738 (144 kt), both medium, 3 nm.
         // Closest at the start of a 6 nm final:
         // 9 / 113 h - 6 / 144 h = 286 725.66 - 150 000 ms.
-        assert_eq!(approach_gap_ms(ty("B738"), ty("AT76"), 6), 136_726);
+        assert_eq!(approach_gap_ms(ty("B738"), ty("AT76"), 6, 3), 136_726);
         // The other way round the gap is just 3 nm at 144 kt = 75 000 ms.
-        assert_eq!(approach_gap_ms(ty("AT76"), ty("B738"), 6), 75_000);
+        assert_eq!(approach_gap_ms(ty("AT76"), ty("B738"), 6, 3), 75_000);
         // So fast-then-slow costs more than the same pair in the other order.
         assert!(
-            approach_gap_ms(ty("B738"), ty("AT76"), 6) > gap_ms(3, 113).unwrap(),
+            approach_gap_ms(ty("B738"), ty("AT76"), 6, 3) > gap_ms(3, 113).unwrap(),
             "the gap at the threshold is wider than 3 nm at the follower's speed"
         );
     }
@@ -142,13 +144,13 @@ mod tests {
     fn equal_speeds_use_the_simple_gap() {
         // B788 behind B763, both 140 kt, heavy behind heavy: 4 nm.
         // 4 / 140 h = 102 857.1 ms.
-        assert_eq!(approach_gap_ms(ty("B763"), ty("B788"), 6), 102_858);
+        assert_eq!(approach_gap_ms(ty("B763"), ty("B788"), 6, 3), 102_858);
     }
 
     #[test]
     fn with_no_final_approach_a_slow_follower_needs_only_the_plain_gap() {
         // 3 / 113 h = 95 575.2 ms.
-        assert_eq!(approach_gap_ms(ty("B738"), ty("AT76"), 0), 95_576);
+        assert_eq!(approach_gap_ms(ty("B738"), ty("AT76"), 0, 3), 95_576);
         assert_eq!(gap_ms(3, 113), Some(95_576));
     }
 
@@ -156,18 +158,18 @@ mod tests {
     fn the_slowest_behind_the_biggest() {
         // C172 (65 kt) behind A388 (138 kt): 8 nm on a 6 nm final.
         // 14 / 65 h - 6 / 138 h = 775 384.6 - 156 521.7 ms.
-        assert_eq!(approach_gap_ms(ty("A388"), ty("C172"), 6), 618_863);
+        assert_eq!(approach_gap_ms(ty("A388"), ty("C172"), 6, 3), 618_863);
     }
 
     #[test]
     fn a_longer_final_widens_the_gap_only_for_a_slower_follower() {
         let slow: Vec<Ms> = [3, 6, 12]
             .iter()
-            .map(|f| approach_gap_ms(ty("B738"), ty("AT76"), *f))
+            .map(|f| approach_gap_ms(ty("B738"), ty("AT76"), *f, 3))
             .collect();
         assert!(slow.windows(2).all(|w| w[0] < w[1]), "{slow:?}");
         for f in [3, 6, 12] {
-            assert_eq!(approach_gap_ms(ty("AT76"), ty("B738"), f), 75_000);
+            assert_eq!(approach_gap_ms(ty("AT76"), ty("B738"), f, 3), 75_000);
         }
     }
 
@@ -176,10 +178,10 @@ mod tests {
         use crate::data::AIRCRAFT_TYPES;
         for leader in &AIRCRAFT_TYPES {
             for follower in &AIRCRAFT_TYPES {
-                let sep = approach_separation_nm(leader.wake, follower.wake);
+                let sep = approach_separation_nm(leader.wake, follower.wake, 3);
                 let plain = gap_ms(sep, follower.approach_speed_kt).unwrap();
                 for f in 0..=15 {
-                    let gap = approach_gap_ms(leader, follower, f);
+                    let gap = approach_gap_ms(leader, follower, f, 3);
                     assert!(
                         gap >= plain && gap > 0,
                         "{} behind {}",
@@ -189,6 +191,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn low_visibility_widens_only_the_gaps_below_six_miles() {
+        // A320 behind A320: 6 nm at 137 kt = 157 664.2 ms, twice the 3 nm gap.
+        assert_eq!(approach_gap_ms(ty("A320"), ty("A320"), 6, 6), 157_665);
+        // PC12 behind B77W already needs 6 nm of wake, so nothing changes.
+        assert_eq!(
+            approach_gap_ms(ty("B77W"), ty("PC12"), 6, 6),
+            approach_gap_ms(ty("B77W"), ty("PC12"), 6, 3)
+        );
+        // C172 behind A388 needs 8 nm of wake, more than 6.
+        assert_eq!(approach_gap_ms(ty("A388"), ty("C172"), 6, 6), 618_863);
     }
 
     #[test]

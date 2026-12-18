@@ -66,7 +66,17 @@ interface Movement {
 
 export type DivertReason = "hold_limit" | "no_runway";
 
-export type GoAroundReason = "runway_closed" | "runway_changed" | "stopped" | "emergency" | "inspection";
+export type GoAroundReason =
+  | "runway_closed"
+  | "runway_changed"
+  | "stopped"
+  | "emergency"
+  | "inspection"
+  | "conditions";
+
+export type Visibility = "good" | "low";
+
+export type Surface = "dry" | "wet";
 
 export type Output =
   | { type: "accepted"; flight: string; at_ms: number }
@@ -82,6 +92,7 @@ export type Output =
   | { type: "runway_inspection"; runway: string; from_ms: number; until_ms: number }
   | { type: "active_runways"; at_ms: number; runways: string[] }
   | { type: "wind_changed"; at_ms: number; direction_deg: number; speed_kt: number; gust_kt?: number | null }
+  | { type: "conditions_changed"; at_ms: number; visibility: Visibility; surface: Surface }
   | { type: "ground_stop_started"; at_ms: number; reason: Reason; scope: StopScope }
   | { type: "ground_stop_lifted"; at_ms: number; reason: Reason; clear: boolean }
   | { type: "gate_assigned"; flight: string; terminal: string; gate: number; at_ms: number; parks_ms: number }
@@ -108,6 +119,8 @@ export interface Stats {
 export interface Snapshot {
   now_ms: number;
   wind: { direction_deg: number; speed_kt: number; gust_kt?: number | null };
+  visibility: Visibility;
+  surface: Surface;
   ground_stops: { reason: Reason; scope: StopScope }[];
   runways: {
     name: string;

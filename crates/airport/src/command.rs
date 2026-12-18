@@ -34,6 +34,32 @@ impl RunwayMode {
     }
 }
 
+/// How far pilots can see on approach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    /// Landings are spaced by wake and radar minimums.
+    #[default]
+    Good,
+    /// Landings are spaced at least
+    /// [`LOW_VISIBILITY_SEPARATION_NM`](crate::data::LOW_VISIBILITY_SEPARATION_NM)
+    /// apart.
+    Low,
+}
+
+/// The state of every runway's surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    /// Each aircraft needs the runway length in its performance table.
+    #[default]
+    Dry,
+    /// Landings take longer to clear the runway, and each aircraft needs
+    /// more of it (see [`WET_EXTRA_OCCUPANCY_MS`](crate::data::WET_EXTRA_OCCUPANCY_MS)
+    /// and [`WET_LENGTH_PERCENT`](crate::data::WET_LENGTH_PERCENT)).
+    Wet,
+}
+
 /// Why a runway is closed or movements are stopped. Closures and ground
 /// stops are tracked per reason, so a storm closure and a maintenance
 /// closure of the same runway can overlap and be lifted separately.
@@ -214,6 +240,15 @@ pub enum Command {
         /// What it is used for from now on.
         mode: RunwayMode,
     },
+    /// "Visibility and the runways' surface are now these." Approaches
+    /// planned under better conditions that are now too close together, or
+    /// to a runway now too short, go around.
+    SetConditions {
+        /// How far pilots can see.
+        visibility: Visibility,
+        /// Whether the runways are wet.
+        surface: Surface,
+    },
 }
 
 /// Why a command was refused.
@@ -274,6 +309,9 @@ pub enum GoAroundReason {
     /// A landing ahead declared a mayday, and the inspection after it
     /// would cover this one.
     Inspection,
+    /// Visibility or the runway's surface got worse, so it is now too close
+    /// to the landing ahead or the runway is too short for it.
+    Conditions,
 }
 
 /// What the airport decided as a result of a command.
@@ -527,6 +565,15 @@ pub enum Output {
         at_ms: Ms,
         /// What it is used for now.
         mode: RunwayMode,
+    },
+    /// Visibility or the runways' surface changed.
+    ConditionsChanged {
+        /// When they changed.
+        at_ms: Ms,
+        /// How far pilots can see now.
+        visibility: Visibility,
+        /// Whether the runways are wet now.
+        surface: Surface,
     },
     /// A terminal's number of open gates changed.
     GatesChanged {
