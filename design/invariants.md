@@ -282,6 +282,7 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
+| Y3 | `relations` | POST | (AL7) One relation per ordered pair, symmetric. Crossing wins over near-parallel; near-parallel pairs under `CLOSE_PARALLEL_M` apart are close and under `MEDIUM_PARALLEL_M` medium; without positions only crossings count. |
 | Y1 | `crossing_masks` | PRE | At most 16 runways, so every runway has a bit in a `u16` mask. `validate` already limits an airport to `MAX_RUNWAYS` (12). |
 
 ### `state.rs`: whole-state invariants (`Airport::check_invariants`)
@@ -294,13 +295,13 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A4 | `stats.accepted == flights.len()`, and the counts of `Landed`, `Departed`, `Diverted`, `Cancelled`, `Queued`, `Approach`, `AtStand` and `Linked` statuses equal `stats.landed`, `stats.departed`, `stats.diverted`, `stats.cancelled`, `queue.len()`, the number of approaches, the number of departures at their stands, and the number of arrivals (queued, on approach, rolling out, waiting for a gate or taxiing to one) still carrying an onward flight. |
 | A5 | Every queued flight's `aircraft` index is in the table, and some runway is long enough for it. Otherwise it would wait for ever. |
 | A6 | `wind.direction_deg < 360`. |
-| A7 | The active set is legal: every active runway has no closures and a crosswind within its limit; no two active runways cross; and if any runway is a candidate, the active set is non-empty and contains one of the longest candidates. |
+| A7 | (AL7) The active set is exactly the usable runways: every runway with no closures and a crosswind within its limit is active, and no other. Runways that cross or run close together are kept apart by `pair_gap`, not by leaving one out. |
 | A8 | `last_arrival.at_ms <= now_ms` and `last_departure.at_ms <= now_ms` on every runway. Movements are never performed in the future. Landings are performed in time order, so these are always the latest. |
 | A9 | Every flight with status `Diverted` was an arrival. Departures never divert. An ordinary arrival diverts at its hold limit (`HoldLimit`), or at once after a go-around that would bring it back past that limit; any arrival, emergencies included, diverts when no runway is usable for it (`NoRunway`). |
 | A10 | After `advance_time` returns: no ordinary arrival is still queued with `asked_ms + hold <= now_ms`. |
 | A11 | Across one `apply`: `now_ms` never decreases, and changes only for `AdvanceTime`. `next_seq`, every stats counter (`cancelled` included) and every `inspection_until_ms` never decrease. |
 | A12 | `now_ms <= MAX_TIME_MS` (after X1). |
-| A37 | Committed landings on a runway are in time order and far enough apart: each is at least `gap_after` (the gap, plus the inspection behind a mayday) behind every earlier one. |
+| A37 | Committed landings on a runway are in time order and far enough apart: each is at least `gap_after` (the gap, plus the inspection behind a mayday) behind every earlier one. (AL7) Across two related runways, each landing is at least `pair_gap` behind every earlier one on the other (`check_related_approaches`). |
 | A38 | Every approach is by an arrival, to the runway end in use on an active runway, outside any ground stop, no earlier than the flight's `ready_ms`, and due after the clock. |
 | A41 | No arrival holds past the time it asked for, or flies an approach, without a usable runway: one with no closures, a crosswind within its limit and long enough for it. An inspection does not make a runway unusable. |
 | A39 | (AL5) Each plane is in one stage: a departure at its stand has status `AtStand` and is nowhere else; an arrival rolling out, waiting for a gate or at a gate has status `Landed` and is in exactly one of those places. Each gate holds at most one plane, numbered 1 to `MAX_GATES`. A plane at a gate has `parks_ms < leaves_ms`, has parked exactly when `parks_ms <= now_ms`, and leaves after the clock unless it is held there by its onward flight (AL6). Every plane in the line has been told it is waiting. |
@@ -325,16 +326,16 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A19b | `reopen_due` | PRE | Every closure it ends is due exactly now: the clock never steps past a reopening time (A42). |
 | A19c | `go_around` | POST | The flight has left its approach and is back in the queue with `ready_ms = now_ms + GO_AROUND_MS` and its old `seq`, or has diverted with `HoldLimit` because that is past its hold limit. |
 | A20 | `reconfigure` | PRE | `count <= MAX_RUNWAYS`, so `1u16 << count` cannot overflow. |
-| A21 | `reconfigure` | POST | A7. Also `best_set & !candidates == 0`, and `candidates != 0` implies `best_set != 0`. |
-| A22 | `gap` | POST | `result >= MIN_OCCUPANCY_MS`, so the longest gap is never zero and the scheduler's next decision is always after the clock. |
-| A23 | `earliest` | POST | `Some(t)` implies `t >= flight.ready_ms`, `t >= now_ms`, `t >= busy_until(r)`, and `t >= busy_until(c)` for every crossing runway `c`. This is "one at a time" and "layout respected", checked at the point of decision. |
+| A21 | `reconfigure` | POST | A7: (AL7) the active runways are exactly the candidates, every open runway within its crosswind limit. |
+| A22 | `gap`, `pair_gap` | POST | `gap`: `result >= MIN_OCCUPANCY_MS`, so the longest gap is never zero and the scheduler's next decision is always after the clock. `pair_gap` between two runways (AL7) is never more than the same pair needs on one runway, except a take-off ahead of a landing on a close parallel (two nautical miles at the landing's approach speed). |
+| A23 | `earliest` | POST | `Some(t)` implies `t >= flight.ready_ms`, `t >= now_ms` and `t >= busy_until(r)`, and (AL7) `t` is past every crossing runway's inspection and clashes with no slot in the plan of any related runway, in either order. This is "one at a time" and "layout respected", checked at the point of decision. |
 | A24 | `advance_time` | LOOP | Each step of the clock is to a moment after the current one, so the loop ends. |
 | A25 | `schedule`, before a commit or a take-off | PRE | `now_ms <= t`; no ground stop; runway `r` active and long enough. A take-off is performed only at `t == now_ms`. |
 | A26 | `schedule` | POST | The next moment it returns is after the clock. |
 | A27 | `schedule` | — | Nobody is committed or performed into a slot that clashes with a slot of a flight walked before them (`earliest` checks every slot in the plan, not just the neighbours). This is "emergencies first". |
 | A28 | `schedule` | — | `queue.remove(&key)` returning `None` is impossible (the key was just read from the queue). |
 | A29 | `perform` | PRE | `at_ms >= flight.ready_ms`. The subtraction for `delay_ms` underflows otherwise (panic in debug, wrap in release). |
-| A30 | `perform` | PRE | `at_ms >= inspection_until_ms` on `r`; `at_ms >= last.at_ms + gap(..)` for both last movements on `r`; and for an ordinary arrival with a hold limit, `at_ms <= ready_ms + hold`. Nobody lands after the moment they would have diverted. |
+| A30 | `perform` | PRE | `at_ms >= inspection_until_ms` on `r` and on every runway crossing it; `at_ms >= last.at_ms + pair_gap(..)` for both last movements on every runway (AL7), or, at the same instant on another runway, no gap needed the other way round; and for an ordinary arrival with a hold limit, `at_ms <= ready_ms + hold`. Nobody lands after the moment they would have diverted. |
 | A31 | `perform`, `commit` | POST | A landing's status went from `Approach` to `Landed`, a take-off's from `Queued` to `Departed`, and a commit's from `Queued` to `Approach`. For a mayday arrival the new `inspection_until_ms` is greater than the old one and greater than `vacated_ms`. |
 | A32 | `gap_after` | POST | `result >= gap(..)` for the same pair. |
 | A33 | `hold_deadline` | POST | `Some` only for an ordinary arrival, and the addition does not overflow. |

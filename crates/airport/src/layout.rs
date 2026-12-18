@@ -3,7 +3,10 @@
 
 use crate::Ms;
 use crate::config::RunwayConfig;
-use crate::data::{MAX_POSITION_M, MAX_TAXI_MS, METRES_PER_NM, NEAR_PARALLEL_DEG, SIN_E4, TAXI_KT};
+use crate::data::{
+    CLOSE_PARALLEL_M, MAX_POSITION_M, MAX_TAXI_MS, MEDIUM_PARALLEL_M, METRES_PER_NM,
+    NEAR_PARALLEL_DEG, SIN_E4, TAXI_KT,
+};
 
 /// A point in metres east and north of the airport's origin.
 pub type Point = (i64, i64);
@@ -164,6 +167,57 @@ pub fn crossing_masks(runways: &[RunwayConfig]) -> Vec<u16> {
     masks
 }
 
+/// How a movement on one runway constrains a movement on another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Relation {
+    /// The runways' segments meet: one plane at a time on the two.
+    Crossing,
+    /// Near parallel and under [`CLOSE_PARALLEL_M`] apart.
+    Close,
+    /// Near parallel and under [`MEDIUM_PARALLEL_M`] apart.
+    Medium,
+    /// Neither affects the other.
+    Independent,
+}
+
+/// The relation of every pair of runways, `a * count + b` for runways `a`
+/// and `b`, from the crossing masks `crossing` and the positions. Crossing
+/// wins over near parallel; without positions, only crossings count. A
+/// runway's relation to itself is `Crossing`, though the airport never asks.
+///
+/// # Panics
+/// If `crossing` does not have one mask per runway.
+#[must_use]
+pub fn relations(runways: &[RunwayConfig], crossing: &[u16]) -> Vec<Relation> {
+    let count = runways.len();
+    assert_eq!(crossing.len(), count, "relations: one mask per runway");
+    let mut table = Vec::with_capacity(count * count);
+    for (a, first) in runways.iter().enumerate() {
+        for (b, second) in runways.iter().enumerate() {
+            let spacing = spacing_m(first, second);
+            let relation = if a == b || crossing[a] >> b & 1 == 1 {
+                Relation::Crossing
+            } else if !near_parallel(first, second) {
+                Relation::Independent
+            } else {
+                match spacing {
+                    Some(m) if m < CLOSE_PARALLEL_M => Relation::Close,
+                    Some(m) if m < MEDIUM_PARALLEL_M => Relation::Medium,
+                    _ => Relation::Independent,
+                }
+            };
+            table.push(relation);
+        }
+    }
+    // Y3: one entry per pair, the same either way round.
+    assert_eq!(table.len(), count * count);
+    assert!(
+        (0..count).all(|a| (0..count).all(|b| table[a * count + b] == table[b * count + a])),
+        "relations: not symmetric"
+    );
+    table
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +365,46 @@ mod tests {
                 assert_eq!(spacing_m(&a, &b), spacing_m(&b, &a));
             }
         }
+    }
+
+    #[test]
+    fn parallels_are_close_medium_or_independent_by_spacing() {
+        let relation = |dy: i32| {
+            let runways = [runway(90, 3_500, 0, 0), runway(95, 3_500, 0, dy)];
+            relations(&runways, &[0, 0])[1]
+        };
+        // Spacing is the smaller distance across a centreline, dy x cos 5 deg
+        // = dy x 0.9962: 762 gives 759, 763 gives 760, 1 038 gives 1 034
+        // and 1 039 gives 1 035.
+        assert_eq!(relation(700), Relation::Close);
+        assert_eq!(relation(762), Relation::Close);
+        assert_eq!(relation(763), Relation::Medium);
+        assert_eq!(relation(1_038), Relation::Medium);
+        assert_eq!(relation(1_039), Relation::Independent);
+    }
+
+    #[test]
+    fn crossing_wins_and_unpositioned_runways_only_cross() {
+        // Near parallel, 300 m apart and overlapping: they also cross.
+        let runways = [runway(90, 3_500, 0, 0), runway(100, 3_500, 0, 300)];
+        let crossing = crossing_masks(&runways);
+        assert_eq!(relations(&runways, &crossing)[1], Relation::Crossing);
+        let mut plain = [runway(90, 3_500, 0, 0), runway(90, 3_500, 0, 300)];
+        for r in &mut plain {
+            r.centre_m = None;
+        }
+        assert_eq!(
+            relations(&plain, &[0, 0]),
+            [
+                Relation::Crossing,
+                Relation::Independent,
+                Relation::Independent,
+                Relation::Crossing
+            ]
+        );
+        assert_eq!(relations(&plain, &[0b10, 0b01])[1], Relation::Crossing);
+        // Far apart and at right angles.
+        let apart = [runway(90, 3_500, 0, 0), runway(180, 3_500, 9_000, 0)];
+        assert_eq!(relations(&apart, &[0, 0])[1], Relation::Independent);
     }
 }

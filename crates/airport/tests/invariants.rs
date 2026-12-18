@@ -33,7 +33,7 @@ use ground_model::GroundModel;
 
 use airport::command::{DivertReason, GoAroundReason, Onward};
 use airport::data::{
-    AIRCRAFT_TYPES, AircraftType, GO_AROUND_MS, MAX_CLOSURE_MS, MAX_TIME_MS, aircraft,
+    AIRCRAFT_TYPES, AircraftType, GO_AROUND_MS, MAX_CLOSURE_MS, MAX_TIME_MS, SIN_E4, aircraft,
     aircraft_index, approach_separation_nm, arrival_occupancy_ms, departure_occupancy_ms,
     departure_separation_ms,
 };
@@ -66,10 +66,39 @@ fn index(rng: &mut Rng, len: usize) -> usize {
 }
 
 fn random_airport(rng: &mut Rng) -> AirportConfig {
-    let mut config = match rng.below(6) {
+    let mut config = match rng.below(7) {
         0 => AirportConfig::single_runway(),
         1 => AirportConfig::demo(),
         2 => AirportConfig::demo_with_ground(),
+        3 => {
+            // Near parallels at every spacing, so that close, medium and
+            // independent pairs all turn up, with now and then a runway
+            // across them.
+            let heading = below::<u16>(rng, 180);
+            let mut runways = Vec::new();
+            let mut y = 0;
+            for i in 0..2 + rng.below(3) {
+                let mut runway = RunwayConfig::new(
+                    &format!("P{i}"),
+                    &format!("Q{i}"),
+                    heading + below::<u16>(rng, 12),
+                    2_000 + 500 * below::<u32>(rng, 4),
+                )
+                .at(below::<i32>(rng, 1_001) - 500, y);
+                runway.crosswind_limit_kt = 20 + below::<u16>(rng, 15);
+                runways.push(runway);
+                y -= 300 + below::<i32>(rng, 1_300);
+            }
+            if rng.below(3) == 0 {
+                runways
+                    .push(RunwayConfig::new("X1", "X2", (heading + 90) % 180, 3_000).at(0, y / 2));
+            }
+            let mut config = AirportConfig::new("Parallels", runways);
+            if rng.below(2) == 0 {
+                config.ground = Some(GroundConfig::new(&[(0, 1_500)], 1 + below::<u16>(rng, 12)));
+            }
+            config
+        }
         _ => {
             // Up to the most an airport may have, so `reconfigure` searches
             // the largest sets it ever will.
@@ -517,6 +546,78 @@ fn gap_after(
     occupancy.max(separation)
 }
 
+/// How two runways affect each other, worked out without the airport's
+/// own code (apart from which runways cross, which `validate` reports).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rel {
+    Crossing,
+    Close,
+    Medium,
+    Independent,
+}
+
+fn sin_e4(deg: u16) -> i64 {
+    let d = usize::from(deg % 360);
+    let s = |i: usize| i64::from(SIN_E4[i]);
+    match d {
+        0..=90 => s(d),
+        91..=180 => s(180 - d),
+        181..=270 => -s(d - 180),
+        _ => -s(360 - d),
+    }
+}
+
+/// Distance in metres from `point` to the centreline of `runway`.
+fn off_centreline(point: (i32, i32), runway: &RunwayConfig) -> i64 {
+    let (cx, cy) = runway.centre_m.unwrap();
+    let dx = i64::from(cx) - i64::from(point.0);
+    let dy = i64::from(cy) - i64::from(point.1);
+    let (ux, uy) = (sin_e4(runway.heading_deg), sin_e4(runway.heading_deg + 90));
+    (dx * uy - dy * ux).abs() / 10_000
+}
+
+/// The relation of every pair of runways, `rel[a][b]`.
+fn relations(config: &AirportConfig, crossing: &[u16]) -> Vec<Vec<Rel>> {
+    let runways = &config.runways;
+    (0..runways.len())
+        .map(|a| {
+            (0..runways.len())
+                .map(|b| {
+                    let (ra, rb) = (&runways[a], &runways[b]);
+                    let apart = (ra.heading_deg % 180).abs_diff(rb.heading_deg % 180);
+                    let parallel = apart.min(180 - apart) <= 15;
+                    if a == b || crossing[a] & (1 << b) != 0 {
+                        Rel::Crossing
+                    } else if !parallel || ra.centre_m.is_none() {
+                        Rel::Independent
+                    } else {
+                        let spacing = off_centreline(ra.centre_m.unwrap(), rb)
+                            .min(off_centreline(rb.centre_m.unwrap(), ra));
+                        match spacing {
+                            0..760 => Rel::Close,
+                            760..1_035 => Rel::Medium,
+                            _ => Rel::Independent,
+                        }
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Minimum time from `leader` on one runway to a movement on another
+/// related by `rel`. A crossing runway is free once the leader has vacated
+/// its own; its inspections are checked apart.
+fn related_gap(rel: Rel, leader: &Moved, landing: bool, ty: &AircraftType, final_nm: u64) -> Ms {
+    match (rel, leader.landing, landing) {
+        (Rel::Crossing, ..) => leader.vacated_ms - leader.at_ms,
+        (Rel::Close | Rel::Medium, true, true) => arrival_gap(leader.ty, ty, final_nm),
+        (Rel::Close, false, false) => departure_separation_ms(leader.ty.wake, ty.wake),
+        (Rel::Close, false, true) => (2 * MS_PER_HOUR).div_ceil(u64::from(ty.approach_speed_kt)),
+        _ => 0,
+    }
+}
+
 /// Every command a scenario sent, with the outputs it produced.
 type Steps<'a> = [(&'a Command, Vec<Output>)];
 
@@ -528,6 +629,7 @@ type Steps<'a> = [(&'a Command, Vec<Output>)];
 )]
 fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, complete: bool) {
     let crossing = config.validate().unwrap();
+    let rel = relations(config, &crossing);
     let final_nm = u64::from(config.final_approach_nm);
     let fail = |what: &str, detail: &dyn std::fmt::Debug| -> ! {
         panic!("seed {seed}: {what}: {detail:?}");
@@ -1046,27 +1148,41 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     if !active.contains(runway) {
                         fail("moved on a runway not in use", output);
                     }
-                    let mut crossing_busy: Ms = 0;
+                    // Runways that affect each other: every recent pair of
+                    // movements is far enough apart in time, in whichever
+                    // order they went. At one instant either order will do.
                     for (c, other) in runways.iter().enumerate() {
-                        if crossing[r] & (1 << c) == 0 {
+                        let relation = rel[r][c];
+                        if c == r || relation == Rel::Independent {
                             continue;
                         }
-                        crossing_busy = crossing_busy.max(other.inspection_until);
-                        for last in [
-                            RunwayRecord::last(&other.history, true),
-                            RunwayRecord::last(&other.history, false),
-                        ]
-                        .into_iter()
-                        .flatten()
+                        if relation == Rel::Crossing && *at_ms < other.inspection_until {
+                            fail("moved during an inspection of a crossing runway", output);
+                        }
+                        for m in other
+                            .history
+                            .iter()
+                            .rev()
+                            .take_while(|m| m.at_ms + MS_PER_HOUR > *at_ms)
                         {
-                            crossing_busy = crossing_busy.max(last.vacated_ms);
-                            if *at_ms < last.vacated_ms {
-                                fail("moved while a crossing runway was occupied", output);
+                            let after = related_gap(relation, m, landing, ty, final_nm);
+                            let before =
+                                related_gap(relation, &movement, m.landing, m.ty, final_nm);
+                            let apart = match m.at_ms.cmp(at_ms) {
+                                std::cmp::Ordering::Less => *at_ms >= m.at_ms + after,
+                                std::cmp::Ordering::Greater => m.at_ms >= at_ms + before,
+                                std::cmp::Ordering::Equal => after == 0 || before == 0,
+                            };
+                            if !apart {
+                                fail(
+                                    &format!("too close to a movement on a {relation:?} runway"),
+                                    &(output, m.at_ms),
+                                );
                             }
                         }
                     }
                     // One at a time, and separation.
-                    let record = &mut runways[r];
+                    let record = &runways[r];
                     for last in [
                         RunwayRecord::last(&record.history, true),
                         RunwayRecord::last(&record.history, false),
@@ -1102,21 +1218,32 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     }
 
                     // Emergencies first. If the movement just before this
-                    // emergency was an ordinary flight that went after the
-                    // emergency was declared, and was not already on
-                    // approach then, it must not have delayed it:
+                    // emergency, on its runway or one related to it, was an
+                    // ordinary flight that went after the emergency was
+                    // declared, and was not already on approach then, no
+                    // such flight may have delayed it:
                     // the emergency must go no later than it could have
                     // without that flight. Only checked when nothing else
                     // about the runways changed in between, so that the
                     // bound below is all that could have held it back.
+                    let suspect = |m: &Moved, declared_step: usize| {
+                        m.ordinary
+                            && m.step > declared_step
+                            && m.approach_step.is_none_or(|s| s > declared_step)
+                    };
                     if !movement.ordinary
                         && !flight_record.declared_on_approach
                         && let Some((declared_ms, declared_step)) = flight_record.declared
-                        && let Some((previous, before)) = record.history.split_last()
-                        && previous.ordinary
-                        && previous.step > declared_step
-                        && previous.approach_step.is_none_or(|s| s > declared_step)
                         && last_disruption.is_none_or(|d| d < declared_step)
+                        && (0..runways.len()).any(|c| {
+                            (c == r || rel[r][c] != Rel::Independent)
+                                && runways[c]
+                                    .history
+                                    .iter()
+                                    .rev()
+                                    .find(|m| m.at_ms <= *at_ms)
+                                    .is_some_and(|m| suspect(m, declared_step))
+                        })
                     {
                         // A landing must also fly its approach from when it
                         // could first start it, unless it gave short notice.
@@ -1129,32 +1256,58 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                             _ => 0,
                         };
                         let back_ms = flight_record.went_around_ms.map_or(0, |t| t + GO_AROUND_MS);
+                        let own = &runways[r];
                         let mut earliest = ready_ms
                             .max(back_ms)
                             .max(taxied_ready.unwrap_or(0))
                             .max(declared_ms + flying)
                             .max(ground_clear_since + flying)
-                            .max(record.open_since.unwrap_or(0) + flying)
-                            .max(record.inspection_until)
-                            .max(crossing_busy);
-                        for leader in [
-                            RunwayRecord::last(before, true),
-                            RunwayRecord::last(before, false),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            earliest = earliest
-                                .max(leader.at_ms + gap_after(config, r, &leader, landing, ty));
+                            .max(own.open_since.unwrap_or(0) + flying)
+                            .max(own.inspection_until);
+                        // Every movement that could have held it back, except
+                        // the ordinary ones decided after it declared.
+                        let innocent = |m: &&Moved| !suspect(m, declared_step);
+                        for landed in [true, false] {
+                            if let Some(leader) = own
+                                .history
+                                .iter()
+                                .rev()
+                                .filter(innocent)
+                                .find(|m| m.landing == landed)
+                            {
+                                earliest = earliest
+                                    .max(leader.at_ms + gap_after(config, r, leader, landing, ty));
+                            }
+                        }
+                        for (c, other) in runways.iter().enumerate() {
+                            let relation = rel[r][c];
+                            if c == r || relation == Rel::Independent {
+                                continue;
+                            }
+                            if relation == Rel::Crossing {
+                                earliest = earliest.max(other.inspection_until);
+                            }
+                            for m in other
+                                .history
+                                .iter()
+                                .rev()
+                                .take_while(|m| m.at_ms + MS_PER_HOUR > *at_ms)
+                                .filter(innocent)
+                                .filter(|m| m.at_ms <= *at_ms)
+                            {
+                                earliest = earliest
+                                    .max(m.at_ms + related_gap(relation, m, landing, ty, final_nm));
+                            }
                         }
                         if *at_ms > earliest {
                             fail(
                                 "an ordinary flight delayed an emergency",
-                                &(output, previous.at_ms, earliest),
+                                &(output, earliest),
                             );
                         }
                     }
 
+                    let record = &mut runways[r];
                     record.history.push(movement);
                     // A mayday landing shuts the runway for inspection.
                     if landing

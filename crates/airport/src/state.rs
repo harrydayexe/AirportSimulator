@@ -39,11 +39,11 @@ use crate::config::MAX_RUNWAYS;
 use crate::config::{AirportConfig, ConfigError};
 use crate::data::{
     AIRCRAFT_TYPES, GO_AROUND_MS, MAX_CLOSURE_MS, MAX_FILING_AHEAD_MS, MAX_TIME_MS,
-    MIN_OCCUPANCY_MS, aircraft, aircraft_index, arrival_occupancy_ms, departure_occupancy_ms,
-    departure_separation_ms,
+    MIN_OCCUPANCY_MS, TAKE_OFF_AHEAD_OF_LANDING_NM, aircraft, aircraft_index, arrival_occupancy_ms,
+    departure_occupancy_ms, departure_separation_ms,
 };
 use crate::fingerprint::fingerprint;
-use crate::layout::Point;
+use crate::layout::{self, Point, Relation};
 use crate::separation::{approach_gap_ms, gap_ms};
 use crate::wind::{Wind, components};
 
@@ -223,8 +223,8 @@ struct Before {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Airport {
     config: AirportConfig,
-    /// For each runway, a bit mask of the runways that cross it.
-    crossing: Vec<u16>,
+    /// How each pair of runways affects each other, `a * count + b`.
+    relations: Vec<Relation>,
     /// The longest final approach of any aircraft type.
     longest_approach_ms: Ms,
     /// The longest gap any movement can need behind another.
@@ -249,6 +249,7 @@ impl Airport {
     /// Returns the first problem found with the configuration.
     pub fn new(config: AirportConfig) -> Result<Self, ConfigError> {
         let crossing = config.validate()?;
+        let relations = layout::relations(&config.runways, &crossing);
         let runways = config
             .runways
             .iter()
@@ -264,7 +265,7 @@ impl Airport {
             .collect();
         let mut airport = Self {
             config,
-            crossing,
+            relations,
             longest_approach_ms: 0,
             longest_gap_ms: 0,
             now_ms: 0,
@@ -300,11 +301,12 @@ impl Airport {
         .expect("D1: every approach speed is above zero")
     }
 
-    /// The longest gap any slot can need behind another on one runway,
-    /// inspections included.
+    /// The longest gap any slot can need behind another, on its own runway
+    /// or any other, inspections included.
     fn longest_gap(&self) -> Ms {
+        let count = self.runways.len();
         let mut longest = 0;
-        for r in 0..self.runways.len() {
+        for (r, c) in (0..count).flat_map(|r| (0..count).map(move |c| (r, c))) {
             for lead in 0..AIRCRAFT_TYPES.len() {
                 for follow in 0..AIRCRAFT_TYPES.len() {
                     for kind in [Kind::Arrival, Kind::Departure] {
@@ -316,7 +318,8 @@ impl Airport {
                                 inspected: kind == Kind::Arrival,
                                 breakable: false,
                             };
-                            longest = longest.max(self.gap_after(r, &slot, next, index_of(follow)));
+                            let gap = self.pair_gap(r, &slot, c, next, index_of(follow));
+                            longest = longest.max(gap);
                         }
                     }
                 }
@@ -718,19 +721,18 @@ impl Airport {
             kind,
         });
         if kind == Emergency::Mayday {
-            let covered: Vec<String> = self.runways[r]
-                .approaches
-                .iter()
-                .filter(|a| {
+            let covered: Vec<(usize, String)> = (0..self.runways.len())
+                .flat_map(|c| self.runways[c].approaches.iter().map(move |a| (c, a)))
+                .filter(|(c, a)| {
                     a.lands_ms > leader.at_ms
                         && a.lands_ms
                             < leader.at_ms
-                                + self.gap_after(r, &leader, Kind::Arrival, a.flight.aircraft)
+                                + self.pair_gap(r, &leader, *c, Kind::Arrival, a.flight.aircraft)
                 })
-                .map(|a| a.flight.id.clone())
+                .map(|(c, a)| (c, a.flight.id.clone()))
                 .collect();
-            for flight in covered {
-                self.go_around(r, &flight, GoAroundReason::Inspection, out);
+            for (c, flight) in covered {
+                self.go_around(c, &flight, GoAroundReason::Inspection, out);
             }
         }
     }
@@ -945,28 +947,23 @@ impl Airport {
         if high_end { &config.high } else { &config.low }
     }
 
-    /// Chooses which runways operate together, and in which direction, for
-    /// the current wind and closures.
+    /// Chooses which runways are in use, and in which direction, for the
+    /// current wind and closures.
     ///
-    /// Each runway is used into the wind. A runway is a candidate if it is
-    /// open and its crosswind is within its limit. A set of candidates is
-    /// allowed if no two of its runways cross and it includes one of the
-    /// longest candidates, because some aircraft can use nothing shorter.
-    /// The largest allowed set is chosen; ties go to the set with the least
-    /// total crosswind, then to the runways listed first.
+    /// Each runway is used into the wind. Every runway that is open and has
+    /// a crosswind within its limit is in use; runways that affect each
+    /// other are kept apart by the gaps between their movements.
     fn reconfigure(&mut self, out: &mut Vec<Output>) {
         let before = self.active_runways();
         let count = self.runways.len();
         // A20: so `1u16 << count` cannot overflow.
         assert!(count <= MAX_RUNWAYS, "reconfigure: {count} runways");
         let mut candidates: u16 = 0;
-        let mut crosswind = vec![0u64; count];
         let mut high_end = vec![false; count];
-        for r in 0..count {
+        for (r, end) in high_end.iter_mut().enumerate() {
             let config = &self.config.runways[r];
             let wind = components(self.wind, config.heading_deg);
-            crosswind[r] = wind.crosswind_e4;
-            high_end[r] = match wind.headwind_e4 {
+            *end = match wind.headwind_e4 {
                 h if h > 0 => false,
                 h if h < 0 => true,
                 // Calm or straight across: stay as we are.
@@ -978,50 +975,15 @@ impl Airport {
             }
         }
 
-        let longest_m = (0..count)
-            .filter(|r| candidates & (1 << r) != 0)
-            .map(|r| self.config.runways[r].length_m)
-            .max();
-        let mut longest: u16 = 0;
-        for r in 0..count {
-            if candidates & (1 << r) != 0 && Some(self.config.runways[r].length_m) == longest_m {
-                longest |= 1 << r;
-            }
-        }
-
-        let mut best_set: u16 = 0;
-        let mut best_score = (0u32, 0u64);
-        // At most `MAX_RUNWAYS` (12) runways, so every set fits in a `u16`.
-        for set in 1..(1u16 << count) {
-            if set & !candidates != 0 || set & longest == 0 {
-                continue;
-            }
-            let members = (0..count).filter(|r| set & (1 << r) != 0);
-            if members.clone().any(|r| self.crossing[r] & set != 0) {
-                continue;
-            }
-            let total_crosswind: u64 = members.map(|r| crosswind[r]).sum();
-            let score = (set.count_ones(), u64::MAX - total_crosswind);
-            if score > best_score {
-                best_score = score;
-                best_set = set;
-            }
-        }
-
-        // A21 (the rest of A7 is in `check_invariants`).
-        assert_eq!(
-            best_set & !candidates,
-            0,
-            "reconfigure: non-candidate chosen"
-        );
-        assert!(
-            candidates == 0 || best_set != 0,
-            "reconfigure: candidates {candidates:#b} but nothing chosen"
-        );
+        // A21: every usable runway is in use (A7).
         for (r, runway) in self.runways.iter_mut().enumerate() {
-            runway.active = best_set & (1 << r) != 0;
+            runway.active = candidates & (1 << r) != 0;
             runway.high_end = high_end[r];
         }
+        assert!(
+            (0..count).all(|r| self.runways[r].active == (candidates >> r & 1 == 1)),
+            "reconfigure: active set is not the usable runways"
+        );
         let after = self.active_runways();
         if after != before {
             out.push(Output::ActiveRunways {
@@ -1165,6 +1127,54 @@ impl Airport {
         }
     }
 
+    /// How runways `a` and `b` affect each other.
+    fn relation(&self, a: usize, b: usize) -> Relation {
+        let count = self.runways.len();
+        assert!(a < count && b < count, "relation: runway {a} or {b}");
+        self.relations[a * count + b]
+    }
+
+    /// The minimum time from `lead` on runway `r` to a `kind` movement of
+    /// type `index` on runway `c`: [`Airport::gap_after`] on one runway, and
+    /// by their relation between two.
+    fn pair_gap(&self, r: usize, lead: &Slot, c: usize, kind: Kind, index: u16) -> Ms {
+        if r == c {
+            return self.gap_after(r, lead, kind, index);
+        }
+        let leader = aircraft(lead.aircraft);
+        let follower = aircraft(index);
+        let approach_gap = || approach_gap_ms(leader, follower, self.config.final_approach_nm);
+        let gap = match (self.relation(r, c), lead.kind, kind) {
+            (Relation::Crossing, Kind::Arrival, _) => {
+                let occupancy =
+                    arrival_occupancy_ms(leader.wake) + self.config.runways[r].exit_extra_ms;
+                if lead.inspected {
+                    occupancy + self.config.mayday_inspection_ms
+                } else {
+                    occupancy
+                }
+            }
+            (Relation::Crossing, Kind::Departure, _) => departure_occupancy_ms(leader.wake),
+            (Relation::Close | Relation::Medium, Kind::Arrival, Kind::Arrival) => approach_gap(),
+            (Relation::Close, Kind::Departure, Kind::Departure) => {
+                departure_separation_ms(leader.wake, follower.wake)
+            }
+            (Relation::Close, Kind::Departure, Kind::Arrival) => {
+                gap_ms(TAKE_OFF_AHEAD_OF_LANDING_NM, follower.approach_speed_kt)
+                    .expect("D1: every approach speed is above zero")
+            }
+            _ => 0,
+        };
+        // A22: only a take-off ahead of a landing on a close parallel needs
+        // more than the same pair would on one runway.
+        let close_take_off = lead.kind == Kind::Departure && kind == Kind::Arrival;
+        assert!(
+            gap <= self.gap_after(r, lead, kind, index) || close_take_off,
+            "pair_gap: {gap} ms from runway {r} to {c}"
+        );
+        gap
+    }
+
     /// The slot `flight` would take at `at_ms`.
     fn slot_of(flight: &Flight, at_ms: Ms) -> Slot {
         Slot {
@@ -1203,18 +1213,18 @@ impl Airport {
             .collect()
     }
 
-    /// Whether `slot` and `flight` at `at_ms` on runway `r` are too close in
-    /// either order.
-    fn clash(&self, r: usize, slot: &Slot, flight: &Flight, at_ms: Ms) -> bool {
-        let behind = slot.at_ms + self.gap_after(r, slot, flight.kind, flight.aircraft);
-        let ahead =
-            at_ms + self.gap_after(r, &Self::slot_of(flight, at_ms), slot.kind, slot.aircraft);
+    /// Whether `slot` on runway `c` and `flight` at `at_ms` on runway `r`
+    /// are too close in either order.
+    fn clash(&self, c: usize, slot: &Slot, r: usize, flight: &Flight, at_ms: Ms) -> bool {
+        let behind = slot.at_ms + self.pair_gap(c, slot, r, flight.kind, flight.aircraft);
+        let own = Self::slot_of(flight, at_ms);
+        let ahead = at_ms + self.pair_gap(r, &own, c, slot.kind, slot.aircraft);
         at_ms < behind && ahead > slot.at_ms
     }
 
-    /// The earliest time `flight` could use runway `r` given its `plan`, or
-    /// `None` if it cannot use that runway at all.
-    fn earliest(&self, r: usize, flight: &Flight, plan: &[Slot]) -> Option<Ms> {
+    /// The earliest time `flight` could use runway `r` given every runway's
+    /// plan, or `None` if it cannot use that runway at all.
+    fn earliest(&self, r: usize, flight: &Flight, plans: &[Vec<Slot>]) -> Option<Ms> {
         let runway = &self.runways[r];
         if !runway.active || self.config.runways[r].length_m < aircraft(flight.aircraft).runway_m {
             return None;
@@ -1229,9 +1239,12 @@ impl Airport {
             .ready_ms
             .max(floor_ms)
             .max(runway.inspection_until_ms);
-        for c in 0..self.runways.len() {
-            if self.crossing[r] & (1 << c) != 0 {
-                t = t.max(self.busy_until(c));
+        let related: Vec<usize> = (0..self.runways.len())
+            .filter(|&c| c == r || self.relation(r, c) != Relation::Independent)
+            .collect();
+        for &c in &related {
+            if self.relation(r, c) == Relation::Crossing {
+                t = t.max(self.runways[c].inspection_until_ms);
             }
         }
         let approach_ms = match flight.kind {
@@ -1244,13 +1257,16 @@ impl Airport {
         let emergency_landing = flight.kind == Kind::Arrival && flight.emergency.is_some();
         loop {
             let mut moved = false;
-            for slot in plan {
+            for (&c, slot) in related
+                .iter()
+                .flat_map(|c| plans[*c].iter().map(move |s| (c, s)))
+            {
                 let landed_first = slot.at_ms <= t.saturating_sub(approach_ms);
                 if emergency_landing && slot.breakable && !landed_first {
                     continue;
                 }
-                if self.clash(r, slot, flight, t) {
-                    t = slot.at_ms + self.gap_after(r, slot, flight.kind, flight.aircraft);
+                if self.clash(c, slot, r, flight, t) {
+                    t = slot.at_ms + self.pair_gap(c, slot, r, flight.kind, flight.aircraft);
                     moved = true;
                 }
             }
@@ -1305,7 +1321,7 @@ impl Airport {
                 continue;
             }
             let best = (0..count)
-                .filter_map(|r| Some((self.earliest(r, flight, &plan[r])?, r)))
+                .filter_map(|r| Some((self.earliest(r, flight, &plan)?, r)))
                 .min();
             let Some((t, r)) = best else { continue };
             if self.hold_deadline(flight).is_some_and(|d| t > d) {
@@ -1344,7 +1360,7 @@ impl Airport {
                 Kind::Arrival => {
                     self.commit(flight, r, t, start_ms.max(floor_ms), out);
                     if !ordinary {
-                        self.make_way(r, &slot, &mut plan[r], out);
+                        self.make_way(r, &slot, &mut plan, out);
                     }
                     plan[r].push(Slot {
                         breakable: ordinary,
@@ -1397,18 +1413,26 @@ impl Airport {
         });
     }
 
-    /// Every ordinary landing too close to the emergency landing `slot` on
-    /// runway `r` goes around and leaves the plan.
-    fn make_way(&mut self, r: usize, slot: &Slot, plan: &mut Vec<Slot>, out: &mut Vec<Output>) {
-        let displaced: Vec<(String, Ms)> = self.runways[r]
-            .approaches
-            .iter()
-            .filter(|a| a.flight.emergency.is_none() && self.clash(r, slot, &a.flight, a.lands_ms))
-            .map(|a| (a.flight.id.clone(), a.lands_ms))
+    /// Every ordinary landing, on runway `r` or one related to it, too close
+    /// to the emergency landing `slot` on `r` goes around and leaves the
+    /// plan.
+    fn make_way(&mut self, r: usize, slot: &Slot, plans: &mut [Vec<Slot>], out: &mut Vec<Output>) {
+        assert!(
+            !slot.breakable && slot.kind == Kind::Arrival,
+            "make_way: {slot:?}"
+        );
+        let displaced: Vec<(usize, String, Ms)> = (0..self.runways.len())
+            .flat_map(|c| self.runways[c].approaches.iter().map(move |a| (c, a)))
+            .filter(|(c, a)| {
+                a.flight.emergency.is_none() && self.clash(r, slot, *c, &a.flight, a.lands_ms)
+            })
+            .map(|(c, a)| (c, a.flight.id.clone(), a.lands_ms))
             .collect();
-        for (id, lands_ms) in displaced {
-            plan.retain(|s| !(s.breakable && s.at_ms == lands_ms));
-            self.go_around(r, &id, GoAroundReason::Emergency, out);
+        for (c, id, lands_ms) in displaced {
+            let before = plans[c].len();
+            plans[c].retain(|s| !(s.breakable && s.at_ms == lands_ms));
+            assert_eq!(plans[c].len() + 1, before, "make_way: {id} not in the plan");
+            self.go_around(c, &id, GoAroundReason::Emergency, out);
         }
     }
 
@@ -1424,6 +1448,53 @@ impl Airport {
             })
         } else {
             None
+        }
+    }
+
+    /// A30: `flight` may use runway `r` at `at_ms`: no inspection is under
+    /// way there or on a runway crossing it, and it is far enough from the
+    /// last movements on every runway.
+    fn check_spacing(&self, flight: &Flight, r: usize, at_ms: Ms) {
+        let id = &flight.id;
+        let state = &self.runways[r];
+        assert!(
+            at_ms >= state.inspection_until_ms,
+            "perform: {id} during an inspection"
+        );
+        for c in 0..self.runways.len() {
+            let other = &self.runways[c];
+            if c != r && self.relation(r, c) == Relation::Crossing {
+                assert!(
+                    at_ms >= other.inspection_until_ms,
+                    "perform: {id} during an inspection of a crossing runway"
+                );
+            }
+            for (kind, last) in [
+                (Kind::Arrival, other.last_arrival),
+                (Kind::Departure, other.last_departure),
+            ] {
+                let Some(last) = last.filter(|l| l.at_ms <= at_ms) else {
+                    continue;
+                };
+                let lead = Slot {
+                    at_ms: last.at_ms,
+                    kind,
+                    aircraft: last.aircraft,
+                    inspected: false,
+                    breakable: false,
+                };
+                let gap = self.pair_gap(c, &lead, r, flight.kind, flight.aircraft);
+                // Two movements at one instant may go in either order, so
+                // one that needs no gap ahead of the other may share it.
+                let own = Self::slot_of(flight, at_ms);
+                let together = at_ms == last.at_ms
+                    && c != r
+                    && self.pair_gap(r, &own, c, kind, last.aircraft) == 0;
+                assert!(
+                    at_ms >= last.at_ms + gap || together,
+                    "perform: {id} too close behind"
+                );
+            }
         }
     }
 
@@ -1443,20 +1514,7 @@ impl Airport {
         // diverted.
         let id = &flight.id;
         assert!(at_ms >= flight.ready_ms, "perform: {id} before it is ready");
-        let state = &self.runways[r];
-        assert!(
-            at_ms >= state.inspection_until_ms,
-            "perform: {id} during an inspection"
-        );
-        for (kind, last) in [
-            (Kind::Arrival, state.last_arrival),
-            (Kind::Departure, state.last_departure),
-        ] {
-            if let Some(last) = last {
-                let gap = self.gap(r, kind, last.aircraft, flight.kind, flight.aircraft);
-                assert!(at_ms >= last.at_ms + gap, "perform: {id} too close behind");
-            }
-        }
+        self.check_spacing(flight, r, at_ms);
         if let Some(deadline) = self.hold_deadline(flight) {
             assert!(at_ms <= deadline, "perform: {id} after its hold limit");
         }
@@ -1705,7 +1763,7 @@ impl Airport {
         // A1
         assert!((1..=MAX_RUNWAYS).contains(&count), "A1: {count} runways");
         assert_eq!(count, self.config.runways.len(), "A1");
-        assert_eq!(count, self.crossing.len(), "A1");
+        assert_eq!(count * count, self.relations.len(), "A1");
 
         // A2, A3, A5
         let mut seqs = Vec::with_capacity(self.queue.len());
@@ -1754,38 +1812,16 @@ impl Airport {
         // A6
         assert!(self.wind.direction_deg < 360, "A6: wind {:?}", self.wind);
 
-        // A7: the active set is legal.
-        let mut candidates: u16 = 0;
-        let mut active: u16 = 0;
+        // A7: every usable runway is in use, and no other.
         for r in 0..count {
             let config = &self.config.runways[r];
             let within = components(self.wind, config.heading_deg).crosswind_e4
                 <= u64::from(config.crosswind_limit_kt) * 10_000;
             let open = self.runways[r].closures.is_empty();
-            if open && within {
-                candidates |= 1 << r;
-            }
-            if self.runways[r].active {
-                active |= 1 << r;
-                assert!(open, "A7: closed runway {r} in use");
-                assert!(within, "A7: runway {r} in use beyond its crosswind limit");
-                assert_eq!(
-                    self.crossing[r] & active & !(1 << r),
-                    0,
-                    "A7: crossing runways in use"
-                );
-            }
-        }
-        if candidates != 0 {
-            let longest = (0..count)
-                .filter(|r| candidates & (1 << r) != 0)
-                .map(|r| self.config.runways[r].length_m)
-                .max();
-            assert!(
-                (0..count)
-                    .any(|r| active & (1 << r) != 0
-                        && Some(self.config.runways[r].length_m) == longest),
-                "A7: no longest candidate in use"
+            assert_eq!(
+                self.runways[r].active,
+                open && within,
+                "A7: runway {r} in use wrongly"
             );
         }
 
@@ -1829,7 +1865,39 @@ impl Airport {
                 }
             }
         }
+        self.check_related_approaches();
         on_approach
+    }
+
+    /// A37 across runways: approaches to two related runways are as far
+    /// apart as their relation needs.
+    fn check_related_approaches(&self) {
+        let count = self.runways.len();
+        for (r, c) in (0..count).flat_map(|r| (0..count).map(move |c| (r, c))) {
+            if r == c || self.relation(r, c) == Relation::Independent {
+                continue;
+            }
+            for lead in &self.runways[r].approaches {
+                let slot = Self::approach_slot(lead);
+                for later in &self.runways[c].approaches {
+                    assert!(
+                        later.lands_ms < lead.lands_ms
+                            || later.lands_ms
+                                >= lead.lands_ms
+                                    + self.pair_gap(
+                                        r,
+                                        &slot,
+                                        c,
+                                        Kind::Arrival,
+                                        later.flight.aircraft
+                                    ),
+                        "A37: {} too close behind {} on runway {r}",
+                        later.flight.id,
+                        lead.flight.id
+                    );
+                }
+            }
+        }
     }
 
     /// The part of [`Airport::check_invariants`] that the passing of time

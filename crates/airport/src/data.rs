@@ -124,6 +124,16 @@ pub const MAX_POSITION_M: i32 = 20_000;
 /// Two runways whose headings differ by no more than this many degrees
 /// (ignoring which way round each is) count as near parallel.
 pub const NEAR_PARALLEL_DEG: u16 = 15;
+/// Near-parallel runways closer together than this, centreline to
+/// centreline in metres, are close parallels: their departures and their
+/// approaches are separated as if on one runway.
+pub const CLOSE_PARALLEL_M: u64 = 760;
+/// Near-parallel runways closer than this, but not close, are medium
+/// parallels: only their approaches are separated. 760 to 1 034 m.
+pub const MEDIUM_PARALLEL_M: u64 = 1_035;
+/// How far a landing on a close parallel must be from the threshold when a
+/// take-off starts on the other runway, in nautical miles.
+pub const TAKE_OFF_AHEAD_OF_LANDING_NM: u32 = 2;
 
 /// Taxi speed on the ground, in knots.
 pub const TAXI_KT: u64 = 15;

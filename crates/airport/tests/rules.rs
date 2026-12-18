@@ -593,21 +593,22 @@ fn an_emergency_never_diverts_at_the_hold_limit() {
 #[test]
 fn runways_are_used_into_the_wind() {
     let mut a = demo();
-    assert_eq!(a.active_runways(), ["09L", "09R"]);
+    assert_eq!(a.active_runways(), ["09L", "09R", "18"]);
+    // Straight across 18/36: no reason to turn it round.
     let out = send(&mut a, &[wind(270, 10)]);
-    assert_eq!(a.active_runways(), ["27R", "27L"]);
+    assert_eq!(a.active_runways(), ["27R", "27L", "18"]);
     assert_eq!(
         out[1],
         Output::ActiveRunways {
             at_ms: 0,
-            runways: vec!["27R".into(), "27L".into()]
+            runways: vec!["27R".into(), "27L".into(), "18".into()]
         }
     );
+    // From 080: 100 degrees off 18, so a tailwind there.
     send(&mut a, &[wind(80, 5)]);
-    assert_eq!(a.active_runways(), ["09L", "09R"]);
-    // Straight across: no reason to turn the airport round.
+    assert_eq!(a.active_runways(), ["09L", "09R", "36"]);
     send(&mut a, &[wind(360, 5)]);
-    assert_eq!(a.active_runways(), ["09L", "09R"]);
+    assert_eq!(a.active_runways(), ["09L", "09R", "36"]);
 }
 
 #[test]
@@ -615,7 +616,7 @@ fn a_crosswind_over_the_limit_takes_a_runway_out_of_use() {
     let mut a = demo();
     // Southerly at exactly the 25 kt limit: the parallels stay in use.
     send(&mut a, &[wind(180, 25)]);
-    assert_eq!(a.active_runways(), ["09L", "09R"]);
+    assert_eq!(a.active_runways(), ["09L", "09R", "18"]);
     // One knot more and only the north-south runway is left.
     send(&mut a, &[wind(180, 26)]);
     assert_eq!(a.active_runways(), ["18"]);
@@ -625,32 +626,15 @@ fn a_crosswind_over_the_limit_takes_a_runway_out_of_use() {
     // 50 degrees off runway 18 (30.6 kt). Nothing is usable.
     send(&mut a, &[wind(230, 40)]);
     assert!(a.active_runways().is_empty());
-    // 36 kt from 230 is 23.1 kt across the parallels.
+    // 36 kt from 230 is 23.1 kt across the parallels and 27.6 kt across 18.
     send(&mut a, &[wind(230, 36)]);
     assert_eq!(a.active_runways(), ["27R", "27L"]);
 }
 
 #[test]
-fn crossing_runways_are_never_used_together() {
-    let mut a = demo();
-    // Two parallels beat one crossing runway.
-    assert_eq!(a.active_runways(), ["09L", "09R"]);
-    // With one parallel shut it is one against one. The longer runway is
-    // kept, even when the wind favours the other.
-    send(&mut a, &[close("27R", Reason::Maintenance)]);
-    assert_eq!(a.active_runways(), ["09R"]);
-    send(&mut a, &[wind(180, 10)]);
-    assert_eq!(a.active_runways(), ["09R"]);
-    send(&mut a, &[close("27L", Reason::Maintenance)]);
-    assert_eq!(a.active_runways(), ["18"]);
-    send(&mut a, &[open("27R", Reason::Maintenance)]);
-    assert_eq!(a.active_runways(), ["09L"]);
-}
-
-#[test]
-fn the_longest_usable_runway_is_always_in_use() {
-    // Two short parallels and a long runway crossing one of them. Using
-    // both parallels would shut out every aircraft that needs the long one.
+fn every_usable_runway_is_in_use() {
+    // Two short parallels and a long runway crossing one of them: all three
+    // are used, crossing or not.
     let mut config = AirportConfig::new(
         "Cross",
         vec![
@@ -661,38 +645,23 @@ fn the_longest_usable_runway_is_always_in_use() {
     );
     config.crossings = vec![("18".into(), "09R".into())];
     let mut a = Airport::new(config).unwrap();
-    assert_eq!(a.active_runways(), ["09L", "18"]);
-    // Of two equal sets, the one with less crosswind wins.
-    let mut config = AirportConfig::new(
-        "Tie",
-        vec![
-            RunwayConfig::new("09", "27", 90, 3_000),
-            RunwayConfig::new("18", "36", 180, 3_000),
-        ],
-    );
-    config.crossings = vec![("18".into(), "09".into())];
-    let mut a2 = Airport::new(config).unwrap();
-    assert_eq!(a2.active_runways(), ["09"]);
-    send(&mut a2, &[wind(170, 10)]);
-    assert_eq!(a2.active_runways(), ["18"]);
+    assert_eq!(a.active_runways(), ["09L", "09R", "18"]);
     send(&mut a, &[wind(190, 10)]);
-    assert_eq!(a.active_runways(), ["27R", "18"]);
+    assert_eq!(a.active_runways(), ["27R", "27L", "18"]);
+    send(&mut a, &[close("18", Reason::Maintenance)]);
+    assert_eq!(a.active_runways(), ["27R", "27L"]);
 }
 
 #[test]
 fn a_new_runway_waits_for_the_crossing_one_to_clear() {
-    // An A320 lands on 09L at 0 and is on the runway until 50 s. The next
-    // starts its approach to 09L at once. At 10 s a gale leaves only the
-    // crossing runway, so it goes around, which takes 12 minutes, and lands
-    // on 18 at 10 000 + 720 000 ms, long after the first has turned off.
+    // An A320 lands on 09L at 0 and is on the runway until 50 s. The next,
+    // 78 833 ms behind on 09L, does better on 18, which crosses 09L: it
+    // lands as soon as the first has turned off, at 50 000.
     let mut a = demo();
-    send(&mut a, &[land("A", "A320", 0), land("B", "A320", 0)]);
     send(&mut a, &[close("09R", Reason::Maintenance)]);
-    let out = advance(&mut a, 10_000, 1_000);
-    assert_eq!(movements(&out), [("A", "09L", 0)]);
-    send(&mut a, &[wind(180, 30)]);
+    send(&mut a, &[land("A", "A320", 0), land("B", "A320", 0)]);
     let out = advance(&mut a, MS_PER_HOUR, 1_000);
-    assert_eq!(movements(&out), [("B", "18", 730_000)]);
+    assert_eq!(movements(&out), [("A", "09L", 0), ("B", "18", 50_000)]);
 }
 
 #[test]
@@ -775,8 +744,10 @@ fn nothing_moves_during_a_ground_stop() {
 
 #[test]
 fn parallel_runways_share_the_queue() {
-    // Four A320s wanting to land at once on two runways: two pairs, 78 833 ms
-    // apart.
+    // Four A320s wanting to land at once. The parallels are independent, so
+    // F0 and F1 land together. 18 crosses both, so F2 waits there until
+    // both have turned off: 50 000 + 5 000 for 09R's slow exit = 55 000.
+    // F3 is 78 833 behind F0 on 09L, but F2 is on 18 until 105 000.
     let mut a = demo();
     for i in 0..4 {
         send(&mut a, &[land(&format!("F{i}"), "A320", 0)]);
@@ -786,8 +757,8 @@ fn parallel_runways_share_the_queue() {
         [
             ("F0", "09L", 0),
             ("F1", "09R", 0),
-            ("F2", "09L", 78_833),
-            ("F3", "09R", 78_833)
+            ("F2", "18", 55_000),
+            ("F3", "09L", 105_000)
         ]
     );
 }
@@ -1371,27 +1342,8 @@ fn turning_the_runway_round_does_not_reset_separation() {
 }
 
 #[test]
-fn equal_crosswinds_keep_the_first_listed_runway() {
-    let mut config = AirportConfig::new(
-        "Diagonal",
-        vec![
-            RunwayConfig::new("A1", "A2", 45, 3_000),
-            RunwayConfig::new("B1", "B2", 135, 3_000),
-        ],
-    );
-    config.crossings = vec![("A1".into(), "B1".into())];
-    let mut a = Airport::new(config).unwrap();
-    // 45 degrees off both.
-    send(&mut a, &[wind(90, 10)]);
-    assert_eq!(a.active_runways(), ["A1"]);
-    // 55 degrees off A, 35 degrees off B.
-    send(&mut a, &[wind(100, 10)]);
-    assert_eq!(a.active_runways(), ["B1"]);
-}
-
-#[test]
-fn in_calm_air_the_demo_uses_the_low_ends_of_both_parallels() {
-    assert_eq!(demo().active_runways(), ["09L", "09R"]);
+fn in_calm_air_the_demo_uses_the_low_end_of_every_runway() {
+    assert_eq!(demo().active_runways(), ["09L", "09R", "18"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1625,7 +1577,7 @@ fn a_snapshot_describes_the_state() {
     assert_eq!(queue, [("B", Some(Emergency::PanPan)), ("A", None)]);
     let cross = &snapshot.runways[2];
     assert_eq!(cross.name, "18/36");
-    assert_eq!(cross.active_end, None);
+    assert_eq!(cross.active_end.as_deref(), Some("18"));
     assert!(
         snapshot
             .runways
@@ -2390,4 +2342,194 @@ fn a_bad_onward_flight_refuses_the_whole_request() {
     );
     // Nothing was kept: both identifiers are still free.
     send(&mut a, &[land_then("A", 0, "A2", MS_PER_HOUR)]);
+}
+
+// ---------------------------------------------------------------------------
+// AL7: runways that affect each other.
+// ---------------------------------------------------------------------------
+
+/// 09L/27R at the origin and 09R/27L `apart` metres south, both 3 500 m.
+fn parallels(apart: i32) -> Airport {
+    parallels_of(apart, 3_500)
+}
+
+fn parallels_of(apart: i32, left_m: u32) -> Airport {
+    let mut config = AirportConfig::new(
+        "Parallels",
+        vec![
+            RunwayConfig::new("09L", "27R", 90, left_m).at(0, 0),
+            RunwayConfig::new("09R", "27L", 90, 3_500).at(0, -apart),
+        ],
+    );
+    config.max_arrival_hold_ms = None;
+    Airport::new(config).unwrap()
+}
+
+/// Runs `commands` at time 0 and returns every movement in the next hour.
+fn moves(airport: &mut Airport, commands: &[Command]) -> Vec<(String, String, Ms)> {
+    send(airport, commands);
+    movements(&advance(airport, MS_PER_HOUR, 1_000))
+        .into_iter()
+        .map(|(f, r, t)| (f.to_owned(), r.to_owned(), t))
+        .collect()
+}
+
+fn owned(list: &[(&str, &str, Ms)]) -> Vec<(String, String, Ms)> {
+    list.iter()
+        .map(|(f, r, t)| ((*f).to_owned(), (*r).to_owned(), *t))
+        .collect()
+}
+
+#[test]
+fn crossing_runways_take_one_plane_at_a_time() {
+    // 18/36 crosses 09/27 at the middle. Each movement waits only for the
+    // runway time of the one before on the other runway: an A320 lands in
+    // 50 000 ms and takes off in 40 000.
+    let crossing = || {
+        let mut config = AirportConfig::new(
+            "Cross",
+            vec![
+                RunwayConfig::new("09", "27", 90, 3_500).at(0, 0),
+                RunwayConfig::new("18", "36", 180, 3_500).at(0, 0),
+            ],
+        );
+        config.max_arrival_hold_ms = None;
+        Airport::new(config).unwrap()
+    };
+    // Landing then landing: B goes on 18 at 50 000 rather than 78 833
+    // behind A on 09.
+    let mut a = crossing();
+    assert_eq!(
+        moves(&mut a, &[land("A", "A320", 0), land("B", "A320", 0)]),
+        owned(&[("A", "09", 0), ("B", "18", 50_000)])
+    );
+    // Take-off then take-off: D2 goes on 18 at 40 000 rather than 60 000
+    // behind D1 on 09.
+    let mut a = crossing();
+    assert_eq!(
+        moves(&mut a, &[depart("D1", "A320", 0), depart("D2", "A320", 0)]),
+        owned(&[("D1", "09", 0), ("D2", "18", 40_000)])
+    );
+    // Landing then take-off: 50 000 on either runway; 09 is listed first.
+    let mut a = crossing();
+    assert_eq!(
+        moves(&mut a, &[land("A", "A320", 0), depart("D", "A320", 0)]),
+        owned(&[("A", "09", 0), ("D", "09", 50_000)])
+    );
+    // Take-off then landing: 40 000 on either.
+    let mut a = crossing();
+    assert_eq!(
+        moves(&mut a, &[depart("D", "A320", 0), land("A", "A320", 0)]),
+        owned(&[("D", "09", 0), ("A", "09", 40_000)])
+    );
+}
+
+#[test]
+fn close_parallels_separate_approaches_and_departures_but_not_rollouts() {
+    // 500 m apart. Landing then landing keeps the 3 nm approach gap, 78 833
+    // ms for two A320s, on either runway; 09L is listed first.
+    let mut a = parallels(500);
+    assert_eq!(
+        moves(&mut a, &[land("A", "A320", 0), land("B", "A320", 0)]),
+        owned(&[("A", "09L", 0), ("B", "09L", 78_833)])
+    );
+    // Take-off then take-off keeps the 60 000 ms departure separation.
+    let mut a = parallels(500);
+    assert_eq!(
+        moves(&mut a, &[depart("D1", "A320", 0), depart("D2", "A320", 0)]),
+        owned(&[("D1", "09L", 0), ("D2", "09L", 60_000)])
+    );
+    // Landing then take-off: nothing; the landing rolls out on its own
+    // runway while D goes from the other.
+    let mut a = parallels(500);
+    assert_eq!(
+        moves(&mut a, &[land("A", "A320", 0), depart("D", "A320", 0)]),
+        owned(&[("D", "09R", 0), ("A", "09L", 0)])
+    );
+    // Take-off then landing: the landing must be 2 nm out, 2 x 3 600 000 /
+    // 137 kt = 52 555 ms. 09L is too short for an A320 here, so A can only
+    // use 09R, while the PC12 takes off from 09L. (At one instant the two
+    // could go in the other order, landing first, so A asks for 10 000.)
+    let mut a = parallels_of(500, 1_500);
+    assert_eq!(
+        moves(&mut a, &[depart("D", "PC12", 0), land("A", "A320", 10_000)]),
+        owned(&[("D", "09L", 0), ("A", "09R", 52_555)])
+    );
+}
+
+#[test]
+fn medium_parallels_separate_only_approaches() {
+    // 900 m apart.
+    let mut a = parallels(900);
+    assert_eq!(
+        moves(&mut a, &[land("A", "A320", 0), land("B", "A320", 0)]),
+        owned(&[("A", "09L", 0), ("B", "09L", 78_833)])
+    );
+    let mut a = parallels(900);
+    assert_eq!(
+        moves(&mut a, &[depart("D1", "A320", 0), depart("D2", "A320", 0)]),
+        owned(&[("D1", "09L", 0), ("D2", "09R", 0)])
+    );
+    let mut a = parallels_of(900, 1_500);
+    assert_eq!(
+        moves(&mut a, &[depart("D", "PC12", 0), land("A", "A320", 10_000)]),
+        owned(&[("D", "09L", 0), ("A", "09R", 10_000)])
+    );
+}
+
+#[test]
+fn independent_parallels_never_wait_for_each_other() {
+    // 1 500 m apart.
+    let mut a = parallels(1_500);
+    assert_eq!(
+        moves(&mut a, &[land("A", "A320", 0), land("B", "A320", 0)]),
+        owned(&[("A", "09L", 0), ("B", "09R", 0)])
+    );
+}
+
+/// A PC12 on approach to 09L when an A320, which only 09R is long enough
+/// for, declares an emergency: the runways' `apart` decides whether the
+/// PC12 must go around. Returns the go-arounds.
+fn emergency_beside(apart: i32) -> Vec<Output> {
+    let mut a = parallels_of(apart, 1_500);
+    send(&mut a, &[land("A", "PC12", 300_000)]);
+    advance(&mut a, 100_000, 1_000);
+    send(
+        &mut a,
+        &[
+            land("B", "A320", 100_000),
+            emergency("B", Emergency::PanPan),
+        ],
+    );
+    let out = advance(&mut a, 101_000, 1_000);
+    assert!(
+        out.iter().any(|o| matches!(
+            o,
+            Output::ApproachStarted { flight, runway, lands_ms: 100_000, .. }
+                if flight == "B" && runway == "09R"
+        )),
+        "{out:?}"
+    );
+    out.into_iter()
+        .filter(|o| matches!(o, Output::WentAround { .. }))
+        .collect()
+}
+
+#[test]
+fn an_emergency_breaks_approaches_to_related_runways() {
+    // A, a PC12, lands on 09L at 300 000 after a 254 118 ms approach. B
+    // files at 100 000 and declares at once, so it may land at once on 09R.
+    // On close or medium parallels A must then be an approach gap behind:
+    // a light behind a medium needs 5 nm, (6 + 5) nm at 85 kt less 6 nm
+    // at 137 kt = 465 883 - 157 665 = 308 218 ms, past 300 000. A goes
+    // around. On independent parallels it carries on.
+    let around = Output::WentAround {
+        flight: "A".into(),
+        runway: "09L".into(),
+        at_ms: 100_000,
+        reason: GoAroundReason::Emergency,
+    };
+    assert_eq!(emergency_beside(500), std::slice::from_ref(&around));
+    assert_eq!(emergency_beside(900), [around]);
+    assert_eq!(emergency_beside(1_500), []);
 }

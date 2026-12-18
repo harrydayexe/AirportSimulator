@@ -207,7 +207,7 @@ Rough size is given as small, medium or large. These are relative guesses, not e
 | Set wind | The wind is now a given speed and direction. |
 | Ground stop | No movements at all until lifted. |
 
-Inside, the airport keeps a queue of waiting flights and hands out runway slots first come, first served, subject to the separation rules below. The logic that chooses which runways can operate together in the current wind is rewritten from the old calculator.
+Inside, the airport keeps a queue of waiting flights and hands out runway slots first come, first served, subject to the separation rules below. Every open runway within its wind limits is in use; runways that affect each other (crossing, or near-parallel and close) are kept apart by gaps between their movements rather than by never using them together (Phase 3.1, AL7).
 
 **What "shallow but accurate" means.** Four aspects of real operations are modelled, using real rules and published numbers. Everything else about aviation is left out.
 
@@ -341,7 +341,7 @@ The checkers used in layers 2 and 3 are rules that must never be broken:
 - **One at a time.** A runway never has two aircraft on it at once.
 - **Emergencies first.** No ordinary flight is given a slot ahead of a declared emergency that could have used it.
 - **Closures respected.** Nothing moves on a closed runway, during a curfew or during a ground stop.
-- **Layout respected.** Runways that cross each other are never in use at the same time.
+- **Layout respected.** Runways that affect each other keep the gap their relation needs (Phase 3.1, AL7): crossing runways take one aircraft at a time between them, close parallels separate approaches, departures and a take-off ahead of a landing, medium parallels separate approaches only, and independent runways never wait for each other.
 - **No lost flights.** Every flight that was accepted eventually lands, departs, diverts or is cancelled, once any faults have cleared.
 - **No duplicated flights.** A flight is never in two places at once.
 - **Exactly once.** No command is applied twice, however many times it was sent.

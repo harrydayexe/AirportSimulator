@@ -180,11 +180,14 @@ test("the timeline accounts for every movement and closure", () => {
   expect(south!.bands.filter((b) => b.kind === "closed")).toEqual([
     { kind: "closed", fromMs: 4_320_000, toMs: 7_560_000, label: "closed: maintenance" },
   ]);
-  // The crossing runway is only in use during the gale, 50% to 66%.
-  expect(cross!.bands.map((b) => [b.kind, b.fromMs, b.toMs])).toEqual([
-    ["unused", 0, 10_800_000],
-    ["unused", 14_256_000, timeline.endMs],
-  ]);
+  // Every usable runway is in use: the crossing runway throughout, the
+  // parallels all but during the gale, 50% to 66%.
+  expect(cross!.bands).toEqual([]);
+  for (const lane of [north!, south!]) {
+    expect(lane.bands.filter((b) => b.kind === "unused").map((b) => [b.fromMs, b.toMs])).toEqual([
+      [10_800_000, 14_256_000],
+    ]);
+  }
   expect(north!.bands.some((b) => b.kind === "inspection")).toBe(true);
   // No mark falls inside a band on its own runway.
   for (const lane of timeline.lanes) {
