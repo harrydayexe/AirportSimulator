@@ -17,6 +17,7 @@ export function parseSeed(text: string): bigint | undefined {
 }
 
 export type Reason = "maintenance" | "storm" | "curfew" | "incident" | "other";
+export type RunwayMode = "mixed" | "landings" | "take_offs";
 export type Emergency = "pan_pan" | "mayday";
 
 export interface RunwayConfig {
@@ -28,6 +29,7 @@ export interface RunwayConfig {
   crosswind_limit_kt: number;
   /** Metres east and north of the airport's origin, if the airport is laid out. */
   centre_m?: [number, number] | null;
+  mode?: RunwayMode;
 }
 
 export interface Terminal {
@@ -88,7 +90,8 @@ export type Output =
   | { type: "pushed_back"; flight: string; runway: string; at_ms: number; ready_ms: number }
   | { type: "rerouted"; flight: string; runway: string; at_ms: number; ready_ms: number }
   | { type: "gates_changed"; terminal: string; at_ms: number; gates: number }
-  | { type: "cancelled"; flight: string; at_ms: number };
+  | { type: "cancelled"; flight: string; at_ms: number }
+  | { type: "runway_mode_changed"; runway: string; at_ms: number; mode: RunwayMode };
 
 export interface Stats {
   accepted: number;
@@ -111,6 +114,7 @@ export interface Snapshot {
     closures: Reason[];
     reopens_ms: number | null;
     inspection_until_ms: number | null;
+    mode: RunwayMode;
     approaches: {
       flight: string;
       aircraft: string;

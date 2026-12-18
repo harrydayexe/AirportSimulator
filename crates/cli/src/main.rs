@@ -6,9 +6,9 @@ use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
 
 use host::DemoOptions;
-use host::airport::Output;
 use host::airport::command::DivertReason;
 use host::airport::scenario::RunResult;
+use host::airport::{Output, RunwayMode};
 use host::faults::Level;
 use host::mistakes::Switches;
 use host::run::Report;
@@ -576,6 +576,19 @@ fn describe_ground(output: &Output) -> String {
             at_ms,
             gates,
         } => format!("{} {terminal} has {gates} gates open", clock(*at_ms)),
+        Output::RunwayModeChanged {
+            runway,
+            at_ms,
+            mode,
+        } => format!(
+            "{} {runway} now used for {}",
+            clock(*at_ms),
+            match mode {
+                RunwayMode::Mixed => "landings and take-offs",
+                RunwayMode::Landings => "landings",
+                RunwayMode::TakeOffs => "take-offs",
+            }
+        ),
         Output::Cancelled { flight, at_ms } => format!(
             "{} {flight} cancelled: its aircraft diverted",
             clock(*at_ms)
@@ -602,6 +615,7 @@ fn describe(output: &Output) -> Option<String> {
         | Output::PushedBack { .. }
         | Output::Rerouted { .. }
         | Output::Cancelled { .. }
+        | Output::RunwayModeChanged { .. }
         | Output::GatesChanged { .. } => describe_ground(output),
         Output::Rejected {
             subject,
@@ -1392,6 +1406,11 @@ mod tests {
             Output::Cancelled {
                 flight: "A2".into(),
                 at_ms: 0,
+            },
+            Output::RunwayModeChanged {
+                runway: "09L/27R".into(),
+                at_ms: 0,
+                mode: RunwayMode::TakeOffs,
             },
         ] {
             let text = line(output);

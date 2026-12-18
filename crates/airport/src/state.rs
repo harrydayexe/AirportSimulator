@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::Ms;
 use crate::command::{
     Command, DivertReason, Emergency, GoAroundReason, Onward, Output, Reason, RejectReason,
+    RunwayMode,
 };
 use crate::config::MAX_RUNWAYS;
 use crate::config::{AirportConfig, ConfigError};
@@ -173,6 +174,8 @@ struct RunwayState {
     last_departure: Option<Last>,
     /// Landings committed to this runway, in time order.
     approaches: Vec<Approach>,
+    /// What ordinary flights may use it for.
+    mode: RunwayMode,
 }
 
 /// Running totals.
@@ -253,7 +256,7 @@ impl Airport {
         let runways = config
             .runways
             .iter()
-            .map(|_| RunwayState {
+            .map(|runway| RunwayState {
                 closures: BTreeMap::new(),
                 active: false,
                 high_end: false,
@@ -261,6 +264,7 @@ impl Airport {
                 last_arrival: None,
                 last_departure: None,
                 approaches: Vec::new(),
+                mode: runway.mode,
             })
             .collect();
         let mut airport = Self {
@@ -467,6 +471,7 @@ impl Airport {
                 }
             }
             Command::SetGates { terminal, gates } => self.set_gates(terminal, *gates, &mut out),
+            Command::SetRunwayMode { runway, mode } => self.set_mode(runway, *mode, &mut out),
         }
         out
     }
@@ -678,6 +683,7 @@ impl Airport {
             .remove(&key)
             .expect("declare_emergency: key just read is missing");
         flight.emergency = Some(kind);
+        let route = flight.route;
         // A18
         assert!(
             flight.emergency > previous,
@@ -694,6 +700,10 @@ impl Airport {
             at_ms: self.now_ms,
             kind,
         });
+        if matches!(route, Route::Waiting { .. }) {
+            self.reroute(out);
+            self.push_back_due(out);
+        }
     }
 
     /// A flight on approach keeps its slot. A mayday is followed by an
@@ -735,6 +745,33 @@ impl Airport {
                 self.go_around(c, &flight, GoAroundReason::Inspection, out);
             }
         }
+    }
+
+    /// Changes what runway `name` is used for. Approaches under way carry
+    /// on; departures taxiing to it that may no longer take off there
+    /// choose again.
+    fn set_mode(&mut self, name: &str, mode: RunwayMode, out: &mut Vec<Output>) {
+        let Some(r) = self.config.runway_index(name) else {
+            return self.reject(name, RejectReason::UnknownRunway, out);
+        };
+        if self.runways[r].mode == mode {
+            return;
+        }
+        let approaches = self.runways[r].approaches.len();
+        self.runways[r].mode = mode;
+        out.push(Output::RunwayModeChanged {
+            runway: self.config.runways[r].name(),
+            at_ms: self.now_ms,
+            mode,
+        });
+        self.reroute(out);
+        self.push_back_due(out);
+        // A46: no approach is broken by a change of mode.
+        assert_eq!(
+            self.runways[r].approaches.len(),
+            approaches,
+            "set_mode: an approach to {name} was broken"
+        );
     }
 
     fn close_runway(&mut self, name: &str, reason: Reason, reopens_ms: Ms, out: &mut Vec<Output>) {
@@ -1229,6 +1266,10 @@ impl Airport {
         if !runway.active || self.config.runways[r].length_m < aircraft(flight.aircraft).runway_m {
             return None;
         }
+        // A46: an ordinary flight uses only a runway whose mode allows it.
+        if flight.emergency.is_none() && !runway.mode.allows(flight.kind == Kind::Arrival) {
+            return None;
+        }
         match flight.route {
             Route::Any => {}
             Route::Runway { runway, .. } if usize::from(runway) == r => {}
@@ -1646,6 +1687,7 @@ impl Airport {
                         reopens_ms: runway.closures.values().copied().max(),
                         inspection_until_ms: (runway.inspection_until_ms > self.now_ms)
                             .then_some(runway.inspection_until_ms),
+                        mode: runway.mode,
                         approaches: runway
                             .approaches
                             .iter()
@@ -2011,6 +2053,7 @@ impl Airport {
                 | Output::WaitingForGate { at_ms, .. }
                 | Output::LeftGate { at_ms, .. }
                 | Output::Cancelled { at_ms, .. }
+                | Output::RunwayModeChanged { at_ms, .. }
                 | Output::GatesChanged { at_ms, .. } => *at_ms,
                 Output::GateAssigned {
                     at_ms,
@@ -2085,6 +2128,8 @@ pub struct RunwaySnapshot {
     pub reopens_ms: Option<Ms>,
     /// End of a mayday inspection still under way, if any.
     pub inspection_until_ms: Option<Ms>,
+    /// What it is used for.
+    pub mode: RunwayMode,
     /// Planes on final approach to this runway, first to land first.
     pub approaches: Vec<ApproachSnapshot>,
 }

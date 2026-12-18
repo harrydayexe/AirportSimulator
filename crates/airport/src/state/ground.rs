@@ -450,7 +450,7 @@ impl Airport {
     /// how long the taxi takes: the active, long-enough runway with the
     /// least taxi time plus [`RUNWAY_QUEUE_PENALTY_MS`] for each departure
     /// already given it. Ties go to the runway listed first.
-    fn choose_runway(&self, index: u16, from: Point) -> Option<(usize, Ms)> {
+    fn choose_runway(&self, index: u16, from: Point, emergency: bool) -> Option<(usize, Ms)> {
         let needs_m = aircraft(index).runway_m;
         let mut given = vec![0u64; self.runways.len()];
         for flight in self.queue.values() {
@@ -458,8 +458,13 @@ impl Airport {
                 given[usize::from(runway)] += 1;
             }
         }
+        let can_use = |r: usize| {
+            self.runways[r].active
+                && self.config.runways[r].length_m >= needs_m
+                && (emergency || self.runways[r].mode.allows(false))
+        };
         let best = (0..self.runways.len())
-            .filter(|&r| self.runways[r].active && self.config.runways[r].length_m >= needs_m)
+            .filter(|&r| can_use(r))
             .map(|r| {
                 let taxi = taxi_ms(from, self.take_off_point(r));
                 (taxi + given[r] * RUNWAY_QUEUE_PENALTY_MS, r, taxi)
@@ -467,9 +472,10 @@ impl Airport {
             .min()?;
         let (_, r, taxi) = best;
         // A45 at the point of decision.
+        assert!(can_use(r), "choose_runway: chose runway {r}");
         assert!(
-            self.runways[r].active && self.config.runways[r].length_m >= needs_m,
-            "choose_runway: chose runway {r}"
+            given.iter().sum::<u64>() <= self.queue.len() as u64,
+            "choose_runway: more departures given runways than queued"
         );
         Some((r, taxi))
     }
@@ -493,7 +499,7 @@ impl Airport {
             let index = stand.aircraft;
             let gate = self.gate_of(&stand.id);
             let from = self.terminal_point(gate.map_or(0, |(t, _)| t));
-            let Some((r, taxi)) = self.choose_runway(index, from) else {
+            let Some((r, taxi)) = self.choose_runway(index, from, false) else {
                 continue;
             };
             let mut flight = self
@@ -581,7 +587,10 @@ impl Airport {
             .queue
             .iter()
             .filter(|(_, f)| match f.route {
-                Route::Runway { runway, .. } => !self.runways[usize::from(runway)].active,
+                Route::Runway { runway, .. } => {
+                    let state = &self.runways[usize::from(runway)];
+                    !state.active || (f.emergency.is_none() && !state.mode.allows(false))
+                }
                 Route::Waiting { .. } => true,
                 Route::Any => false,
             })
@@ -595,7 +604,7 @@ impl Airport {
                 Route::Waiting { at_m } => at_m,
                 Route::Any => unreachable!("reroute: a flight with any runway"),
             };
-            let choice = self.choose_runway(flight.aircraft, from);
+            let choice = self.choose_runway(flight.aircraft, from, flight.emergency.is_some());
             let route = match choice {
                 Some((r, _)) => Route::Runway {
                     runway: u8::try_from(r).expect("A1: a runway position fits a u8"),
@@ -838,7 +847,8 @@ impl Airport {
                 flight.id
             );
             assert!(
-                *leaves_ms > self.now_ms || self.choose_runway(flight.aircraft, (0, 0)).is_none(),
+                *leaves_ms > self.now_ms
+                    || self.choose_runway(flight.aircraft, (0, 0), false).is_none(),
                 "A45: {} at its stand with a runway to go to",
                 flight.id
             );
@@ -851,13 +861,15 @@ impl Airport {
                     assert!(
                         self.runways[r].active
                             && self.config.runways[r].length_m
-                                >= aircraft(flight.aircraft).runway_m,
+                                >= aircraft(flight.aircraft).runway_m
+                            && (flight.emergency.is_some() || self.runways[r].mode.allows(false)),
                         "A45: {} taxis to runway {r}, which cannot take it",
                         flight.id
                     );
                 }
                 Route::Waiting { .. } => assert!(
-                    self.choose_runway(flight.aircraft, (0, 0)).is_none(),
+                    self.choose_runway(flight.aircraft, (0, 0), flight.emergency.is_some())
+                        .is_none(),
                     "A45: {} waits with a runway to go to",
                     flight.id
                 ),

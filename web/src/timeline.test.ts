@@ -33,6 +33,7 @@ function snapshot(nowMs: number, activeEnds: (string | null)[]): Snapshot {
       closures: [],
       reopens_ms: null,
       inspection_until_ms: null,
+      mode: "mixed",
       approaches: [],
     })),
     queue: [],

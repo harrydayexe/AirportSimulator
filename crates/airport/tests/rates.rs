@@ -4,7 +4,7 @@
 
 use airport::scenario::{Scenario, Timed, run, script};
 use airport::traffic::{TrafficParams, generate};
-use airport::{AirportConfig, Command, MS_PER_HOUR, Ms, Output, RunwayConfig};
+use airport::{AirportConfig, Command, MS_PER_HOUR, Ms, Output, RunwayConfig, RunwayMode};
 
 const HOURS: u64 = 4;
 
@@ -103,5 +103,37 @@ fn two_independent_parallels() {
         "two independent parallels",
         rate(&parallels(1_500), &[]),
         123,
+    );
+}
+
+/// One parallel for landings, the other for take-offs.
+fn split() -> [Command; 2] {
+    [
+        Command::SetRunwayMode {
+            runway: "09L".into(),
+            mode: RunwayMode::Landings,
+        },
+        Command::SetRunwayMode {
+            runway: "09R".into(),
+            mode: RunwayMode::TakeOffs,
+        },
+    ]
+}
+
+#[test]
+fn two_independent_parallels_split_by_mode() {
+    assert_near(
+        "two independent parallels, split",
+        rate(&parallels(1_500), &split()),
+        88,
+    );
+}
+
+#[test]
+fn two_close_parallels_split_by_mode() {
+    assert_near(
+        "two close parallels, split",
+        rate(&parallels(500), &split()),
+        79,
     );
 }

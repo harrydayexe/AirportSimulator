@@ -6,6 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::Ms;
+use crate::command::RunwayMode;
 use crate::data::{
     DEFAULT_CROSSWIND_LIMIT_KT, DEFAULT_FINAL_APPROACH_NM, DEFAULT_MAX_ARRIVAL_HOLD_MS,
     DEFAULT_MAYDAY_INSPECTION_MS, DEFAULT_TURNAROUND_MS, MAX_ARRIVAL_HOLD_MS, MAX_EXIT_EXTRA_MS,
@@ -42,6 +43,9 @@ pub struct RunwayConfig {
     /// hand instead.
     #[serde(default)]
     pub centre_m: Option<(i32, i32)>,
+    /// What the runway is used for at the start.
+    #[serde(default)]
+    pub mode: RunwayMode,
 }
 
 fn default_crosswind_limit() -> u16 {
@@ -73,6 +77,7 @@ impl RunwayConfig {
             exit_extra_ms: 0,
             crosswind_limit_kt: DEFAULT_CROSSWIND_LIMIT_KT,
             centre_m: None,
+            mode: RunwayMode::Mixed,
         }
     }
 

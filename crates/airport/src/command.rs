@@ -9,6 +9,32 @@ use serde::{Deserialize, Serialize};
 use crate::Ms;
 
 /// Why a runway is closed or movements are stopped. Closures and ground
+/// What a runway is used for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunwayMode {
+    /// Landings and take-offs.
+    #[default]
+    Mixed,
+    /// Landings only, except for emergencies.
+    Landings,
+    /// Take-offs only, except for emergencies.
+    TakeOffs,
+}
+
+impl RunwayMode {
+    /// Whether an ordinary flight landing (`true`) or taking off may use a
+    /// runway in this mode.
+    #[must_use]
+    pub fn allows(self, landing: bool) -> bool {
+        match self {
+            Self::Mixed => true,
+            Self::Landings => landing,
+            Self::TakeOffs => !landing,
+        }
+    }
+}
+
 /// stops are tracked per reason, so a storm closure and a maintenance
 /// closure of the same runway can overlap and be lifted separately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -135,6 +161,15 @@ pub enum Command {
         terminal: String,
         /// How many gates are open.
         gates: u16,
+    },
+    /// "Use this runway for landings, take-offs or both." Approaches
+    /// already under way carry on; a departure taxiing to a runway that no
+    /// longer takes off chooses another. Emergencies may use any runway.
+    SetRunwayMode {
+        /// Either end, or the full name.
+        runway: String,
+        /// What it is used for from now on.
+        mode: RunwayMode,
     },
 }
 
@@ -431,6 +466,15 @@ pub enum Output {
         flight: String,
         /// When it was cancelled.
         at_ms: Ms,
+    },
+    /// What a runway is used for changed.
+    RunwayModeChanged {
+        /// The runway's full name, e.g. `09L/27R`.
+        runway: String,
+        /// When it changed.
+        at_ms: Ms,
+        /// What it is used for now.
+        mode: RunwayMode,
     },
     /// A terminal's number of open gates changed.
     GatesChanged {

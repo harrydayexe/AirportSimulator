@@ -4,12 +4,12 @@
 //! airport but none of its logic: taxi times, thresholds and every choice
 //! are worked out again here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use airport::data::{
     AircraftType, METRES_PER_NM, RUNWAY_QUEUE_PENALTY_MS, SIN_E4, START_UP_MS, TAXI_KT,
 };
-use airport::{AirportConfig, Command, GroundConfig, Ms, Output};
+use airport::{AirportConfig, Command, GroundConfig, Ms, Output, RunwayMode};
 
 type Point = (i64, i64);
 
@@ -77,6 +77,10 @@ pub struct GroundModel {
     /// The onward flight that must push back next, its arrival having just
     /// left its gate.
     leaving: Option<String>,
+    /// What each runway is used for.
+    modes: Vec<RunwayMode>,
+    /// Flights that have declared an emergency, which may use any runway.
+    emergencies: BTreeSet<String>,
 }
 
 impl GroundModel {
@@ -91,6 +95,8 @@ impl GroundModel {
             departures: BTreeMap::new(),
             onwards: BTreeMap::new(),
             leaving: None,
+            modes: config.runways.iter().map(|r| r.mode).collect(),
+            emergencies: BTreeSet::new(),
         })
     }
 
@@ -153,7 +159,9 @@ impl GroundModel {
             .iter()
             .filter_map(|end| {
                 let (r, start) = self.start_of(end);
-                if self.config.runways[r].length_m < ty.runway_m {
+                if self.config.runways[r].length_m < ty.runway_m
+                    || (!self.emergencies.contains(except) && !self.modes[r].allows(false))
+                {
                     return None;
                 }
                 let heading = self
@@ -188,6 +196,16 @@ impl GroundModel {
                 ty,
             ),
         );
+    }
+
+    /// Runway `r` is now used for `mode`.
+    pub fn set_mode(&mut self, r: usize, mode: RunwayMode) {
+        self.modes[r] = mode;
+    }
+
+    /// `flight` has declared an emergency.
+    pub fn declared(&mut self, flight: &str) {
+        self.emergencies.insert(flight.to_owned());
     }
 
     /// Arrival `flight` will leave as `onward`, no earlier than
@@ -472,7 +490,9 @@ impl GroundModel {
                         _,
                     )) if !active
                         .iter()
-                        .any(|end| self.config.runway_index(end) == Some(*runway)) =>
+                        .any(|end| self.config.runway_index(end) == Some(*runway))
+                        || (!self.emergencies.contains(flight)
+                            && !self.modes[*runway].allows(false)) =>
                     {
                         (*to, *ready_ms)
                     }
@@ -529,10 +549,11 @@ impl GroundModel {
                 ));
             }
         }
-        let in_use = |model: &Self, r: usize| {
+        let in_use = |model: &Self, r: usize, id: &str| {
             active
                 .iter()
                 .any(|end| model.config.runway_index(end) == Some(r))
+                && (model.emergencies.contains(id) || model.modes[r].allows(false))
         };
         let ids: Vec<String> = self.departures.keys().cloned().collect();
         for id in ids {
@@ -546,7 +567,7 @@ impl GroundModel {
                     runway,
                     to,
                     ready_ms,
-                } if !in_use(self, runway) => {
+                } if !in_use(self, runway, &id) => {
                     if can_go {
                         return Err(format!("{id} heads for a runway out of use"));
                     }

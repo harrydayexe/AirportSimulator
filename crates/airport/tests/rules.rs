@@ -5,7 +5,7 @@
 use airport::command::{DivertReason, GoAroundReason};
 use airport::{
     Airport, AirportConfig, Command, Emergency, GroundConfig, MS_PER_DAY, MS_PER_HOUR,
-    MS_PER_MINUTE, Ms, Output, Reason, RejectReason, RunwayConfig,
+    MS_PER_MINUTE, Ms, Output, Reason, RejectReason, RunwayConfig, RunwayMode,
 };
 
 fn land(flight: &str, aircraft: &str, earliest_ms: Ms) -> Command {
@@ -2532,4 +2532,171 @@ fn an_emergency_breaks_approaches_to_related_runways() {
     assert_eq!(emergency_beside(500), std::slice::from_ref(&around));
     assert_eq!(emergency_beside(900), [around]);
     assert_eq!(emergency_beside(1_500), []);
+}
+
+// ---------------------------------------------------------------------------
+// AL8: runway modes.
+// ---------------------------------------------------------------------------
+
+fn mode(runway: &str, mode: RunwayMode) -> Command {
+    Command::SetRunwayMode {
+        runway: runway.into(),
+        mode,
+    }
+}
+
+#[test]
+fn ordinary_flights_use_only_runways_whose_mode_allows_them() {
+    // Independent parallels, 09L for landings and 09R for take-offs. Each
+    // pair queues on its own runway: B 78 833 behind A, D2 60 000 behind
+    // D1, though the other runway is free.
+    let mut a = parallels(1_500);
+    let out = send(
+        &mut a,
+        &[
+            mode("09L", RunwayMode::Landings),
+            mode("27L", RunwayMode::TakeOffs),
+        ],
+    );
+    assert_eq!(
+        out,
+        [
+            Output::RunwayModeChanged {
+                runway: "09L/27R".into(),
+                at_ms: 0,
+                mode: RunwayMode::Landings
+            },
+            Output::RunwayModeChanged {
+                runway: "09R/27L".into(),
+                at_ms: 0,
+                mode: RunwayMode::TakeOffs
+            },
+        ]
+    );
+    assert_eq!(
+        moves(
+            &mut a,
+            &[
+                land("A", "A320", 0),
+                land("B", "A320", 0),
+                depart("D1", "A320", 0),
+                depart("D2", "A320", 0),
+            ]
+        ),
+        owned(&[
+            ("D1", "09R", 0),
+            ("A", "09L", 0),
+            ("D2", "09R", 60_000),
+            ("B", "09L", 78_833)
+        ])
+    );
+}
+
+#[test]
+fn an_emergency_may_use_any_runway() {
+    // Both runways take landings only, so D waits until it declares, then
+    // goes at once.
+    let mut a = parallels(1_500);
+    send(
+        &mut a,
+        &[
+            mode("09L", RunwayMode::Landings),
+            mode("09R", RunwayMode::Landings),
+            depart("D", "A320", 0),
+        ],
+    );
+    assert_eq!(movements(&advance(&mut a, 600_000, 1_000)), []);
+    send(&mut a, &[emergency("D", Emergency::PanPan)]);
+    let out = advance(&mut a, 601_000, 1_000);
+    assert_eq!(movements(&out), [("D", "09L", 600_000)]);
+}
+
+#[test]
+fn a_change_of_mode_never_breaks_an_approach() {
+    // A starts its 157 665 ms approach to 09L at 0. 09L then turns to
+    // take-offs only; A lands all the same, and B, asking later, uses 09R.
+    let mut a = parallels(1_500);
+    send(&mut a, &[land("A", "A320", 157_665)]);
+    advance(&mut a, 1_000, 1_000);
+    let out = send(&mut a, &[mode("09L", RunwayMode::TakeOffs)]);
+    assert_eq!(out.len(), 1);
+    send(&mut a, &[land("B", "A320", 200_000)]);
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert!(!out.iter().any(|o| matches!(o, Output::WentAround { .. })));
+    assert_eq!(
+        movements(&out),
+        [("A", "09L", 157_665), ("B", "09R", 200_000)]
+    );
+}
+
+#[test]
+fn with_no_runway_for_landings_arrivals_hold_to_their_limit() {
+    // The runway is usable, so A does not divert at once: it holds, and
+    // diverts at the 45 minute limit.
+    let mut config = AirportConfig::single_runway();
+    config.max_arrival_hold_ms = Some(45 * MS_PER_MINUTE);
+    let mut a = Airport::new(config).unwrap();
+    send(
+        &mut a,
+        &[mode("27", RunwayMode::TakeOffs), land("A", "A320", 0)],
+    );
+    let out = advance(&mut a, MS_PER_HOUR, 60_000);
+    assert_eq!(
+        out,
+        [Output::Diverted {
+            flight: "A".into(),
+            at_ms: 45 * MS_PER_MINUTE,
+            delay_ms: 45 * MS_PER_MINUTE,
+            reason: DivertReason::HoldLimit,
+        }]
+    );
+}
+
+#[test]
+fn a_departure_whose_runway_stops_taking_off_taxis_on_to_another() {
+    // As when 09L closes: D heads for 09L, due at 350 152, and at 100 000
+    // taxis on to 09R, 181 426 ms further, arriving at 531 578.
+    let mut a = gated_parallels();
+    send(&mut a, &[depart("D", "A320", 0)]);
+    advance(&mut a, 100_000, 60_000);
+    let out = send(&mut a, &[mode("09L", RunwayMode::Landings)]);
+    assert_eq!(taxis(&out), [("D", "09R", 100_000, 531_578)]);
+    let out = advance(&mut a, MS_PER_HOUR, 60_000);
+    assert_eq!(movements(&out), [("D", "09R", 531_578)]);
+}
+
+#[test]
+fn a_departure_waiting_for_a_runway_goes_at_once_when_it_declares() {
+    // With no runway taking off, D waits at the start of 09L, where it was
+    // heading. A pan-pan may use any runway, so D is ready there at once.
+    let mut a = gated_parallels();
+    send(&mut a, &[depart("D", "A320", 0)]);
+    advance(&mut a, 100_000, 60_000);
+    send(
+        &mut a,
+        &[
+            mode("09R", RunwayMode::Landings),
+            mode("09L", RunwayMode::Landings),
+        ],
+    );
+    assert_eq!(movements(&advance(&mut a, 600_000, 60_000)), []);
+    let out = send(&mut a, &[emergency("D", Emergency::PanPan)]);
+    assert_eq!(taxis(&out), [("D", "09L", 600_000, 600_000)]);
+    let out = advance(&mut a, MS_PER_HOUR, 60_000);
+    assert_eq!(movements(&out), [("D", "09L", 600_000)]);
+}
+
+#[test]
+fn bad_or_repeated_mode_commands() {
+    let mut a = single();
+    let out = a.apply(&mode("99", RunwayMode::Landings));
+    assert!(matches!(
+        &out[..],
+        [Output::Rejected {
+            reason: RejectReason::UnknownRunway,
+            ..
+        }]
+    ));
+    assert_eq!(a.apply(&mode("09", RunwayMode::Mixed)), []);
+    assert_eq!(a.snapshot().runways[0].mode, RunwayMode::Mixed);
 }

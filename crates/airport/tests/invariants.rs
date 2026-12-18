@@ -41,8 +41,14 @@ use airport::rng::Rng;
 use airport::scenario::{Scenario, Timed, run, script};
 use airport::{
     Airport, AirportConfig, Command, Emergency, GroundConfig, MS_PER_HOUR, MS_PER_MINUTE, Ms,
-    Output, Reason, RunwayConfig, policy,
+    Output, Reason, RunwayConfig, RunwayMode, policy,
 };
+
+const MODES: [RunwayMode; 3] = [
+    RunwayMode::Mixed,
+    RunwayMode::Landings,
+    RunwayMode::TakeOffs,
+];
 
 const REASONS: [Reason; 5] = [
     Reason::Maintenance,
@@ -143,6 +149,11 @@ fn random_airport(rng: &mut Rng) -> AirportConfig {
     if let Some(ground) = &mut config.ground {
         ground.turnaround_ms = (1 + rng.below(90)) * MS_PER_MINUTE;
     }
+    if rng.below(4) == 0 {
+        for runway in &mut config.runways {
+            runway.mode = MODES[index(rng, MODES.len())];
+        }
+    }
     config.final_approach_nm = 3 + below::<u32>(rng, 10);
     config.mayday_inspection_ms = rng.below(20) * MS_PER_MINUTE;
     config.max_arrival_hold_ms = match rng.below(3) {
@@ -178,7 +189,7 @@ fn disruption(
     let mut timed = Vec::new();
     let runway = &airport.runways[index(rng, airport.runways.len())];
     let reason = REASONS[index(rng, REASONS.len())];
-    let command = match rng.below(11) {
+    let command = match rng.below(12) {
         0 | 1 => Command::CloseRunway {
             runway: runway.low.clone(),
             reason,
@@ -194,6 +205,14 @@ fn disruption(
         },
         6 => Command::GroundStop { reason },
         7 => Command::LiftGroundStop { reason },
+        10 => Command::SetRunwayMode {
+            runway: if rng.below(2) == 0 {
+                runway.name()
+            } else {
+                runway.low.clone()
+            },
+            mode: MODES[index(rng, MODES.len())],
+        },
         9 if airport.ground.is_some() => {
             let terminals = &airport.ground.as_ref().unwrap().terminals;
             Command::SetGates {
@@ -239,7 +258,7 @@ fn refusal(
     runway: &RunwayConfig,
     reason: Reason,
 ) -> Command {
-    match rng.below(8) {
+    match rng.below(9) {
         0 => Command::RequestLanding {
             flight: format!("X{}", rng.below(1_000)),
             aircraft: unknown_name(rng),
@@ -295,6 +314,10 @@ fn refusal(
             runway: unknown_name(rng),
             reason,
         },
+        8 => Command::SetRunwayMode {
+            runway: unknown_name(rng),
+            mode: RunwayMode::Landings,
+        },
         _ => Command::SetWind {
             direction_deg: 361 + below::<u16>(rng, u64::from(u16::MAX - 361)),
             speed_kt: below(rng, 45),
@@ -316,6 +339,42 @@ fn random_scenario(seed: u64) -> Scenario {
     }
 
     Scenario { airport, commands }
+}
+
+/// Once the faults have cleared at `clear_ms`, every flight must finish:
+/// lift every restriction, calm the wind and let the queue drain.
+fn clearing(timed: &mut Vec<Timed>, airport: &AirportConfig, clear_ms: Ms) {
+    for reason in REASONS {
+        timed.push(Timed {
+            at_ms: clear_ms,
+            command: Command::LiftGroundStop { reason },
+        });
+        for runway in &airport.runways {
+            timed.push(Timed {
+                at_ms: clear_ms,
+                command: Command::OpenRunway {
+                    runway: runway.name(),
+                    reason,
+                },
+            });
+        }
+    }
+    for runway in &airport.runways {
+        timed.push(Timed {
+            at_ms: clear_ms,
+            command: Command::SetRunwayMode {
+                runway: runway.name(),
+                mode: RunwayMode::Mixed,
+            },
+        });
+    }
+    timed.push(Timed {
+        at_ms: clear_ms,
+        command: Command::SetWind {
+            direction_deg: 0,
+            speed_kt: 0,
+        },
+    });
 }
 
 /// A random airport, the commands to send it and when, when every
@@ -391,31 +450,8 @@ fn random_timed(seed: u64) -> (AirportConfig, Vec<Timed>, (Ms, Ms), Rng) {
         ));
     }
 
-    // Once the faults have cleared, every flight must finish: lift every
-    // restriction, calm the wind and let the queue drain.
     let clear_ms = duration + 40 * MS_PER_MINUTE;
-    for reason in REASONS {
-        timed.push(Timed {
-            at_ms: clear_ms,
-            command: Command::LiftGroundStop { reason },
-        });
-        for runway in &airport.runways {
-            timed.push(Timed {
-                at_ms: clear_ms,
-                command: Command::OpenRunway {
-                    runway: runway.name(),
-                    reason,
-                },
-            });
-        }
-    }
-    timed.push(Timed {
-        at_ms: clear_ms,
-        command: Command::SetWind {
-            direction_deg: 0,
-            speed_kt: 0,
-        },
-    });
+    clearing(&mut timed, &airport, clear_ms);
     // With gates, the line for them drains at the rate they turn round.
     let mut drain_ms = 30 * MS_PER_HOUR;
     if let Some(ground) = &airport.ground {
@@ -645,6 +681,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         .collect();
     let mut active: Vec<String> = Airport::new(config.clone()).unwrap().active_runways();
     let mut ground = GroundModel::new(config);
+    let mut runway_modes: Vec<RunwayMode> = config.runways.iter().map(|r| r.mode).collect();
     let mut ground_stopped = false;
     let mut ground_clear_since: Ms = 0;
     let mut flights: BTreeMap<&str, FlightRecord> = BTreeMap::new();
@@ -727,6 +764,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                 | Output::PushedBack { at_ms, .. }
                 | Output::Rerouted { at_ms, .. }
                 | Output::Cancelled { at_ms, .. }
+                | Output::RunwayModeChanged { at_ms, .. }
                 | Output::GatesChanged { at_ms, .. } => Some(*at_ms),
             };
             if at_ms.is_some_and(|t| t > clock) {
@@ -847,6 +885,9 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     if ground.as_ref().is_some_and(|m| m.at_stand(flight)) {
                         fail("emergency for a flight still at its stand", output);
                     }
+                    if let Some(model) = &mut ground {
+                        model.declared(flight);
+                    }
                     let Some(record) = flights.get_mut(flight.as_str()) else {
                         fail("emergency for an unknown flight", output)
                     };
@@ -876,6 +917,13 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     }
                     if !active.contains(runway) || ground_stopped {
                         fail("approach to a runway not in use", output);
+                    }
+                    let r = config.runway_index(runway).unwrap();
+                    if record.emergency.is_none() && !runway_modes[r].allows(true) {
+                        fail(
+                            "an ordinary approach to a runway not taking landings",
+                            output,
+                        );
                     }
                     if *at_ms < clock_before || *lands_ms < record.ready_ms {
                         fail("approach started in the past or lands too early", output);
@@ -1044,6 +1092,22 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     last_disruption = Some(step);
                 }
                 Output::WindChanged { .. } => last_disruption = Some(step),
+                Output::RunwayModeChanged { runway, mode, .. } => {
+                    let r = config.runway_index(runway).unwrap();
+                    let asked = matches!(
+                        command,
+                        Command::SetRunwayMode { runway: name, mode: m }
+                            if config.runway_index(name) == Some(r) && m == mode
+                    );
+                    if !asked || runway_modes[r] == *mode {
+                        fail("mode changed without being asked", output);
+                    }
+                    runway_modes[r] = *mode;
+                    if let Some(model) = &mut ground {
+                        model.set_mode(r, *mode);
+                    }
+                    last_disruption = Some(step);
+                }
                 Output::Landed {
                     flight,
                     aircraft: code,
@@ -1132,6 +1196,9 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
 
                     if config.runways[r].length_m < ty.runway_m {
                         fail("runway too short", output);
+                    }
+                    if !landing && emergency.is_none() && !runway_modes[r].allows(false) {
+                        fail("an ordinary take-off from a runway not taking off", output);
                     }
                     // Closures respected.
                     if ground_stopped || *at_ms < ground_clear_since {
@@ -1642,6 +1709,10 @@ fn no_command_can_crash_the_airport() {
                     direction_deg: below(&mut rng, u64::from(u16::MAX) + 1),
                     speed_kt: below(&mut rng, u64::from(u16::MAX) + 1),
                 },
+                7 if rng.below(2) == 0 => Command::SetRunwayMode {
+                    runway: some_name(&mut rng, &runway_names),
+                    mode: MODES[index(&mut rng, MODES.len())],
+                },
                 _ if rng.below(2) == 0 => Command::GroundStop { reason },
                 _ => Command::LiftGroundStop { reason },
             };
@@ -1691,6 +1762,7 @@ fn in_time_order(outputs: Vec<Output>) -> Vec<Output> {
                 | Output::PushedBack { at_ms, .. }
                 | Output::Rerouted { at_ms, .. }
                 | Output::Cancelled { at_ms, .. }
+                | Output::RunwayModeChanged { at_ms, .. }
                 | Output::GatesChanged { at_ms, .. } => *at_ms,
             };
             (at_ms, format!("{o:?}"), o)
