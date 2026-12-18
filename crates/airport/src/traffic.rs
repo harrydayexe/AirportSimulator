@@ -109,6 +109,7 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
         }
         for _ in 0..count {
             let earliest_ms = params.start_ms + rng.below(window_ms);
+            assert!(earliest_ms >= params.start_ms, "traffic: before window");
             let aircraft = pick(&params.mix, rng.below(total_weight));
             #[expect(
                 clippy::cast_possible_truncation,
@@ -186,6 +187,7 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
         }
     }
     assert!(flights.is_sorted_by_key(|timed| timed.at_ms));
+    assert!(ids.len() >= flights.len(), "traffic: lost an identifier");
     flights
 }
 
@@ -198,6 +200,7 @@ const ONWARD_SPREAD_MS: Ms = 30 * MS_PER_MINUTE;
 
 /// The type `roll` lands on, with each type covering `weight` values.
 fn pick(mix: &[(String, u32)], mut roll: u64) -> String {
+    assert!(!mix.is_empty(), "traffic: pick from an empty mix");
     for (icao, weight) in mix {
         let weight = u64::from(*weight);
         if roll < weight {

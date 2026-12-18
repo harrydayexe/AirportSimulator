@@ -24,6 +24,10 @@ pub fn curfew(start_of_day_ms: Ms, end_of_day_ms: Ms, until_ms: Ms) -> Vec<Timed
         end_of_day_ms + MS_PER_DAY - start_of_day_ms
     };
     assert!(length > 0 && length <= MS_PER_DAY);
+    assert!(
+        start_of_day_ms.checked_add(length).is_some() && until_ms.checked_add(length).is_some(),
+        "curfew: a curfew of {length} ms overflows the clock"
+    );
     let reason = Reason::Curfew;
     let mut commands = Vec::new();
     let mut start = start_of_day_ms;
@@ -38,6 +42,10 @@ pub fn curfew(start_of_day_ms: Ms, end_of_day_ms: Ms, until_ms: Ms) -> Vec<Timed
         });
         start += MS_PER_DAY;
     }
+    assert!(
+        commands.len() % 2 == 0,
+        "curfew: a ground stop without its lift"
+    );
     commands
 }
 
@@ -69,6 +77,10 @@ pub fn maintenance(
         every_ms == 0 || every_ms >= duration_ms,
         "maintenance: closures every {every_ms} ms overlap at {duration_ms} ms long"
     );
+    assert!(
+        first_ms.checked_add(duration_ms).is_some(),
+        "maintenance: first closure at {first_ms} ms overflows the clock"
+    );
     let reason = Reason::Maintenance;
     let mut commands = Vec::new();
     let mut start = first_ms;
@@ -86,6 +98,11 @@ pub fn maintenance(
         }
         start += every_ms;
     }
+    assert!(
+        every_ms != 0 || commands.len() <= 1,
+        "maintenance: a one-off closure made {} commands",
+        commands.len()
+    );
     commands
 }
 

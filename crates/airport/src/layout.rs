@@ -15,39 +15,70 @@ pub type Point = (i64, i64);
 pub type Segment = (Point, Point);
 
 /// `sin(deg) * 10 000` for any angle in whole degrees.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn sin_e4(deg: u16) -> i64 {
     let d = usize::from(deg % 360);
-    match d {
+    assert!(d < 360, "sin_e4: {deg} degrees folded to {d}");
+    let value = match d {
         0..=90 => i64::from(SIN_E4[d]),
         91..=180 => i64::from(SIN_E4[180 - d]),
         181..=270 => -i64::from(SIN_E4[d - 180]),
         _ => -i64::from(SIN_E4[360 - d]),
-    }
+    };
+    assert!(
+        value.abs() <= 10_000,
+        "sin_e4({deg}): {value} is more than one"
+    );
+    value
 }
 
 /// `cos(deg) * 10 000` for any angle in whole degrees.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn cos_e4(deg: u16) -> i64 {
-    sin_e4(deg % 360 + 90)
+    assert!(deg % 360 + 90 < 450, "cos_e4: {deg} degrees folded badly");
+    let value = sin_e4(deg % 360 + 90);
+    assert!(
+        value.abs() <= 10_000,
+        "cos_e4({deg}): {value} is more than one"
+    );
+    value
 }
 
 fn half_vector(runway: &RunwayConfig) -> Point {
     let length = i64::from(runway.length_m);
-    (
+    let half = (
         sin_e4(runway.heading_deg) * length / 20_000,
         cos_e4(runway.heading_deg) * length / 20_000,
-    )
+    );
+    assert!(
+        half.0.abs() <= length / 2 && half.1.abs() <= length / 2,
+        "half_vector: {half:?} longer than half of {length} m"
+    );
+    half
 }
 
 /// The `low` and `high` threshold points, or `None` if the runway has no
 /// position.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn thresholds(runway: &RunwayConfig) -> Option<Segment> {
     let (cx, cy) = runway.centre_m?;
     let (cx, cy) = (i64::from(cx), i64::from(cy));
     let (hx, hy) = half_vector(runway);
-    Some(((cx - hx, cy - hy), (cx + hx, cy + hy)))
+    let ends = ((cx - hx, cy - hy), (cx + hx, cy + hy));
+    assert!(
+        hx.abs() <= i64::from(runway.length_m) && hy.abs() <= i64::from(runway.length_m),
+        "thresholds: half length ({hx}, {hy}) beyond the runway"
+    );
+    Some(ends)
 }
 
 fn cross(origin: Point, a: Point, b: Point) -> i128 {
@@ -62,6 +93,9 @@ fn within_box(a: Point, b: Point, p: Point) -> bool {
 
 /// Whether two segments share any point. Touching ends and overlapping
 /// collinear segments count.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn segments_meet(a: Segment, b: Segment) -> bool {
     let (p1, p2) = a;
@@ -70,6 +104,10 @@ pub fn segments_meet(a: Segment, b: Segment) -> bool {
     let d2 = cross(p3, p4, p2).signum();
     let d3 = cross(p1, p2, p3).signum();
     let d4 = cross(p1, p2, p4).signum();
+    assert!(
+        [d1, d2, d3, d4].iter().all(|d| d.abs() <= 1),
+        "segments_meet: signs {d1} {d2} {d3} {d4}"
+    );
     if d1 * d2 < 0 && d3 * d4 < 0 {
         return true;
     }
@@ -81,10 +119,16 @@ pub fn segments_meet(a: Segment, b: Segment) -> bool {
 
 /// How far apart two headings are, ignoring which way round each runway is
 /// used, from 0 to 90 degrees.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn heading_gap_deg(a: u16, b: u16) -> u16 {
     let apart = (a % 360).abs_diff(b % 360) % 180;
-    apart.min(180 - apart)
+    assert!(apart < 180, "heading_gap_deg({a}, {b}): apart {apart}");
+    let gap = apart.min(180 - apart);
+    assert!(gap <= 90, "heading_gap_deg({a}, {b}): gap {gap}");
+    gap
 }
 
 /// Whether the two runways point within [`NEAR_PARALLEL_DEG`] of each other.
@@ -103,6 +147,10 @@ fn distance_to_centreline(from: Point, runway: &RunwayConfig) -> Option<u64> {
         i128::from(sin_e4(runway.heading_deg)),
         i128::from(cos_e4(runway.heading_deg)),
     );
+    assert!(
+        ux.abs() <= 10_000 && uy.abs() <= 10_000,
+        "distance_to_centreline: unit vector ({ux}, {uy}) longer than one"
+    );
     let scaled = (dx * uy - dy * ux).unsigned_abs() / 10_000;
     Some(u64::try_from(scaled).unwrap_or(u64::MAX))
 }
@@ -110,13 +158,17 @@ fn distance_to_centreline(from: Point, runway: &RunwayConfig) -> Option<u64> {
 /// The distance in metres from each runway's centre to the other's
 /// centreline, the smaller of the two so that the order never matters.
 /// `None` if either runway has no position.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn spacing_m(a: &RunwayConfig, b: &RunwayConfig) -> Option<u64> {
     let (ax, ay) = a.centre_m?;
     let (bx, by) = b.centre_m?;
     let from_a = distance_to_centreline((i64::from(ax), i64::from(ay)), b)?;
     let from_b = distance_to_centreline((i64::from(bx), i64::from(by)), a)?;
-    Some(from_a.min(from_b))
+    let spacing = from_a.min(from_b);
+    Some(spacing)
 }
 
 /// Time to taxi from `from` to `to` at [`TAXI_KT`], rounded up: the distance
@@ -164,6 +216,14 @@ pub fn crossing_masks(runways: &[RunwayConfig]) -> Vec<u16> {
             }
         }
     }
+    assert!(
+        masks.iter().enumerate().all(|(a, mask)| mask >> a & 1 == 0),
+        "crossing_masks: a runway crosses itself"
+    );
+    assert!(
+        (0..masks.len()).all(|a| (0..masks.len()).all(|b| masks[a] >> b & 1 == masks[b] >> a & 1)),
+        "crossing_masks: a crossing is one-way"
+    );
     masks
 }
 
@@ -191,6 +251,13 @@ pub enum Relation {
 pub fn relations(runways: &[RunwayConfig], crossing: &[u16]) -> Vec<Relation> {
     let count = runways.len();
     assert_eq!(crossing.len(), count, "relations: one mask per runway");
+    assert!(
+        count <= 16
+            && crossing
+                .iter()
+                .all(|mask| count == 16 || mask >> count == 0),
+        "relations: a mask names a runway that does not exist"
+    );
     let mut table = Vec::with_capacity(count * count);
     for (a, first) in runways.iter().enumerate() {
         for (b, second) in runways.iter().enumerate() {
@@ -211,6 +278,10 @@ pub fn relations(runways: &[RunwayConfig], crossing: &[u16]) -> Vec<Relation> {
     }
     // Y3: one entry per pair, the same either way round.
     assert_eq!(table.len(), count * count);
+    assert!(
+        (0..count).all(|a| table[a * count + a] == Relation::Crossing),
+        "relations: a runway does not cross itself"
+    );
     assert!(
         (0..count).all(|a| (0..count).all(|b| table[a * count + b] == table[b * count + a])),
         "relations: not symmetric"

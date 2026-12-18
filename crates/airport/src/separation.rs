@@ -1,6 +1,6 @@
 //! Turning the separation tables into time gaps at the runway threshold.
 
-use crate::data::{AircraftType, approach_separation_nm};
+use crate::data::{AircraftType, MIN_RADAR_SEPARATION_NM, approach_separation_nm};
 use crate::{MS_PER_HOUR, Ms};
 
 /// Time in whole milliseconds for an aircraft at `speed_kt` knots to cover
@@ -8,13 +8,25 @@ use crate::{MS_PER_HOUR, Ms};
 /// than the rule requires.
 ///
 /// Returns `None` for a speed of zero.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn gap_ms(distance_nm: u32, speed_kt: u32) -> Option<Ms> {
     let speed = u64::from(speed_kt);
     if speed == 0 {
         return None;
     }
-    Some((u64::from(distance_nm) * MS_PER_HOUR).div_ceil(speed))
+    let ms = (u64::from(distance_nm) * MS_PER_HOUR).div_ceil(speed);
+    assert!(
+        u128::from(ms) * u128::from(speed) >= u128::from(distance_nm) * u128::from(MS_PER_HOUR),
+        "gap_ms: {ms} ms is too short for {distance_nm} nm at {speed_kt} kt"
+    );
+    assert!(
+        (ms == 0) == (distance_nm == 0),
+        "gap_ms: {ms} ms for {distance_nm} nm at {speed_kt} kt"
+    );
+    Some(ms)
 }
 
 /// Required time between two arrivals crossing the same runway threshold.
@@ -42,6 +54,10 @@ pub fn approach_gap_ms(
     let path = u64::from(final_approach_nm);
     let vl = u64::from(leader.approach_speed_kt);
     let vf = u64::from(follower.approach_speed_kt);
+    assert!(
+        sep >= u64::from(MIN_RADAR_SEPARATION_NM),
+        "approach_gap_ms: {sep} nm is below the radar minimum"
+    );
     // P-S1: also a build-time check on the table in `data.rs`.
     assert!(vl > 0 && vf > 0, "approach speed of zero");
     let plain = (sep * MS_PER_HOUR).div_ceil(vf);
@@ -55,6 +71,14 @@ pub fn approach_gap_ms(
     assert!(
         gap >= plain && gap > 0,
         "approach gap {gap} ms below the plain {plain} ms"
+    );
+    assert!(
+        vf >= vl || gap <= ((path + sep) * MS_PER_HOUR).div_ceil(vf),
+        "approach_gap_ms: {gap} ms is longer than flying the approach and the separation"
+    );
+    assert!(
+        vf < vl || gap == plain,
+        "approach_gap_ms: a faster follower got {gap} ms, not {plain} ms"
     );
     gap
 }

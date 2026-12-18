@@ -381,24 +381,60 @@ impl AirportConfig {
                 assert_eq!(mask >> b & 1, other >> a & 1, "crossing {a}-{b} is one-way");
             }
         }
+        assert!(
+            count <= MAX_RUNWAYS && names.len() == 2 * count,
+            "validate: {count} runways with {} distinct ends",
+            names.len()
+        );
+        assert!(
+            positioned == 0 || positioned == count,
+            "validate: {positioned} of {count} runways positioned"
+        );
+        assert!(
+            self.runways
+                .iter()
+                .all(|r| r.heading_deg < 360 && r.exit_extra_ms <= MAX_EXIT_EXTRA_MS),
+            "validate: a runway slipped past the limits"
+        );
+        assert!(
+            self.final_approach_nm <= MAX_FINAL_APPROACH_NM
+                && self.mayday_inspection_ms <= MAX_MAYDAY_INSPECTION_MS,
+            "validate: a limit slipped past the checks"
+        );
         Ok(masks)
     }
 
     /// The demonstration airport laid out on the ground: the runways placed
     /// as in [`AirportConfig::demo`] lists their crossings, and two
     /// terminals of 20 gates between the parallels.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own result fails, which would be a bug here.
     #[must_use]
     pub fn demo_with_ground() -> Self {
         let mut config = Self::demo();
+        assert!(
+            config.runways.len() == 3 && config.ground.is_none(),
+            "demo_with_ground: the demo airport changed shape"
+        );
         config.runways[0].centre_m = Some((0, 700));
         config.runways[1].centre_m = Some((0, -700));
         config.runways[2].centre_m = Some((500, 0));
         config.crossings.clear();
         config.ground = Some(GroundConfig::new(&[(-1_000, 0), (1_500, 0)], 20));
+        assert!(
+            config.crossings.is_empty() && config.runways.iter().all(|r| r.centre_m.is_some()),
+            "demo_with_ground: every runway needs a position and no hand-written crossing"
+        );
         config
     }
 
     fn hand_written_masks(&self) -> Result<Vec<u16>, ConfigError> {
+        assert!(
+            self.runways.len() <= MAX_RUNWAYS,
+            "hand_written_masks: {} runways do not fit a u16 mask",
+            self.runways.len()
+        );
         let mut masks = vec![0u16; self.runways.len()];
         for (a, b) in &self.crossings {
             let ia = self
@@ -410,9 +446,20 @@ impl AirportConfig {
             if ia == ib {
                 return Err(ConfigError::SelfCrossing(a.clone()));
             }
+            assert!(
+                ia < masks.len() && ib < masks.len(),
+                "hand_written_masks: crossing {a}-{b} names runways {ia} and {ib} of {}",
+                masks.len()
+            );
             masks[ia] |= 1 << ib;
             masks[ib] |= 1 << ia;
         }
+        assert!(
+            masks.len() == self.runways.len(),
+            "hand_written_masks: {} masks for {} runways",
+            masks.len(),
+            self.runways.len()
+        );
         Ok(masks)
     }
 }
@@ -445,6 +492,17 @@ impl GroundConfig {
         assert!(
             names.len() == self.terminals.len() && names.len() <= MAX_TERMINALS,
             "G1: terminal names not unique"
+        );
+        assert!(
+            self.terminals
+                .iter()
+                .all(|t| t.gates >= 1 && t.gates <= MAX_GATES),
+            "G1: a terminal has no gates or too many"
+        );
+        assert!(
+            self.turnaround_ms >= MIN_TURNAROUND_MS && self.turnaround_ms <= MAX_TURNAROUND_MS,
+            "G1: turnaround of {} ms slipped past the check",
+            self.turnaround_ms
         );
         Ok(())
     }

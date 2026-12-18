@@ -48,7 +48,14 @@ pub struct RunResult {
 #[must_use]
 pub fn script(mut timed: Vec<Timed>, tick_ms: Ms, end_ms: Ms) -> Vec<Command> {
     timed.sort_by_key(|t| t.at_ms);
+    assert!(
+        timed
+            .last()
+            .is_none_or(|t| t.at_ms < Ms::MAX - tick_ms.max(1)),
+        "script: a command at the end of time"
+    );
     let sent_at: Vec<Ms> = timed.iter().map(|t| t.at_ms).collect();
+    let sent_last = sent_at.last().copied().unwrap_or(0);
     let tick_ms = tick_ms.max(1);
     let mut commands = Vec::new();
     let mut now = 0;
@@ -93,6 +100,10 @@ pub fn script(mut timed: Vec<Timed>, tick_ms: Ms, end_ms: Ms) -> Vec<Command> {
         }
     }
     assert!(sent_at.next().is_none(), "script: a command was lost");
+    assert!(
+        clock.is_none_or(|c| c <= end_ms.max(sent_last)),
+        "script: the clock ran past the end"
+    );
     commands
 }
 
@@ -100,17 +111,25 @@ pub fn script(mut timed: Vec<Timed>, tick_ms: Ms, end_ms: Ms) -> Vec<Command> {
 ///
 /// # Errors
 /// Returns an error if the airport configuration is invalid.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 pub fn run(scenario: &Scenario) -> Result<RunResult, ConfigError> {
     let mut airport = Airport::new(scenario.airport.clone())?;
     let start = airport.snapshot();
+    assert!(
+        start.now_ms == 0 && start.queue.is_empty(),
+        "run: a new airport is not at rest"
+    );
     let mut outputs = Vec::new();
     for command in &scenario.commands {
         outputs.extend(airport.apply(command));
     }
+    let end = airport.snapshot();
     Ok(RunResult {
         outputs,
         start,
-        end: airport.snapshot(),
+        end,
     })
 }
 

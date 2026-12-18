@@ -25,13 +25,26 @@ pub enum RunwayMode {
 impl RunwayMode {
     /// Whether an ordinary flight landing (`true`) or taking off may use a
     /// runway in this mode.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own result fails, which would be a bug here.
     #[must_use]
     pub fn allows(self, landing: bool) -> bool {
-        match self {
+        let allowed = match self {
             Self::Mixed => true,
             Self::Landings => landing,
             Self::TakeOffs => !landing,
-        }
+        };
+        // A46
+        assert!(
+            allowed || self != Self::Mixed,
+            "RunwayMode::allows: a mixed runway turned a movement away"
+        );
+        assert!(
+            allowed == (self == Self::Mixed || (self == Self::Landings) == landing),
+            "RunwayMode::allows: {self:?} gave {allowed} for landing={landing}"
+        );
+        allowed
     }
 }
 

@@ -52,6 +52,10 @@ impl Wind {
         let headwind = components(self.gusting(), low_heading_deg).headwind_e4;
         let tailwind = if high_end { headwind } else { -headwind };
         assert!(
+            headwind.unsigned_abs() <= u64::from(u16::MAX) * 10_000,
+            "tailwind_e4: headwind {headwind} above any wind"
+        );
+        assert!(
             tailwind.unsigned_abs() <= u64::from(self.gusting().speed_kt) * 10_000,
             "W2: tailwind above the wind"
         );
@@ -66,6 +70,7 @@ impl Wind {
 #[must_use]
 pub fn angle_between(a_deg: u16, b_deg: u16) -> u16 {
     let diff = (a_deg % 360 + 360 - b_deg % 360) % 360;
+    assert!(diff < 360, "angle_between({a_deg}, {b_deg}): diff {diff}");
     let angle = if diff > 180 { 360 - diff } else { diff };
     assert!(angle <= 180, "angle_between({a_deg}, {b_deg}): {angle}");
     angle
@@ -84,7 +89,9 @@ fn sin_e4(deg: u16) -> u64 {
     // W1: callers fold the angle into 0..=90 first. Clamping instead would
     // turn a geometry bug into a wrong but plausible crosswind.
     assert!(deg <= 90, "sin_e4({deg}): angle outside 0..=90");
-    u64::from(SIN_E4[usize::from(deg)])
+    let value = u64::from(SIN_E4[usize::from(deg)]);
+    assert!(value <= 10_000, "sin_e4({deg}): {value} above one");
+    value
 }
 
 /// Components of `wind` for an aircraft using a runway on `heading_deg`.
@@ -100,6 +107,10 @@ pub fn components(wind: Wind, heading_deg: u16) -> Components {
     } else {
         (sin_e4(180 - angle), -sin_e4(angle - 90).cast_signed())
     };
+    assert!(
+        cross <= 10_000 && head.unsigned_abs() <= 10_000,
+        "components: unit components {cross} and {head} above one"
+    );
     let result = Components {
         headwind_e4: head * i64::from(wind.speed_kt),
         crosswind_e4: cross * speed,

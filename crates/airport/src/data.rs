@@ -28,7 +28,12 @@ pub enum WakeClass {
 
 impl WakeClass {
     const fn index(self) -> usize {
-        self as usize
+        let index = self as usize;
+        assert!(
+            (index == 0) == matches!(self, WakeClass::Light),
+            "WakeClass::index: only Light is class zero"
+        );
+        index
     }
 }
 
@@ -49,9 +54,17 @@ const WAKE_APPROACH_NM: [[u32; 4]; 4] = [
 
 /// Required distance between two arrivals on the same runway, in nautical
 /// miles: the wake minimum or the radar minimum, whichever is greater.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn approach_separation_nm(leader: WakeClass, follower: WakeClass) -> u32 {
-    WAKE_APPROACH_NM[leader.index()][follower.index()].max(MIN_RADAR_SEPARATION_NM)
+    let nm = WAKE_APPROACH_NM[leader.index()][follower.index()].max(MIN_RADAR_SEPARATION_NM);
+    assert!(
+        (MIN_RADAR_SEPARATION_NM..=8).contains(&nm),
+        "approach_separation_nm: {nm} nm for {leader:?} then {follower:?}"
+    );
+    nm
 }
 
 /// Minimum time between two departures from the same runway where wake is
@@ -70,9 +83,17 @@ const WAKE_DEPARTURE_MS: [[Ms; 4]; 4] = [
 
 /// Required time between two departures from the same runway: the wake
 /// minimum or the general minimum, whichever is greater.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn departure_separation_ms(leader: WakeClass, follower: WakeClass) -> Ms {
-    WAKE_DEPARTURE_MS[leader.index()][follower.index()].max(MIN_DEPARTURE_INTERVAL_MS)
+    let ms = WAKE_DEPARTURE_MS[leader.index()][follower.index()].max(MIN_DEPARTURE_INTERVAL_MS);
+    assert!(
+        ms <= 180_000,
+        "departure_separation_ms: {ms} ms is above the longest wake minimum"
+    );
+    ms
 }
 
 /// Time an arrival occupies the runway from crossing the threshold to
@@ -88,15 +109,39 @@ const DEPARTURE_OCCUPANCY_MS: [Ms; 4] = [30_000, 40_000, 50_000, 55_000];
 pub const MIN_OCCUPANCY_MS: Ms = 30_000;
 
 /// See [`ARRIVAL_OCCUPANCY_MS`].
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn arrival_occupancy_ms(class: WakeClass) -> Ms {
-    ARRIVAL_OCCUPANCY_MS[class.index()]
+    let ms = ARRIVAL_OCCUPANCY_MS[class.index()];
+    assert!(
+        ms >= MIN_OCCUPANCY_MS,
+        "arrival_occupancy_ms: {ms} ms for {class:?} is below the minimum"
+    );
+    assert!(
+        ms <= 60_000,
+        "arrival_occupancy_ms: {ms} ms for {class:?} is above the table"
+    );
+    ms
 }
 
 /// See [`DEPARTURE_OCCUPANCY_MS`].
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn departure_occupancy_ms(class: WakeClass) -> Ms {
-    DEPARTURE_OCCUPANCY_MS[class.index()]
+    let ms = DEPARTURE_OCCUPANCY_MS[class.index()];
+    assert!(
+        ms >= MIN_OCCUPANCY_MS,
+        "departure_occupancy_ms: {ms} ms for {class:?} is below the minimum"
+    );
+    assert!(
+        ms <= 55_000,
+        "departure_occupancy_ms: {ms} ms for {class:?} is above the table"
+    );
+    ms
 }
 
 /// How long a runway stays closed for inspection after a mayday landing.
@@ -199,6 +244,9 @@ pub struct AircraftType {
 }
 
 const fn ac(icao: &'static str, wake: WakeClass, kt: u32, runway_m: u32) -> AircraftType {
+    assert!(kt > 0, "ac: approach speed of zero");
+    assert!(runway_m > 0, "ac: runway length of zero");
+    assert!(!icao.is_empty(), "ac: empty ICAO designator");
     AircraftType {
         icao,
         wake,
@@ -227,12 +275,20 @@ pub const AIRCRAFT_TYPES: [AircraftType; 14] = [
 ];
 
 /// Position of a type in [`AIRCRAFT_TYPES`], by ICAO designator.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
 pub fn aircraft_index(icao: &str) -> Option<u16> {
-    AIRCRAFT_TYPES
+    let index = AIRCRAFT_TYPES
         .iter()
         .position(|t| t.icao == icao)
-        .and_then(|i| u16::try_from(i).ok())
+        .and_then(|i| u16::try_from(i).ok());
+    assert!(
+        index.is_none() || !icao.is_empty(),
+        "aircraft_index: empty designator found"
+    );
+    index
 }
 
 /// The type at a position previously returned by [`aircraft_index`].
@@ -241,12 +297,22 @@ pub fn aircraft_index(icao: &str) -> Option<u16> {
 /// If `index` is not a position in [`AIRCRAFT_TYPES`] (D7).
 #[must_use]
 pub fn aircraft(index: u16) -> &'static AircraftType {
-    AIRCRAFT_TYPES.get(usize::from(index)).unwrap_or_else(|| {
+    let ty = AIRCRAFT_TYPES.get(usize::from(index)).unwrap_or_else(|| {
         panic!(
             "aircraft index {index} is outside the table of {}",
             AIRCRAFT_TYPES.len()
         )
-    })
+    });
+    assert!(
+        ty.approach_speed_kt > 0 && ty.runway_m > 0,
+        "D1: {} has a zero speed or runway length",
+        ty.icao
+    );
+    assert!(
+        !ty.icao.is_empty(),
+        "aircraft: the type at position {index} has no designator"
+    );
+    ty
 }
 
 /// `sin(d degrees) * 10 000`, rounded, for d in 0..=90. A fixed table because
@@ -310,6 +376,17 @@ const _: () = {
         }
         leader += 1;
     }
+
+    // D8: the defaults a scenario starts from lie inside the limits that
+    // `validate` enforces.
+    assert!(DEFAULT_MAYDAY_INSPECTION_MS <= MAX_MAYDAY_INSPECTION_MS);
+    assert!(DEFAULT_MAX_ARRIVAL_HOLD_MS <= MAX_ARRIVAL_HOLD_MS);
+    assert!(DEFAULT_FINAL_APPROACH_NM <= MAX_FINAL_APPROACH_NM);
+    assert!(
+        MIN_TURNAROUND_MS <= DEFAULT_TURNAROUND_MS && DEFAULT_TURNAROUND_MS <= MAX_TURNAROUND_MS
+    );
+    assert!(MIN_OCCUPANCY_MS <= MIN_DEPARTURE_INTERVAL_MS);
+    assert!(CLOSE_PARALLEL_M < MEDIUM_PARALLEL_M);
 
     // The time cap leaves room for every sum the rules make on top of it.
     assert!(

@@ -69,6 +69,7 @@ const _: () = assert!((Emergency::PanPan as u8) < (Emergency::Mayday as u8));
 
 /// A position in [`AIRCRAFT_TYPES`] as saved state holds it.
 fn index_of(i: usize) -> u16 {
+    assert!(i < AIRCRAFT_TYPES.len(), "index_of: {i} is not a type");
     u16::try_from(i).expect("D2: the type table fits a u16")
 }
 
@@ -250,6 +251,10 @@ impl Airport {
     ///
     /// # Errors
     /// Returns the first problem found with the configuration.
+    ///
+    /// # Panics
+    /// Only on a bug in the airport: a configuration that passes validation
+    /// always builds.
     pub fn new(config: AirportConfig) -> Result<Self, ConfigError> {
         let crossing = config.validate()?;
         let relations = layout::relations(&config.runways, &crossing);
@@ -292,12 +297,31 @@ impl Airport {
             .max()
             .unwrap_or(0);
         airport.longest_gap_ms = airport.longest_gap();
+        assert!(
+            (1..=MAX_RUNWAYS).contains(&airport.runways.len())
+                && airport.runways.len() == airport.config.runways.len(),
+            "A1: runway tables disagree"
+        );
+        assert_eq!(
+            airport.relations.len(),
+            airport.runways.len() * airport.runways.len(),
+            "A1: relations"
+        );
         airport.reconfigure(&mut Vec::new());
+        assert!(
+            airport.longest_gap_ms >= MIN_OCCUPANCY_MS,
+            "new: longest gap of {} ms",
+            airport.longest_gap_ms
+        );
         Ok(airport)
     }
 
     /// How long aircraft type `index` takes to fly the final approach.
     fn approach_ms(&self, index: u16) -> Ms {
+        assert!(
+            usize::from(index) < AIRCRAFT_TYPES.len(),
+            "approach_ms: type {index}"
+        );
         gap_ms(
             self.config.final_approach_nm,
             aircraft(index).approach_speed_kt,
@@ -309,6 +333,10 @@ impl Airport {
     /// or any other, inspections included.
     fn longest_gap(&self) -> Ms {
         let count = self.runways.len();
+        assert!(
+            (1..=MAX_RUNWAYS).contains(&count) && self.relations.len() == count * count,
+            "longest_gap: {count} runways"
+        );
         let mut longest = 0;
         for (r, c) in (0..count).flat_map(|r| (0..count).map(move |c| (r, c))) {
             for lead in 0..AIRCRAFT_TYPES.len() {
@@ -386,6 +414,7 @@ impl Airport {
     /// either applied or rejected. Debug builds (and the `paranoid` feature)
     /// also run [`Airport::check_invariants`] after every command.
     pub fn apply(&mut self, command: &Command) -> Vec<Output> {
+        assert!(self.now_ms <= MAX_TIME_MS, "A12: clock past the cap");
         #[cfg(any(debug_assertions, feature = "paranoid"))]
         let before = Before {
             now_ms: self.now_ms,
@@ -394,6 +423,7 @@ impl Airport {
             inspection_until_ms: self.runways.iter().map(|r| r.inspection_until_ms).collect(),
         };
         let out = self.apply_inner(command);
+        assert!(self.now_ms <= MAX_TIME_MS, "A12: clock past the cap");
         #[cfg(any(debug_assertions, feature = "paranoid"))]
         {
             // A tick that decided nothing changed only the clock, so only the
@@ -410,6 +440,11 @@ impl Airport {
     }
 
     fn apply_inner(&mut self, command: &Command) -> Vec<Output> {
+        assert_eq!(
+            self.stats.accepted,
+            self.flights.len() as u64,
+            "A4: accepted before a command"
+        );
         let mut out = Vec::new();
         match command {
             Command::AdvanceTime { now_ms } => self.advance_time(*now_ms, &mut out),
@@ -481,16 +516,25 @@ impl Airport {
             Command::SetGates { terminal, gates } => self.set_gates(terminal, *gates, &mut out),
             Command::SetRunwayMode { runway, mode } => self.set_mode(runway, *mode, &mut out),
         }
+        assert_eq!(
+            self.stats.accepted,
+            self.flights.len() as u64,
+            "A4: accepted after a command"
+        );
         out
     }
 
     fn reject(&mut self, subject: &str, reason: RejectReason, out: &mut Vec<Output>) {
+        let (len, rejected) = (out.len(), self.stats.rejected);
         self.stats.rejected += 1;
         out.push(Output::Rejected {
             subject: subject.to_owned(),
             at_ms: self.now_ms,
             reason,
         });
+        // A14
+        assert_eq!(out.len(), len + 1, "reject: not exactly one output");
+        assert_eq!(self.stats.rejected, rejected + 1, "reject: counter");
     }
 
     fn advance_time(&mut self, now_ms: Ms, out: &mut Vec<Output>) {
@@ -500,6 +544,7 @@ impl Airport {
         if now_ms < self.now_ms {
             return;
         }
+        let start_ms = self.now_ms;
         loop {
             self.land_due(out);
             self.reopen_due(out);
@@ -518,6 +563,11 @@ impl Airport {
             .into_iter()
             .flatten()
             .min();
+            // A42
+            assert!(
+                self.next_reopening().is_none_or(|t| t > self.now_ms),
+                "advance_time: a closure is overdue"
+            );
             self.divert_overdue(out);
             match next {
                 Some(next) if next <= now_ms => {
@@ -528,9 +578,17 @@ impl Airport {
                 _ => break,
             }
         }
+        // A11
+        assert!(self.now_ms >= start_ms, "advance_time: clock went back");
         self.now_ms = now_ms;
         self.land_due(out);
         self.divert_overdue(out);
+        assert!(
+            self.runways
+                .iter()
+                .all(|r| r.approaches.first().is_none_or(|a| a.lands_ms > now_ms)),
+            "A38: advance_time left a landing due"
+        );
     }
 
     /// Performs every committed landing due by now, in time order.
@@ -544,6 +602,11 @@ impl Airport {
                 .min();
             let Some((_, r)) = due else { break };
             let approach = self.runways[r].approaches.remove(0);
+            assert!(
+                approach.lands_ms <= self.now_ms && approach.lands_ms >= approach.flight.ready_ms,
+                "land_due: {} landing out of turn",
+                approach.flight.id
+            );
             self.perform(
                 &approach.flight,
                 r,
@@ -587,6 +650,14 @@ impl Airport {
             }
         }
         let asked_ms = earliest_ms.max(self.now_ms);
+        assert!(
+            asked_ms >= self.now_ms && asked_ms <= self.now_ms + MAX_FILING_AHEAD_MS,
+            "request: {id} asks for {asked_ms} ms"
+        );
+        assert!(
+            usize::from(index) < AIRCRAFT_TYPES.len(),
+            "request: type {index}"
+        );
         let mut flight = Flight {
             id: id.to_owned(),
             kind,
@@ -635,18 +706,39 @@ impl Airport {
             (sizes.0 + added, sizes.1 + added),
             "request: {id} not added exactly once"
         );
+        assert!(
+            self.queue.len() as u64 <= self.stats.accepted,
+            "request: more queued than accepted"
+        );
         self.push_back_due(out);
         self.divert_stranded(out);
     }
 
     fn enqueue(&mut self, mut flight: Flight) {
+        assert!(
+            flight.asked_ms <= flight.ready_ms,
+            "enqueue: {} ready before it asked",
+            flight.id
+        );
         flight.seq = self.next_seq;
         self.next_seq += 1;
         self.requeue(flight);
+        assert!(self.queue.len() <= self.flights.len(), "A2: enqueue");
     }
 
     /// Puts `flight` in the queue under its own `asked_ms` and `seq`.
     fn requeue(&mut self, flight: Flight) {
+        // A3
+        assert!(
+            flight.filed_ms <= flight.asked_ms && flight.asked_ms <= flight.ready_ms,
+            "requeue: {} filed, asked and ready out of order",
+            flight.id
+        );
+        assert!(
+            flight.seq < self.next_seq,
+            "requeue: {} has a future seq",
+            flight.id
+        );
         let key = QueueKey {
             priority: priority(flight.emergency),
             asked_ms: flight.asked_ms,
@@ -663,6 +755,8 @@ impl Airport {
     }
 
     fn declare_emergency(&mut self, id: &str, kind: Emergency, out: &mut Vec<Output>) {
+        let next_seq = self.next_seq;
+        assert!(self.queue.len() <= self.flights.len(), "A2: declare");
         match self.flights.get(id).copied() {
             Some(FlightStatus::Queued(key)) => self.declare_queued(id, key, kind, out),
             Some(FlightStatus::Approach(r)) => {
@@ -670,6 +764,7 @@ impl Airport {
             }
             _ => self.reject(id, RejectReason::UnknownFlight, out),
         }
+        assert!(self.next_seq >= next_seq, "A11: next_seq fell");
     }
 
     fn declare_queued(&mut self, id: &str, key: QueueKey, kind: Emergency, out: &mut Vec<Output>) {
@@ -680,6 +775,8 @@ impl Airport {
             .get(&key)
             .unwrap_or_else(|| panic!("declare_emergency: {id} listed as queued but not in queue"))
             .emergency;
+        // A3
+        assert_eq!(key.priority, priority(previous), "A3: {id} wrong priority");
         // An emergency can be upgraded but not downgraded. A repeat or a
         // downgrade changes nothing, not even the flight's place among its
         // peers: a command that says nothing leaves no trace.
@@ -703,6 +800,13 @@ impl Airport {
             queued,
             "declare_emergency: queue size changed"
         );
+        assert!(
+            matches!(
+                self.flights.get(id),
+                Some(FlightStatus::Queued(new)) if new.priority < key.priority && new.seq > key.seq
+            ),
+            "declare_emergency: {id} did not move up the queue"
+        );
         out.push(Output::EmergencyDeclared {
             flight: id.to_owned(),
             at_ms: self.now_ms,
@@ -718,6 +822,7 @@ impl Airport {
     /// inspection, so any landing behind it that the inspection would cover
     /// goes around.
     fn declare_on_approach(&mut self, id: &str, r: usize, kind: Emergency, out: &mut Vec<Output>) {
+        assert!(r < self.runways.len(), "declare_on_approach: runway {r}");
         let i = self.runways[r]
             .approaches
             .iter()
@@ -733,6 +838,12 @@ impl Airport {
         approach.flight.emergency = Some(kind);
         approach.flight.seq = seq;
         let leader = Self::approach_slot(&self.runways[r].approaches[i]);
+        // A38
+        assert!(
+            leader.at_ms > self.now_ms && !leader.breakable,
+            "declare_on_approach: {id} lands at {} ms",
+            leader.at_ms
+        );
         out.push(Output::EmergencyDeclared {
             flight: id.to_owned(),
             at_ms: self.now_ms,
@@ -765,6 +876,7 @@ impl Airport {
         if self.runways[r].mode == mode {
             return;
         }
+        assert!(r < self.runways.len(), "set_mode: runway {r}");
         let approaches = self.runways[r].approaches.len();
         self.runways[r].mode = mode;
         out.push(Output::RunwayModeChanged {
@@ -789,6 +901,7 @@ impl Airport {
         if reopens_ms <= self.now_ms || reopens_ms > self.now_ms + MAX_CLOSURE_MS {
             return self.reject(name, RejectReason::InvalidTime, out);
         }
+        assert!(r < self.runways.len(), "close_runway: runway {r}");
         if self.runways[r].closures.insert(reason, reopens_ms) == Some(reopens_ms) {
             return;
         }
@@ -810,6 +923,7 @@ impl Airport {
         let Some(r) = self.config.runway_index(name) else {
             return self.reject(name, RejectReason::UnknownRunway, out);
         };
+        assert!(r < self.runways.len(), "open_runway: runway {r}");
         if self.runways[r].closures.contains_key(&reason) {
             self.end_closure(r, reason, out);
             self.reconfigure(out);
@@ -817,10 +931,16 @@ impl Airport {
     }
 
     fn end_closure(&mut self, r: usize, reason: Reason, out: &mut Vec<Output>) {
+        assert!(r < self.runways.len(), "end_closure: runway {r}");
         let closures = &mut self.runways[r].closures;
-        closures
+        let until_ms = closures
             .remove(&reason)
             .expect("end_closure: no closure for that reason");
+        // A19a
+        assert!(
+            until_ms <= self.now_ms + MAX_CLOSURE_MS,
+            "end_closure: closure of runway {r} reaches {until_ms} ms"
+        );
         out.push(Output::RunwayOpened {
             runway: self.config.runways[r].name(),
             at_ms: self.now_ms,
@@ -852,19 +972,34 @@ impl Airport {
         if changed {
             self.reconfigure(out);
         }
+        // A42
+        assert!(
+            self.next_reopening().is_none_or(|t| t > self.now_ms),
+            "reopen_due: a closure is still due"
+        );
     }
 
     /// The next time a closure ends.
     fn next_reopening(&self) -> Option<Ms> {
-        self.runways
+        let next = self
+            .runways
             .iter()
             .flat_map(|r| r.closures.values().copied())
-            .min()
+            .min();
+        assert!(
+            next.is_none_or(|t| t <= self.now_ms + MAX_CLOSURE_MS),
+            "next_reopening: closure beyond the cap"
+        );
+        next
     }
 
     /// Whether runway `r` is open, within its wind limits and long enough
     /// for aircraft type `index`. An inspection does not make it unusable.
     fn usable(&self, r: usize, index: u16) -> bool {
+        assert!(
+            r < self.runways.len() && usize::from(index) < AIRCRAFT_TYPES.len(),
+            "usable: runway {r}, type {index}"
+        );
         let config = &self.config.runways[r];
         self.runways[r].closures.is_empty()
             && components(self.wind.gusting(), config.heading_deg).crosswind_e4
@@ -873,12 +1008,17 @@ impl Airport {
     }
 
     fn has_runway(&self, index: u16) -> bool {
+        assert!(
+            usize::from(index) < AIRCRAFT_TYPES.len(),
+            "has_runway: type {index}"
+        );
         (0..self.runways.len()).any(|r| self.usable(r, index))
     }
 
     /// Diverts every arrival holding past the time it asked for, or on
     /// approach, that has no runway it could use. Emergencies too.
     fn divert_stranded(&mut self, out: &mut Vec<Output>) {
+        assert!(self.now_ms <= MAX_TIME_MS, "A12: divert_stranded clock");
         let holding: Vec<QueueKey> = self
             .queue
             .iter()
@@ -903,10 +1043,20 @@ impl Airport {
                 .queue
                 .remove(&key)
                 .expect("divert_stranded: key just read is missing");
+            // A34
+            assert!(
+                flight.kind == Kind::Arrival && key.asked_ms <= self.now_ms,
+                "divert_stranded: {} is not a holding arrival",
+                flight.id
+            );
             self.divert(flight, self.now_ms, DivertReason::NoRunway, out);
         }
         for (r, id) in approaching {
             let flight = self.leave_approach(r, &id);
+            assert!(
+                flight.kind == Kind::Arrival,
+                "divert_stranded: {id} on approach is not an arrival"
+            );
             self.divert(flight, self.now_ms, DivertReason::NoRunway, out);
         }
     }
@@ -914,7 +1064,8 @@ impl Airport {
     /// The earliest time a holding arrival that has no runway now will be
     /// checked: when the clock reaches the time it asked for.
     fn next_stranded(&self) -> Option<Ms> {
-        self.queue
+        let next = self
+            .queue
             .iter()
             .filter(|(key, f)| {
                 f.kind == Kind::Arrival
@@ -922,7 +1073,12 @@ impl Airport {
                     && !self.has_runway(f.aircraft)
             })
             .map(|(key, _)| key.asked_ms)
-            .min()
+            .min();
+        assert!(
+            next.is_none_or(|t| t > self.now_ms),
+            "next_stranded: {next:?} is not after the clock"
+        );
+        next
     }
 
     fn divert(&mut self, flight: Flight, at_ms: Ms, reason: DivertReason, out: &mut Vec<Output>) {
@@ -930,6 +1086,11 @@ impl Airport {
         assert!(
             flight.kind == Kind::Arrival && at_ms <= self.now_ms,
             "divert: {} is not an arrival due to divert",
+            flight.id
+        );
+        assert!(
+            reason == DivertReason::NoRunway || flight.emergency.is_none(),
+            "divert: {} is an emergency diverted for {reason:?}",
             flight.id
         );
         self.stats.diverted += 1;
@@ -959,6 +1120,10 @@ impl Airport {
                 at_ms,
             });
         }
+        assert!(
+            self.stats.diverted + self.stats.cancelled <= self.stats.accepted,
+            "divert: more diversions than flights"
+        );
     }
 
     fn set_wind(&mut self, wind: Wind, out: &mut Vec<Output>) {
@@ -973,6 +1138,10 @@ impl Airport {
         if wind == self.wind {
             return;
         }
+        assert!(
+            wind.direction_deg < 360 && wind.gust_kt.is_none_or(|g| g >= wind.speed_kt),
+            "set_wind: wind {wind:?} slipped past validation"
+        );
         self.wind = wind;
         // A6
         assert!(self.wind.direction_deg < 360 && self.wind.gusting().speed_kt >= wind.speed_kt);
@@ -986,10 +1155,15 @@ impl Airport {
     }
 
     fn end_name(&self, r: usize) -> &str {
+        assert!(r < self.runways.len(), "end_name: runway {r}");
         self.end_name_of(r, self.runways[r].high_end)
     }
 
     fn end_name_of(&self, r: usize, high_end: bool) -> &str {
+        assert!(
+            r < self.config.runways.len() && self.runways.len() == self.config.runways.len(),
+            "A1: end_name_of: runway {r}"
+        );
         let config = &self.config.runways[r];
         if high_end { &config.high } else { &config.low }
     }
@@ -1006,6 +1180,7 @@ impl Airport {
     fn reconfigure(&mut self, out: &mut Vec<Output>) {
         let before = self.active_runways();
         let count = self.runways.len();
+        assert_eq!(count, self.config.runways.len(), "A1: reconfigure");
         // A20: so `1u16 << count` cannot overflow.
         assert!(count <= MAX_RUNWAYS, "reconfigure: {count} runways");
         let mut candidates: u16 = 0;
@@ -1052,6 +1227,19 @@ impl Airport {
                 self.abandon_approaches(r, reason, out);
             }
         }
+        // A19, A38
+        assert!(
+            self.runways
+                .iter()
+                .all(|r| r.active || r.approaches.is_empty()),
+            "reconfigure: an approach to a runway not in use"
+        );
+        assert!(
+            self.runways
+                .iter()
+                .all(|r| r.closures.is_empty() || !r.active),
+            "A19: reconfigure left a closed runway in use"
+        );
         self.reroute(out);
         self.push_back_due(out);
     }
@@ -1060,6 +1248,7 @@ impl Airport {
     /// chosen for the runways listed before it.
     fn end_for(&self, r: usize, chosen: &[bool]) -> bool {
         assert_eq!(chosen.len(), r, "end_for: runways before {r}");
+        assert!(r < self.runways.len(), "end_for: runway {r}");
         let config = &self.config.runways[r];
         let leader = (0..r).find(|&l| layout::near_parallel(&self.config.runways[l], config));
         // The first listed decides; the others take the end nearest it.
@@ -1087,6 +1276,7 @@ impl Airport {
     /// above [`MAX_APPROACH_TAILWIND_KT`], and any to the old end behind
     /// one to the new.
     fn broken_by_turning(&self, r: usize) -> Vec<String> {
+        assert!(r < self.runways.len(), "broken_by_turning: runway {r}");
         let runway = &self.runways[r];
         let heading = self.config.runways[r].heading_deg;
         let old_end_holds =
@@ -1114,6 +1304,7 @@ impl Airport {
 
     /// Every plane on approach to runway `r` goes around.
     fn abandon_approaches(&mut self, r: usize, reason: GoAroundReason, out: &mut Vec<Output>) {
+        assert!(r < self.runways.len(), "abandon_approaches: runway {r}");
         let ids: Vec<String> = self.runways[r]
             .approaches
             .iter()
@@ -1122,10 +1313,20 @@ impl Airport {
         for id in ids {
             self.go_around(r, &id, reason, out);
         }
+        assert!(
+            self.runways[r].approaches.is_empty(),
+            "abandon_approaches: runway {r} still has approaches"
+        );
     }
 
     /// Takes the plane `id` off its approach to runway `r`.
     fn leave_approach(&mut self, r: usize, id: &str) -> Flight {
+        assert!(r < self.runways.len(), "leave_approach: runway {r}");
+        // A2
+        assert!(
+            matches!(self.flights.get(id), Some(FlightStatus::Approach(a)) if usize::from(*a) == r),
+            "leave_approach: {id} is not listed on approach to runway {r}"
+        );
         let runway = &mut self.runways[r];
         let i = runway
             .approaches
@@ -1139,6 +1340,7 @@ impl Airport {
     /// the queue in the place it had, and can land again once it has flown
     /// round, unless that is past its hold limit: then it diverts.
     fn go_around(&mut self, r: usize, id: &str, reason: GoAroundReason, out: &mut Vec<Output>) {
+        assert!(r < self.runways.len(), "go_around: runway {r}");
         let end = self.runways[r]
             .approaches
             .iter()
@@ -1163,11 +1365,25 @@ impl Airport {
         } else {
             self.requeue(flight);
         }
+        // A19c
+        assert!(
+            matches!(
+                self.flights.get(id),
+                Some(FlightStatus::Queued(_) | FlightStatus::Diverted)
+            ),
+            "go_around: {id} neither queued nor diverted"
+        );
     }
 
     /// Minimum time from one movement on runway `r` to the next: runway
     /// occupancy, or the separation between the pair, whichever is greater.
     fn gap(&self, r: usize, kind: Kind, index: u16, next_kind: Kind, next_index: u16) -> Ms {
+        assert!(
+            r < self.config.runways.len()
+                && usize::from(index) < AIRCRAFT_TYPES.len()
+                && usize::from(next_index) < AIRCRAFT_TYPES.len(),
+            "gap: runway {r}, types {index} and {next_index}"
+        );
         let leader = aircraft(index);
         let follower = aircraft(next_index);
         let gap = match kind {
@@ -1200,6 +1416,8 @@ impl Airport {
 
     /// When runway `r` is next clear of aircraft and inspections.
     fn busy_until(&self, r: usize) -> Ms {
+        // A35
+        assert!(r < self.runways.len(), "busy_until: runway {r}");
         let runway = &self.runways[r];
         let mut t = runway.inspection_until_ms;
         if let Some(a) = runway.last_arrival {
@@ -1209,6 +1427,10 @@ impl Airport {
         if let Some(d) = runway.last_departure {
             t = t.max(d.at_ms + departure_occupancy_ms(aircraft(d.aircraft).wake));
         }
+        assert!(
+            t >= runway.inspection_until_ms,
+            "busy_until: runway {r} free during an inspection"
+        );
         t
     }
 
@@ -1217,14 +1439,20 @@ impl Airport {
     /// inspection behind it.
     fn gap_after(&self, r: usize, lead: &Slot, kind: Kind, index: u16) -> Ms {
         let gap = self.gap(r, lead.kind, lead.aircraft, kind, index);
-        if lead.inspected {
-            // A32 holds by `max`.
+        let after = if lead.inspected {
             let occupancy = arrival_occupancy_ms(aircraft(lead.aircraft).wake)
                 + self.config.runways[r].exit_extra_ms;
             gap.max(occupancy + self.config.mayday_inspection_ms)
         } else {
             gap
-        }
+        };
+        // A32
+        assert!(after >= gap, "gap_after: {after} ms is under the gap {gap}");
+        assert!(
+            !lead.inspected || lead.kind == Kind::Arrival,
+            "gap_after: an inspection behind a take-off"
+        );
+        after
     }
 
     /// How runways `a` and `b` affect each other.
@@ -1238,6 +1466,10 @@ impl Airport {
     /// type `index` on runway `c`: [`Airport::gap_after`] on one runway, and
     /// by their relation between two.
     fn pair_gap(&self, r: usize, lead: &Slot, c: usize, kind: Kind, index: u16) -> Ms {
+        assert!(
+            r < self.runways.len() && c < self.runways.len(),
+            "pair_gap: runways {r} and {c}"
+        );
         if r == c {
             return self.gap_after(r, lead, kind, index);
         }
@@ -1272,11 +1504,20 @@ impl Airport {
             gap <= self.gap_after(r, lead, kind, index) || close_take_off,
             "pair_gap: {gap} ms from runway {r} to {c}"
         );
+        assert!(
+            r != c || gap >= MIN_OCCUPANCY_MS,
+            "pair_gap: {gap} ms on one runway"
+        );
         gap
     }
 
     /// The slot `flight` would take at `at_ms`.
     fn slot_of(flight: &Flight, at_ms: Ms) -> Slot {
+        assert!(
+            at_ms >= flight.ready_ms && usize::from(flight.aircraft) < AIRCRAFT_TYPES.len(),
+            "slot_of: {} at {at_ms} ms",
+            flight.id
+        );
         Slot {
             at_ms,
             kind: flight.kind,
@@ -1287,6 +1528,11 @@ impl Airport {
     }
 
     fn approach_slot(approach: &Approach) -> Slot {
+        assert!(
+            approach.flight.kind == Kind::Arrival,
+            "A38: {} on approach is not an arrival",
+            approach.flight.id
+        );
         Slot {
             breakable: approach.flight.emergency.is_none(),
             ..Self::slot_of(&approach.flight, approach.lands_ms)
@@ -1297,6 +1543,7 @@ impl Airport {
     /// departure and the landings on approach to it. A landing on the end
     /// the runway has turned away from cannot be displaced.
     fn committed_plan(&self, r: usize) -> Vec<Slot> {
+        assert!(r < self.runways.len(), "committed_plan: runway {r}");
         let runway = &self.runways[r];
         let last = |kind, last: Option<Last>| {
             last.map(|l| Slot {
@@ -1307,19 +1554,26 @@ impl Airport {
                 breakable: false,
             })
         };
-        last(Kind::Arrival, runway.last_arrival)
+        let plan: Vec<Slot> = last(Kind::Arrival, runway.last_arrival)
             .into_iter()
             .chain(last(Kind::Departure, runway.last_departure))
             .chain(runway.approaches.iter().map(|a| Slot {
                 breakable: a.high_end == runway.high_end && Self::approach_slot(a).breakable,
                 ..Self::approach_slot(a)
             }))
-            .collect()
+            .collect();
+        assert!(
+            plan.len() >= runway.approaches.len() && plan.len() <= runway.approaches.len() + 2,
+            "committed_plan: {} slots for runway {r}",
+            plan.len()
+        );
+        plan
     }
 
     /// When the last approach to the end runway `r` has turned away from
     /// lands, if one remains: nothing may use the runway before then.
     fn old_end_lands_ms(&self, r: usize) -> Option<Ms> {
+        assert!(r < self.runways.len(), "old_end_lands_ms: runway {r}");
         let runway = &self.runways[r];
         let last = runway
             .approaches
@@ -1341,6 +1595,10 @@ impl Airport {
     /// Whether `slot` on runway `c` and `flight` at `at_ms` on runway `r`
     /// are too close in either order.
     fn clash(&self, c: usize, slot: &Slot, r: usize, flight: &Flight, at_ms: Ms) -> bool {
+        assert!(
+            c < self.runways.len() && r < self.runways.len(),
+            "clash: runways {c} and {r}"
+        );
         let behind = slot.at_ms + self.pair_gap(c, slot, r, flight.kind, flight.aircraft);
         let own = Self::slot_of(flight, at_ms);
         let ahead = at_ms + self.pair_gap(r, &own, c, slot.kind, slot.aircraft);
@@ -1350,6 +1608,11 @@ impl Airport {
     /// The earliest time `flight` could use runway `r` given every runway's
     /// plan, or `None` if it cannot use that runway at all.
     fn earliest(&self, r: usize, flight: &Flight, plans: &[Vec<Slot>]) -> Option<Ms> {
+        assert!(
+            r < self.runways.len() && plans.len() == self.runways.len(),
+            "earliest: runway {r} of {} plans",
+            plans.len()
+        );
         let runway = &self.runways[r];
         if !runway.active || self.config.runways[r].length_m < aircraft(flight.aircraft).runway_m {
             return None;
@@ -1407,6 +1670,14 @@ impl Airport {
         // A23: one at a time, and the layout respected, at the point of
         // decision.
         assert!(t >= flight.ready_ms && t >= floor_ms && t >= self.busy_until(r));
+        assert!(
+            related
+                .iter()
+                .all(|&c| self.relation(r, c) != Relation::Crossing
+                    || t >= self.runways[c].inspection_until_ms),
+            "A23: {} planned into an inspection of a crossing runway",
+            flight.id
+        );
         Some(t)
     }
 
@@ -1418,6 +1689,11 @@ impl Airport {
             return None;
         }
         let floor_ms = self.now_ms;
+        assert!(
+            floor_ms <= MAX_TIME_MS && self.longest_gap_ms >= MIN_OCCUPANCY_MS,
+            "schedule: clock {floor_ms} ms, longest gap {} ms",
+            self.longest_gap_ms
+        );
         let limit_ms = floor_ms + self.longest_approach_ms + self.longest_gap_ms;
         let later_ms = floor_ms + self.longest_gap_ms;
         let count = self.runways.len();
@@ -1515,6 +1791,11 @@ impl Airport {
 
     /// Puts `flight` on approach to runway `r`, landing at `lands_ms`.
     fn commit(&mut self, flight: Flight, r: usize, lands_ms: Ms, at_ms: Ms, out: &mut Vec<Output>) {
+        assert!(
+            r < self.runways.len() && lands_ms >= at_ms && at_ms <= self.now_ms,
+            "commit: {} to runway {r} lands {lands_ms} ms, starts {at_ms} ms",
+            flight.id
+        );
         let runway = &mut self.runways[r];
         let high_end = runway.high_end;
         let i = runway.approaches.partition_point(|a| a.lands_ms < lands_ms);
@@ -1526,6 +1807,15 @@ impl Airport {
                 lands_ms,
                 high_end,
             },
+        );
+        // A38
+        assert!(
+            (i == 0 || runway.approaches[i - 1].lands_ms < lands_ms)
+                && runway
+                    .approaches
+                    .get(i + 1)
+                    .is_none_or(|n| n.lands_ms >= lands_ms),
+            "commit: {id} out of time order on runway {r}"
         );
         let index = u8::try_from(r).expect("A1: a runway position fits a u8");
         let previous = self
@@ -1548,6 +1838,11 @@ impl Airport {
     /// plan.
     fn make_way(&mut self, r: usize, slot: &Slot, plans: &mut [Vec<Slot>], out: &mut Vec<Output>) {
         assert!(
+            r < self.runways.len() && plans.len() == self.runways.len(),
+            "make_way: runway {r} of {} plans",
+            plans.len()
+        );
+        assert!(
             !slot.breakable && slot.kind == Kind::Arrival,
             "make_way: {slot:?}"
         );
@@ -1569,7 +1864,7 @@ impl Airport {
     /// The moment an ordinary arrival gives up waiting, if there is one
     /// (A33: only ordinary arrivals have one).
     fn hold_deadline(&self, flight: &Flight) -> Option<Ms> {
-        if flight.kind == Kind::Arrival && flight.emergency.is_none() {
+        let deadline = if flight.kind == Kind::Arrival && flight.emergency.is_none() {
             self.config.max_arrival_hold_ms.map(|hold| {
                 flight
                     .asked_ms
@@ -1578,7 +1873,19 @@ impl Airport {
             })
         } else {
             None
-        }
+        };
+        // A33
+        assert!(
+            deadline.is_none() || (flight.kind == Kind::Arrival && flight.emergency.is_none()),
+            "hold_deadline: {} cannot hold",
+            flight.id
+        );
+        assert!(
+            deadline.is_none_or(|d| d >= flight.asked_ms),
+            "hold_deadline: {} deadline before it asked",
+            flight.id
+        );
+        deadline
     }
 
     /// A30: `flight` may use runway `r` at `at_ms`: no inspection is under
@@ -1586,6 +1893,7 @@ impl Airport {
     /// last movements on every runway.
     fn check_spacing(&self, flight: &Flight, r: usize, at_ms: Ms) {
         let id = &flight.id;
+        assert!(r < self.runways.len(), "check_spacing: runway {r}");
         let state = &self.runways[r];
         assert!(
             at_ms >= state.inspection_until_ms,
@@ -1637,6 +1945,12 @@ impl Airport {
         at_ms: Ms,
         out: &mut Vec<Output>,
     ) {
+        assert!(
+            r < self.runways.len() && at_ms <= self.now_ms,
+            "perform: {} on runway {r} at {at_ms} ms, clock {} ms",
+            flight.id,
+            self.now_ms
+        );
         let ty = aircraft(flight.aircraft);
         let runway = self.end_name_of(r, high_end).to_owned();
         // A29, A30: never before the flight is ready, during an inspection,
@@ -1653,6 +1967,15 @@ impl Airport {
             "perform: {id} due after it asked"
         );
         let delay_ms = at_ms - flight.due_ms;
+        // A8
+        assert!(
+            self.runways[r]
+                .last_arrival
+                .into_iter()
+                .chain(self.runways[r].last_departure)
+                .all(|l| l.at_ms <= at_ms),
+            "perform: {id} before an earlier movement on runway {r}"
+        );
         let last = Some(Last {
             at_ms,
             aircraft: flight.aircraft,
@@ -1661,6 +1984,7 @@ impl Airport {
             Kind::Arrival => {
                 let vacated_ms =
                     at_ms + arrival_occupancy_ms(ty.wake) + self.config.runways[r].exit_extra_ms;
+                assert!(vacated_ms > at_ms, "perform: {id} vacates before it lands");
                 self.runways[r].last_arrival = last;
                 let previous = self.flights.insert(flight.id.clone(), FlightStatus::Landed);
                 // A31
@@ -1752,6 +2076,11 @@ impl Airport {
                 flight.id
             );
             let at_ms = flight.asked_ms + hold;
+            assert!(
+                key.priority == PRIORITY_NORMAL && at_ms <= self.now_ms,
+                "divert_overdue: {} is not due at {at_ms} ms",
+                flight.id
+            );
             self.divert(flight, at_ms, DivertReason::HoldLimit, out);
         }
     }
@@ -1807,6 +2136,8 @@ impl Airport {
             fingerprint: format!("{:016x}", self.fingerprint()),
         };
         assert_eq!(snapshot.fingerprint.len(), 16);
+        assert_eq!(snapshot.runways.len(), self.runways.len(), "snapshot");
+        assert_eq!(snapshot.queue.len(), self.queue.len(), "snapshot");
         snapshot
     }
 
@@ -1827,6 +2158,11 @@ impl Airport {
             };
             counts[i] += 1;
         }
+        assert_eq!(
+            on_approach,
+            self.approach_count() as u64,
+            "A2: approach count"
+        );
         let stats = self.stats;
         let at_stands = self.ground.as_ref().map_or(0, |g| g.stands.len() as u64);
         let linked = self.queue.values().filter(|f| f.onward.is_some()).count()
@@ -1864,6 +2200,7 @@ impl Airport {
     /// A41: no arrival holds, or flies an approach, with no runway it could
     /// use.
     fn check_stranded(&self) {
+        assert!(self.now_ms <= MAX_TIME_MS, "A12: check_stranded clock");
         for flight in self.queue.values() {
             assert!(
                 flight.kind == Kind::Departure
@@ -1895,6 +2232,15 @@ impl Airport {
         assert!((1..=MAX_RUNWAYS).contains(&count), "A1: {count} runways");
         assert_eq!(count, self.config.runways.len(), "A1");
         assert_eq!(count * count, self.relations.len(), "A1");
+        assert!(
+            self.queue.len() as u64 <= self.next_seq,
+            "A3: fewer seqs than queued flights"
+        );
+        assert!(
+            self.longest_gap_ms >= MIN_OCCUPANCY_MS,
+            "A22: longest gap of {} ms",
+            self.longest_gap_ms
+        );
 
         // A2, A3, A5
         let mut seqs = Vec::with_capacity(self.queue.len());
@@ -1962,6 +2308,7 @@ impl Airport {
     /// A2, A37, A38 for the planes on approach; returns how many there are.
     fn check_approaches(&self) -> u64 {
         let mut on_approach = 0u64;
+        assert_eq!(self.runways.len(), self.config.runways.len(), "A1");
         for (r, runway) in self.runways.iter().enumerate() {
             for (i, approach) in runway.approaches.iter().enumerate() {
                 let id = &approach.flight.id;
@@ -2011,6 +2358,10 @@ impl Airport {
             }
         }
         self.check_related_approaches();
+        assert!(
+            on_approach <= self.flights.len() as u64,
+            "A2: more approaches than flights"
+        );
         on_approach
     }
 
@@ -2018,6 +2369,7 @@ impl Airport {
     /// apart as their relation needs.
     fn check_related_approaches(&self) {
         let count = self.runways.len();
+        assert_eq!(count * count, self.relations.len(), "A1");
         for (r, c) in (0..count).flat_map(|r| (0..count).map(move |c| (r, c))) {
             if r == c || self.relation(r, c) == Relation::Independent {
                 continue;
@@ -2048,6 +2400,10 @@ impl Airport {
     /// The part of [`Airport::check_invariants`] that the passing of time
     /// alone could break (A8, A10, A12).
     fn check_clock_rules(&self) {
+        assert!(
+            self.ground_stops.is_empty() || self.runways.iter().all(|r| r.approaches.is_empty()),
+            "A38: an approach during a ground stop"
+        );
         // A8, A38, A42
         for (r, runway) in self.runways.iter().enumerate() {
             assert!(

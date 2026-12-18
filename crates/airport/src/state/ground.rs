@@ -23,7 +23,10 @@ use super::{
 };
 use crate::Ms;
 use crate::command::Output;
-use crate::data::{MAX_GATES, RUNWAY_QUEUE_PENALTY_MS, START_UP_MS, aircraft};
+use crate::data::{
+    MAX_GATES, MAX_POSITION_M, MAX_TAXI_MS, MAX_TERMINALS, MIN_TURNAROUND_MS,
+    RUNWAY_QUEUE_PENALTY_MS, START_UP_MS, aircraft,
+};
 
 /// The flight an arrival leaves as.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -89,13 +92,24 @@ pub(super) struct Ground {
 
 impl Ground {
     pub(super) fn new(open: impl Iterator<Item = u16>) -> Self {
+        let terminals: Vec<TerminalState> = open
+            .map(|open| TerminalState {
+                open,
+                gates: BTreeMap::new(),
+            })
+            .collect();
+        // G1: `validate` allowed this many terminals with this many gates.
+        assert!(
+            !terminals.is_empty() && terminals.len() <= MAX_TERMINALS,
+            "Ground::new: {} terminals",
+            terminals.len()
+        );
+        assert!(
+            terminals.iter().all(|t| t.open >= 1 && t.open <= MAX_GATES),
+            "Ground::new: a terminal opens with no gates or too many"
+        );
         Self {
-            terminals: open
-                .map(|open| TerminalState {
-                    open,
-                    gates: BTreeMap::new(),
-                })
-                .collect(),
+            terminals,
             rolling: Vec::new(),
             line: Vec::new(),
             stands: BTreeMap::new(),
@@ -104,6 +118,11 @@ impl Ground {
 
     /// The lowest open gate of terminal `t` that holds no plane.
     fn free_gate(&self, t: usize) -> Option<u16> {
+        assert!(
+            t < self.terminals.len(),
+            "free_gate: terminal {t} of {}",
+            self.terminals.len()
+        );
         let terminal = &self.terminals[t];
         let gate = (1..=terminal.open).find(|n| !terminal.gates.contains_key(n));
         // G2
@@ -116,7 +135,17 @@ impl Ground {
     }
 
     pub(super) fn has_free_gate(&self) -> bool {
-        (0..self.terminals.len()).any(|t| self.free_gate(t).is_some())
+        assert!(
+            self.terminals.len() <= MAX_TERMINALS,
+            "has_free_gate: {} terminals",
+            self.terminals.len()
+        );
+        let free = (0..self.terminals.len()).any(|t| self.free_gate(t).is_some());
+        assert!(
+            !free || self.terminals.iter().any(|t| t.open > 0),
+            "has_free_gate: a gate is free at terminals with none open"
+        );
+        free
     }
 }
 
@@ -140,11 +169,27 @@ impl Airport {
             .as_ref()
             .expect("terminal_point: no ground")
             .terminals;
+        assert!(
+            t < terminals.len(),
+            "terminal_point: terminal {t} of {}",
+            terminals.len()
+        );
         let (x, y) = terminals[t].position_m;
-        (i64::from(x), i64::from(y))
+        let point = (i64::from(x), i64::from(y));
+        assert!(
+            point.0.abs() <= i64::from(MAX_POSITION_M)
+                && point.1.abs() <= i64::from(MAX_POSITION_M),
+            "terminal_point: {point:?} is outside the airport"
+        );
+        point
     }
 
     fn centre_point(&self, r: usize) -> Point {
+        assert!(
+            r < self.runways.len() && r < self.config.runways.len(),
+            "centre_point: runway {r} of {}",
+            self.runways.len()
+        );
         let (x, y) = self.config.runways[r]
             .centre_m
             .expect("G0: an airport with gates has runway positions");
@@ -154,6 +199,11 @@ impl Airport {
     /// Where a take-off on runway `r` starts: the threshold of the end in
     /// use.
     fn take_off_point(&self, r: usize) -> Point {
+        assert!(
+            r < self.runways.len() && r < self.config.runways.len(),
+            "take_off_point: runway {r} of {}",
+            self.runways.len()
+        );
         let (low, high) = thresholds(&self.config.runways[r])
             .expect("G0: an airport with gates has runway positions");
         if self.runways[r].high_end { high } else { low }
@@ -169,6 +219,15 @@ impl Airport {
         onward: Option<Turnaround>,
     ) {
         let runway = u8::try_from(r).expect("A1: a runway position fits a u8");
+        assert!(
+            r < self.runways.len() && vacated_ms > self.now_ms,
+            "roll_out: {id} on runway {r} is clear at {vacated_ms} ms, now {} ms",
+            self.now_ms
+        );
+        assert!(
+            self.flights.get(id) == Some(&FlightStatus::Landed),
+            "roll_out: {id} rolls out but is not landed"
+        );
         let ground = self.ground_mut();
         let i = ground
             .rolling
@@ -196,6 +255,15 @@ impl Airport {
     pub(super) fn wait_at_stand(&mut self, flight: Flight, leaves_ms: Ms) {
         let key = (leaves_ms, flight.seq);
         let id = flight.id.clone();
+        assert!(
+            flight.kind == Kind::Departure && flight.seq < self.next_seq,
+            "wait_at_stand: {id} is not a numbered departure"
+        );
+        assert!(
+            flight.asked_ms == leaves_ms && flight.due_ms <= leaves_ms,
+            "wait_at_stand: {id} leaves at {leaves_ms} but asked {} ms",
+            flight.asked_ms
+        );
         let previous = self.flights.insert(id.clone(), FlightStatus::AtStand);
         assert!(previous.is_none(), "wait_at_stand: {id} was {previous:?}");
         assert!(
@@ -216,6 +284,18 @@ impl Airport {
         self.clear_runways();
         self.seat_line(out);
         self.push_back_due(out);
+        // A40
+        assert!(
+            self.ground().line.is_empty() || !self.ground().has_free_gate(),
+            "ground_step: a plane waits while a gate is free"
+        );
+        assert!(
+            self.ground()
+                .rolling
+                .first()
+                .is_none_or(|t| t.vacated_ms > self.now_ms),
+            "ground_step: an arrival is still on a runway it has cleared"
+        );
     }
 
     fn park_due(&mut self, out: &mut Vec<Output>) {
@@ -226,6 +306,12 @@ impl Airport {
             .iter()
             .flat_map(|g| g.terminals.iter().map(|t| t.name.clone()))
             .collect();
+        assert!(
+            names.len() == self.ground().terminals.len(),
+            "park_due: {} names for {} terminals",
+            names.len(),
+            self.ground().terminals.len()
+        );
         let mut onwards = Vec::new();
         for (t, terminal) in self.ground_mut().terminals.iter_mut().enumerate() {
             for (gate, occupant) in &mut terminal.gates {
@@ -250,6 +336,12 @@ impl Airport {
                 }
             }
         }
+        assert!(
+            onwards.len() <= self.flights.len(),
+            "park_due: {} onward flights boarding, {} flights known",
+            onwards.len(),
+            self.flights.len()
+        );
         for (onward, leaves_ms) in onwards {
             self.board(onward, leaves_ms);
         }
@@ -281,6 +373,11 @@ impl Airport {
         };
         let key = (leaves_ms, seq);
         let id = flight.id.clone();
+        assert!(
+            seq < self.next_seq && flight.due_ms <= flight.ready_ms,
+            "board: {id} numbered {seq} of {}",
+            self.next_seq
+        );
         let previous = self.flights.insert(id.clone(), FlightStatus::AtStand);
         assert_eq!(previous, Some(FlightStatus::Linked), "board: {id}");
         assert!(
@@ -302,6 +399,11 @@ impl Airport {
                     held.then_some((t, *gate))
                 })
             });
+        assert!(
+            found.is_none_or(|(t, gate)| t < self.ground().terminals.len()
+                && self.ground().terminals[t].gates.contains_key(&gate)),
+            "gate_of: {id} found at a gate that does not exist"
+        );
         // A43
         assert!(
             found.is_none_or(|(t, gate)| self.ground().terminals[t].gates[&gate].parked),
@@ -338,6 +440,12 @@ impl Airport {
             .iter()
             .flat_map(|g| g.terminals.iter().map(|t| t.name.clone()))
             .collect();
+        assert!(
+            names.len() == self.ground().terminals.len(),
+            "leave_due: {} names for {} terminals",
+            names.len(),
+            self.ground().terminals.len()
+        );
         for (t, terminal) in self.ground_mut().terminals.iter_mut().enumerate() {
             let due: Vec<u16> = terminal
                 .gates
@@ -377,6 +485,10 @@ impl Airport {
             cleared.iter().all(|t| t.vacated_ms == now_ms),
             "clear_runways: an arrival cleared late"
         );
+        assert!(
+            ground.rolling.first().is_none_or(|t| t.vacated_ms > now_ms),
+            "clear_runways: an arrival is left rolling out after its time"
+        );
         ground.line.extend(cleared);
     }
 
@@ -390,6 +502,11 @@ impl Airport {
             .as_ref()
             .expect("seat_line: no ground")
             .turnaround_ms;
+        // G1
+        assert!(
+            turnaround_ms >= MIN_TURNAROUND_MS,
+            "seat_line: turnaround of {turnaround_ms} ms"
+        );
         while !self.ground().line.is_empty() {
             let r = usize::from(self.ground().line[0].runway);
             let from = self.centre_point(r);
@@ -400,6 +517,14 @@ impl Airport {
                 })
                 .min();
             let Some((taxi, t, gate)) = best else { break };
+            assert!(
+                taxi <= MAX_TAXI_MS && t < self.ground().terminals.len(),
+                "seat_line: taxi of {taxi} ms to terminal {t}"
+            );
+            assert!(
+                gate >= 1 && gate <= self.ground().terminals[t].open,
+                "seat_line: gate {gate} of terminal {t} is not open"
+            );
             let now_ms = self.now_ms;
             let name = self
                 .config
@@ -409,6 +534,11 @@ impl Airport {
             let ground = self.ground_mut();
             let plane = ground.line.remove(0);
             let parks_ms = now_ms + taxi;
+            assert!(
+                parks_ms >= now_ms && plane.vacated_ms <= now_ms,
+                "seat_line: {} parks at {parks_ms} ms, now {now_ms} ms",
+                plane.flight
+            );
             out.push(Output::GateAssigned {
                 flight: plane.flight.clone(),
                 terminal: name.expect("seat_line: no ground"),
@@ -451,6 +581,12 @@ impl Airport {
     /// least taxi time plus [`RUNWAY_QUEUE_PENALTY_MS`] for each departure
     /// already given it. Ties go to the runway listed first.
     fn choose_runway(&self, index: u16, from: Point, emergency: bool) -> Option<(usize, Ms)> {
+        assert!(
+            self.runways.len() == self.config.runways.len(),
+            "choose_runway: {} runway states for {} configured",
+            self.runways.len(),
+            self.config.runways.len()
+        );
         let needs_m = aircraft(index).runway_m;
         let mut given = vec![0u64; self.runways.len()];
         for flight in self.queue.values() {
@@ -471,6 +607,10 @@ impl Airport {
             })
             .min()?;
         let (_, r, taxi) = best;
+        assert!(
+            r < self.runways.len() && taxi <= MAX_TAXI_MS,
+            "choose_runway: runway {r} at {taxi} ms"
+        );
         // A45 at the point of decision.
         assert!(can_use(r), "choose_runway: chose runway {r}");
         assert!(
@@ -495,6 +635,10 @@ impl Airport {
             .collect();
         let mut freed = false;
         for key in due {
+            assert!(
+                key.0 <= now_ms,
+                "push_back_due: {key:?} is not due at {now_ms} ms"
+            );
             let stand = &self.ground().stands[&key];
             let index = stand.aircraft;
             let gate = self.gate_of(&stand.id);
@@ -507,6 +651,11 @@ impl Airport {
                 .stands
                 .remove(&key)
                 .expect("push_back_due: key just read");
+            assert!(
+                taxi <= MAX_TAXI_MS && r < self.runways.len(),
+                "push_back_due: {} taxis {taxi} ms to runway {r}",
+                flight.id
+            );
             let ready_ms = now_ms + START_UP_MS + taxi;
             flight.filed_ms = now_ms;
             flight.asked_ms = ready_ms;
@@ -555,6 +704,10 @@ impl Airport {
             .map(|g| g.terminals[t].name.clone())
             .expect("leave_gate: no ground");
         let now_ms = self.now_ms;
+        assert!(
+            t < self.ground().terminals.len() && (1..=MAX_GATES).contains(&gate),
+            "leave_gate: gate {gate} of terminal {t}"
+        );
         let occupant = self.ground_mut().terminals[t]
             .gates
             .remove(&gate)
@@ -605,6 +758,11 @@ impl Airport {
                 Route::Any => unreachable!("reroute: a flight with any runway"),
             };
             let choice = self.choose_runway(flight.aircraft, from, flight.emergency.is_some());
+            assert!(
+                choice.is_none_or(|(r, taxi)| r < self.runways.len() && taxi <= MAX_TAXI_MS),
+                "reroute: {} sent to a runway that does not exist",
+                flight.id
+            );
             let route = match choice {
                 Some((r, _)) => Route::Runway {
                     runway: u8::try_from(r).expect("A1: a runway position fits a u8"),
@@ -644,11 +802,20 @@ impl Airport {
         if gates > MAX_GATES {
             return self.reject(name, crate::command::RejectReason::TooManyGates, out);
         }
+        assert!(
+            t < self.ground().terminals.len(),
+            "set_gates: terminal {t} of {}",
+            self.ground().terminals.len()
+        );
         let terminal = &mut self.ground_mut().terminals[t];
         if terminal.open == gates {
             return;
         }
         terminal.open = gates;
+        assert!(
+            terminal.open != 0 || terminal.gates.values().all(|o| o.parks_ms <= o.leaves_ms),
+            "set_gates: {name} closed with a plane arriving after it leaves"
+        );
         out.push(Output::GatesChanged {
             terminal: name.to_owned(),
             at_ms: self.now_ms,
@@ -725,6 +892,11 @@ impl Airport {
                 .collect(),
         };
         assert_eq!(snapshot.terminals.len(), config.terminals.len());
+        assert!(
+            snapshot.waiting.len() == ground.line.len()
+                && snapshot.stands.len() == ground.stands.len(),
+            "ground_snapshot: the snapshot lost a plane"
+        );
         Some(snapshot)
     }
 
@@ -736,6 +908,13 @@ impl Airport {
             return;
         };
         let turnaround_ms = self.config.ground.as_ref().map_or(0, |g| g.turnaround_ms);
+        assert!(
+            occupant.parks_ms < occupant.leaves_ms,
+            "A43: {} leaves at {} ms before parking at {} ms",
+            onward.flight,
+            occupant.leaves_ms,
+            occupant.parks_ms
+        );
         let status = self.flights.get(&onward.flight);
         if occupant.parked {
             assert_eq!(
