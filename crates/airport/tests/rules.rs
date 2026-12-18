@@ -13,6 +13,7 @@ fn land(flight: &str, aircraft: &str, earliest_ms: Ms) -> Command {
         flight: flight.into(),
         aircraft: aircraft.into(),
         earliest_ms,
+        onward: None,
     }
 }
 
@@ -2188,4 +2189,205 @@ fn a_departure_with_nowhere_to_go_waits_and_goes_when_a_runway_opens() {
     let out = advance(&mut a, MS_PER_HOUR, 60_000);
     assert_eq!(taxis(&out), [("D", "09R", 1_000_000, 1_181_426)]);
     assert_eq!(movements(&out), [("D", "09R", 1_181_426)]);
+}
+
+// ---------------------------------------------------------------------------
+// AL6: turnarounds.
+// ---------------------------------------------------------------------------
+
+fn land_then(flight: &str, earliest_ms: Ms, onward: &str, leaves_ms: Ms) -> Command {
+    Command::RequestLanding {
+        flight: flight.into(),
+        aircraft: "A320".into(),
+        earliest_ms,
+        onward: Some(airport::command::Onward {
+            flight: onward.into(),
+            earliest_ms: leaves_ms,
+        }),
+    }
+}
+
+/// The onward flight's pushback and take-off: `(pushed back, ready,
+/// departed, delay)`.
+fn onward_times(outputs: &[Output], onward: &str) -> (Ms, Ms, Ms, Ms) {
+    let pushed = outputs.iter().find_map(|o| match o {
+        Output::PushedBack {
+            flight,
+            at_ms,
+            ready_ms,
+            ..
+        } if flight == onward => Some((*at_ms, *ready_ms)),
+        _ => None,
+    });
+    let departed = outputs.iter().find_map(|o| match o {
+        Output::Departed {
+            flight,
+            at_ms,
+            delay_ms,
+            ..
+        } if flight == onward => Some((*at_ms, *delay_ms)),
+        _ => None,
+    });
+    let ((pushed, ready), (departed, delay)) = (pushed.unwrap(), departed.unwrap());
+    (pushed, ready, departed, delay)
+}
+
+#[test]
+fn a_one_hour_stop_on_landings_makes_the_onward_departure_late() {
+    // A, an A320, asks to land at 600 000 and leave again as A2 at
+    // 4 400 000. Taxi from the terminal at (700, 0) to the 09 threshold at
+    // (-1 750, 0) is 2 450 m at 15 kt: ceil(2 450 x 3 600 000 / 27 780)
+    // = 317 495 ms, so with 240 000 to start up A2 is due at the runway at
+    // 4 400 000 + 557 495 = 4 957 495.
+    //
+    // Without the stop A lands at 600 000, is clear at 650 000, parks at
+    // 650 000 + 90 713 = 740 713 and is turned round at 4 340 713, before
+    // A2 may leave: A2 pushes back at 4 400 000, is ready and departs at
+    // 4 957 495, on time.
+    let mut calm = gated(4);
+    send(&mut calm, &[land_then("A", 600_000, "A2", 4_400_000)]);
+    let out = advance(&mut calm, 3 * MS_PER_HOUR, 60_000);
+    assert_eq!(
+        onward_times(&out, "A2"),
+        (4_400_000, 4_957_495, 4_957_495, 0)
+    );
+
+    // With every movement stopped for the first hour, A starts its 157 665
+    // ms approach as the stop lifts and lands at 3 757 665, is clear at
+    // 3 807 665 and parks at 3 898 378. Its turnaround ends at 7 498 378,
+    // when A2 pushes back; it is ready at 7 498 378 + 557 495 = 8 055 873.
+    // A2 is 8 055 873 - 4 957 495 = 3 098 378 ms late: A's 3 157 665 ms
+    // less the 59 287 ms its turnaround had to spare.
+    let mut stopped = gated(4);
+    let out = send(
+        &mut stopped,
+        &[
+            Command::GroundStop {
+                reason: Reason::Storm,
+            },
+            land_then("A", 600_000, "A2", 4_400_000),
+        ],
+    );
+    let accepted: Vec<&str> = out
+        .iter()
+        .filter_map(|o| match o {
+            Output::Accepted { flight, .. } => Some(flight.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(accepted, ["A", "A2"]);
+    let mut out = advance(&mut stopped, MS_PER_HOUR, 60_000);
+    out.extend(send(
+        &mut stopped,
+        &[Command::LiftGroundStop {
+            reason: Reason::Storm,
+        }],
+    ));
+    out.extend(advance(&mut stopped, 3 * MS_PER_HOUR, 60_000));
+    assert_eq!(
+        movements(&out),
+        [("A", "09", 3_757_665), ("A2", "09", 8_055_873)]
+    );
+    let events = ground_events(&out);
+    let expected: Vec<(&str, String, Ms)> = vec![
+        ("A", "gate 1".into(), 3_807_665),
+        ("A", "parked 1".into(), 3_898_378),
+        ("A", "left 1".into(), 7_498_378),
+    ];
+    assert_eq!(events, expected);
+    assert_eq!(
+        onward_times(&out, "A2"),
+        (7_498_378, 8_055_873, 8_055_873, 3_098_378)
+    );
+    assert_eq!(stopped.stats().departure_delay_ms, 3_098_378);
+}
+
+#[test]
+fn a_diverted_arrival_cancels_its_onward_flight() {
+    // With the only runway closed, A has nowhere to land when its time
+    // comes at 600 000, so it diverts and A2 is cancelled at once.
+    let mut a = gated(4);
+    send(
+        &mut a,
+        &[
+            Command::CloseRunway {
+                runway: "09".into(),
+                reason: Reason::Storm,
+                reopens_ms: 2 * MS_PER_HOUR,
+            },
+            land_then("A", 600_000, "A2", 4_400_000),
+        ],
+    );
+    // A2 has not pushed back, so no emergency can be declared for it.
+    let out = a.apply(&Command::DeclareEmergency {
+        flight: "A2".into(),
+        kind: Emergency::Mayday,
+    });
+    assert!(matches!(
+        &out[..],
+        [Output::Rejected {
+            reason: RejectReason::UnknownFlight,
+            ..
+        }]
+    ));
+    let out = advance(&mut a, MS_PER_HOUR, 60_000);
+    assert_eq!(
+        out,
+        [
+            Output::Diverted {
+                flight: "A".into(),
+                at_ms: 600_000,
+                delay_ms: 0,
+                reason: DivertReason::NoRunway,
+            },
+            Output::Cancelled {
+                flight: "A2".into(),
+                at_ms: 600_000,
+            },
+        ]
+    );
+    let stats = a.stats();
+    assert_eq!((stats.accepted, stats.diverted, stats.cancelled), (2, 1, 1));
+}
+
+#[test]
+fn a_bad_onward_flight_refuses_the_whole_request() {
+    let rejected = |airport: &mut Airport, command: Command| {
+        let before = airport.clone();
+        let out = airport.apply(&command);
+        let [
+            Output::Rejected {
+                subject, reason, ..
+            },
+        ] = &out[..]
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(airport.stats().accepted, before.stats().accepted);
+        (subject.clone(), *reason)
+    };
+    // No gates to turn round at.
+    let mut plain = single();
+    assert_eq!(
+        rejected(&mut plain, land_then("A", 0, "A2", MS_PER_HOUR)),
+        ("A".into(), RejectReason::NoGates)
+    );
+    let mut a = gated(4);
+    send(&mut a, &[depart("D", "A320", MS_PER_HOUR)]);
+    // An identifier already used, or the arrival's own.
+    assert_eq!(
+        rejected(&mut a, land_then("A", 0, "D", MS_PER_HOUR)),
+        ("D".into(), RejectReason::DuplicateFlight)
+    );
+    assert_eq!(
+        rejected(&mut a, land_then("A", 0, "A", MS_PER_HOUR)),
+        ("A".into(), RejectReason::DuplicateFlight)
+    );
+    // Too far ahead.
+    assert_eq!(
+        rejected(&mut a, land_then("A", 0, "A2", 121 * MS_PER_HOUR)),
+        ("A2".into(), RejectReason::InvalidTime)
+    );
+    // Nothing was kept: both identifiers are still free.
+    send(&mut a, &[land_then("A", 0, "A2", MS_PER_HOUR)]);
 }

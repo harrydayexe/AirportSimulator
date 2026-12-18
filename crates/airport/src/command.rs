@@ -36,6 +36,15 @@ pub enum Emergency {
     Mayday,
 }
 
+/// The flight the same aircraft leaves as, after it lands and turns round.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Onward {
+    /// The departing flight's identifier; must not have been used before.
+    pub flight: String,
+    /// The earliest it may push back.
+    pub earliest_ms: Ms,
+}
+
 /// One instruction or fact sent to an airport.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -56,6 +65,10 @@ pub enum Command {
         aircraft: String,
         /// The earliest time the flight can be at the runway.
         earliest_ms: Ms,
+        /// The flight it leaves as after its turnaround, at an airport with
+        /// gates. It is accepted along with the landing.
+        #[serde(default)]
+        onward: Option<Onward>,
     },
     /// A flight wants to take off, no earlier than `earliest_ms`, which may
     /// be at most [`MAX_FILING_AHEAD_MS`](crate::data::MAX_FILING_AHEAD_MS)
@@ -151,6 +164,8 @@ pub enum RejectReason {
     UnknownTerminal,
     /// More gates than [`MAX_GATES`](crate::data::MAX_GATES).
     TooManyGates,
+    /// An onward flight at an airport without gates.
+    NoGates,
 }
 
 /// Why an arrival diverted.
@@ -408,6 +423,14 @@ pub enum Output {
         at_ms: Ms,
         /// When it reaches the new runway.
         ready_ms: Ms,
+    },
+    /// An onward flight will not leave, because the arrival it was to leave
+    /// as diverted.
+    Cancelled {
+        /// The onward flight.
+        flight: String,
+        /// When it was cancelled.
+        at_ms: Ms,
     },
     /// A terminal's number of open gates changed.
     GatesChanged {

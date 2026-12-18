@@ -29,9 +29,9 @@ fn the_program_exits_with_the_right_code() {
 fn quiet_prints_only_the_summary() {
     let text = stdout(&airport_sim(&["demo", "--quiet", "--hours", "1"]));
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 8, "{text}");
+    assert_eq!(lines.len(), 9, "{text}");
     assert!(lines[0].starts_with("ended at"));
-    let fingerprint = lines[7].strip_prefix("fingerprint  ").unwrap();
+    let fingerprint = lines[8].strip_prefix("fingerprint  ").unwrap();
     assert_eq!(fingerprint.len(), 16);
     assert!(fingerprint.chars().all(|c| c.is_ascii_hexdigit()));
 }

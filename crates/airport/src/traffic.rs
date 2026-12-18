@@ -1,9 +1,9 @@
 //! The traffic generator: a stream of flight requests from a random seed.
 
-use crate::command::Command;
+use crate::command::{Command, Onward};
 use crate::rng::Rng;
 use crate::scenario::Timed;
-use crate::{MS_PER_HOUR, Ms};
+use crate::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
 
 /// What traffic to generate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +22,10 @@ pub struct TrafficParams {
     pub notice_ms: Ms,
     /// Aircraft types and their relative share of the traffic.
     pub mix: Vec<(String, u32)>,
+    /// Whether each arrival leaves again as an onward departure, due 60 to
+    /// 90 minutes after it asks to land. Departures of their own are then
+    /// generated only for the first hour. Needs an airport with gates.
+    pub linked: bool,
 }
 
 /// A typical mix for a large airport: mostly medium jets, some heavies.
@@ -65,6 +69,7 @@ impl TrafficParams {
             departures_per_hour,
             notice_ms: 20 * 60_000,
             mix: default_mix(),
+            linked: false,
         }
     }
 }
@@ -90,15 +95,20 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
         (true, params.arrivals_per_hour),
         (false, params.departures_per_hour),
     ] {
-        let count = (u64::from(per_hour) * params.duration_ms + MS_PER_HOUR / 2) / MS_PER_HOUR;
+        let window_ms = if params.linked && !landing {
+            params.duration_ms.min(MS_PER_HOUR)
+        } else {
+            params.duration_ms
+        };
+        let count = (u64::from(per_hour) * window_ms + MS_PER_HOUR / 2) / MS_PER_HOUR;
         if count > 0 {
             assert!(
-                total_weight > 0 && params.duration_ms > 0,
+                total_weight > 0 && window_ms > 0,
                 "traffic: {count} flights to generate from an empty mix or window"
             );
         }
         for _ in 0..count {
-            let earliest_ms = params.start_ms + rng.below(params.duration_ms);
+            let earliest_ms = params.start_ms + rng.below(window_ms);
             let aircraft = pick(&params.mix, rng.below(total_weight));
             #[expect(
                 clippy::cast_possible_truncation,
@@ -108,10 +118,21 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
             let flight = format!("{airline}{number}");
             number += 1;
             let command = if landing {
+                let onward = params.linked.then(|| {
+                    let onward = Onward {
+                        flight: format!("{airline}{number}"),
+                        earliest_ms: earliest_ms
+                            + ONWARD_AFTER_MS
+                            + rng.below(ONWARD_SPREAD_MS + 1),
+                    };
+                    number += 1;
+                    onward
+                });
                 Command::RequestLanding {
                     flight,
                     aircraft,
                     earliest_ms,
+                    onward,
                 }
             } else {
                 Command::RequestDeparture {
@@ -147,10 +168,33 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
         };
         assert!(timed.at_ms <= *earliest_ms, "traffic: {flight} filed late");
         assert!(ids.insert(flight), "traffic: {flight} generated twice");
+        if let Command::RequestLanding {
+            onward: Some(onward),
+            ..
+        } = &timed.command
+        {
+            assert!(
+                params.linked && onward.earliest_ms >= *earliest_ms + ONWARD_AFTER_MS,
+                "traffic: {} due too soon",
+                onward.flight
+            );
+            assert!(
+                ids.insert(&onward.flight),
+                "traffic: {} generated twice",
+                onward.flight
+            );
+        }
     }
     assert!(flights.is_sorted_by_key(|timed| timed.at_ms));
     flights
 }
+
+/// The least time from an arrival asking to land to its onward flight's
+/// time to leave, when flights are linked.
+const ONWARD_AFTER_MS: Ms = 60 * MS_PER_MINUTE;
+
+/// How much later than [`ONWARD_AFTER_MS`] an onward flight may be due.
+const ONWARD_SPREAD_MS: Ms = 30 * MS_PER_MINUTE;
 
 /// The type `roll` lands on, with each type covering `weight` values.
 fn pick(mix: &[(String, u32)], mut roll: u64) -> String {
@@ -218,6 +262,7 @@ mod tests {
                     flight,
                     aircraft,
                     earliest_ms,
+                    ..
                 } => (flight.clone(), *earliest_ms, aircraft.clone(), true),
                 Command::RequestDeparture {
                     flight,
@@ -286,6 +331,50 @@ mod tests {
         let mut params = TrafficParams::new(6, MS_PER_HOUR, 20, 20);
         params.mix = vec![("A320".into(), 0), ("B738".into(), 5)];
         assert!(requests(&generate(&params)).iter().all(|r| r.2 == "B738"));
+    }
+
+    #[test]
+    fn unlinked_traffic_is_what_it_was_before_flights_were_linked() {
+        let traffic = generate(&TrafficParams::new(4, MS_PER_HOUR, 3, 2));
+        let filed: Vec<Ms> = traffic.iter().map(|t| t.at_ms).collect();
+        assert_eq!(filed, [0, 14_578, 542_508, 569_904, 2_319_192]);
+        let expected = [
+            ("EZY100", 948_358, "B77W", true),
+            ("TAP103", 1_214_578, "A320", false),
+            ("BAW102", 1_742_508, "AT76", true),
+            ("SAS104", 1_769_904, "A321", false),
+            ("UAE101", 3_519_192, "A320", true),
+        ]
+        .map(|(f, t, a, l)| (f.to_owned(), t, a.to_owned(), l));
+        assert_eq!(requests(&traffic), expected);
+    }
+
+    #[test]
+    fn linked_arrivals_leave_again_an_hour_to_an_hour_and_a_half_later() {
+        let mut params = TrafficParams::new(9, 4 * MS_PER_HOUR, 20, 12);
+        params.linked = true;
+        let traffic = generate(&params);
+        let (mut arrivals, mut departures) = (0, 0);
+        for timed in &traffic {
+            match &timed.command {
+                Command::RequestLanding {
+                    earliest_ms,
+                    onward: Some(onward),
+                    ..
+                } => {
+                    arrivals += 1;
+                    let after = onward.earliest_ms - earliest_ms;
+                    assert!((60 * MS_PER_MINUTE..=90 * MS_PER_MINUTE).contains(&after));
+                }
+                Command::RequestDeparture { earliest_ms, .. } => {
+                    departures += 1;
+                    assert!(*earliest_ms < MS_PER_HOUR);
+                }
+                other => panic!("unexpected command {other:?}"),
+            }
+        }
+        // 20 an hour for 4 hours; 12 departures in the first hour only.
+        assert_eq!((arrivals, departures), (80, 12));
     }
 
     #[test]

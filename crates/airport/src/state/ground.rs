@@ -9,6 +9,11 @@
 //! given the runway that costs least: its taxi time plus a minute for each
 //! departure already heading there. It may use only that runway; if the
 //! runway goes out of use it taxis on to another.
+//!
+//! An arrival with an onward flight turns round at its gate instead: once
+//! parked, the onward departure waits at that gate until the later of the
+//! time it asked for and the end of the turnaround, and holds the gate until
+//! it pushes back.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +24,17 @@ use super::{
 use crate::Ms;
 use crate::command::Output;
 use crate::data::{MAX_GATES, RUNWAY_QUEUE_PENALTY_MS, START_UP_MS, aircraft};
+
+/// The flight an arrival leaves as.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Turnaround {
+    /// The onward departure's identifier.
+    pub(super) flight: String,
+    /// The earliest it may push back.
+    pub(super) earliest_ms: Ms,
+    /// The aircraft type, the arrival's.
+    pub(super) aircraft: u16,
+}
 use crate::layout::{Point, taxi_ms, thresholds};
 
 /// A plane at, or taxiing to, a gate.
@@ -29,8 +45,11 @@ pub(super) struct Occupant {
     pub(super) parks_ms: Ms,
     /// Whether it has reached it.
     pub(super) parked: bool,
-    /// When it leaves, freeing the gate.
+    /// When it leaves, freeing the gate. With an onward flight, when that
+    /// flight is due to push back; the gate is freed when it does.
     pub(super) leaves_ms: Ms,
+    /// The flight it leaves as, if any.
+    pub(super) onward: Option<Turnaround>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -52,6 +71,8 @@ pub(super) struct Taxiing {
     pub(super) vacated_ms: Ms,
     /// Whether it has been told to wait for a gate.
     pub(super) told: bool,
+    /// The flight it leaves as, if any.
+    pub(super) onward: Option<Turnaround>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -140,7 +161,13 @@ impl Airport {
 
     /// An arrival that has just landed on runway `r` rolls out until
     /// `vacated_ms`.
-    pub(super) fn roll_out(&mut self, id: &str, r: usize, vacated_ms: Ms) {
+    pub(super) fn roll_out(
+        &mut self,
+        id: &str,
+        r: usize,
+        vacated_ms: Ms,
+        onward: Option<Turnaround>,
+    ) {
         let runway = u8::try_from(r).expect("A1: a runway position fits a u8");
         let ground = self.ground_mut();
         let i = ground
@@ -153,6 +180,7 @@ impl Airport {
                 runway,
                 vacated_ms,
                 told: false,
+                onward,
             },
         );
         assert!(
@@ -198,6 +226,7 @@ impl Airport {
             .iter()
             .flat_map(|g| g.terminals.iter().map(|t| t.name.clone()))
             .collect();
+        let mut onwards = Vec::new();
         for (t, terminal) in self.ground_mut().terminals.iter_mut().enumerate() {
             for (gate, occupant) in &mut terminal.gates {
                 if !occupant.parked && occupant.parks_ms <= now_ms {
@@ -214,9 +243,91 @@ impl Airport {
                         gate: *gate,
                         at_ms: now_ms,
                     });
+                    if let Some(onward) = &occupant.onward {
+                        occupant.leaves_ms = occupant.leaves_ms.max(onward.earliest_ms);
+                        onwards.push((onward.clone(), occupant.leaves_ms));
+                    }
                 }
             }
         }
+        for (onward, leaves_ms) in onwards {
+            self.board(onward, leaves_ms);
+        }
+    }
+
+    /// The onward flight of a plane that has just parked waits at its gate
+    /// to push back at `leaves_ms`.
+    fn board(&mut self, onward: Turnaround, leaves_ms: Ms) {
+        // A43
+        assert!(
+            leaves_ms >= onward.earliest_ms && leaves_ms > self.now_ms,
+            "board: {} leaves at {leaves_ms}",
+            onward.flight
+        );
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let flight = Flight {
+            id: onward.flight,
+            kind: Kind::Departure,
+            aircraft: onward.aircraft,
+            filed_ms: self.now_ms,
+            asked_ms: leaves_ms,
+            ready_ms: leaves_ms,
+            seq,
+            emergency: None,
+            route: Route::Any,
+            due_ms: onward.earliest_ms,
+            onward: None,
+        };
+        let key = (leaves_ms, seq);
+        let id = flight.id.clone();
+        let previous = self.flights.insert(id.clone(), FlightStatus::AtStand);
+        assert_eq!(previous, Some(FlightStatus::Linked), "board: {id}");
+        assert!(
+            self.ground_mut().stands.insert(key, flight).is_none(),
+            "board: {id} collided at {key:?}"
+        );
+    }
+
+    /// The terminal and gate where onward flight `id` waits, if it does.
+    fn gate_of(&self, id: &str) -> Option<(usize, u16)> {
+        let found = self
+            .ground()
+            .terminals
+            .iter()
+            .enumerate()
+            .find_map(|(t, terminal)| {
+                terminal.gates.iter().find_map(|(gate, o)| {
+                    let held = o.onward.as_ref().is_some_and(|n| n.flight == id);
+                    held.then_some((t, *gate))
+                })
+            });
+        // A43
+        assert!(
+            found.is_none_or(|(t, gate)| self.ground().terminals[t].gates[&gate].parked),
+            "gate_of: {id} boards a plane not yet parked"
+        );
+        found
+    }
+
+    /// Arrivals on the ground or at a gate whose onward flight has not yet
+    /// been boarded (part of A4).
+    pub(super) fn linked_on_ground(&self) -> usize {
+        let Some(ground) = &self.ground else { return 0 };
+        let taxiing = ground
+            .rolling
+            .iter()
+            .chain(&ground.line)
+            .filter(|t| t.onward.is_some())
+            .count();
+        let gated = ground
+            .terminals
+            .iter()
+            .flat_map(|t| t.gates.values())
+            .filter(|o| o.onward.is_some() && !o.parked)
+            .count();
+        assert!(taxiing + gated <= self.flights.len(), "linked_on_ground");
+        taxiing + gated
     }
 
     fn leave_due(&mut self, out: &mut Vec<Output>) {
@@ -231,7 +342,7 @@ impl Airport {
             let due: Vec<u16> = terminal
                 .gates
                 .iter()
-                .filter(|(_, o)| o.leaves_ms <= now_ms)
+                .filter(|(_, o)| o.onward.is_none() && o.leaves_ms <= now_ms)
                 .map(|(gate, _)| *gate)
                 .collect();
             for gate in due {
@@ -310,6 +421,7 @@ impl Airport {
                 parks_ms,
                 parked: false,
                 leaves_ms: parks_ms + turnaround_ms,
+                onward: plane.onward,
             };
             assert!(
                 ground.terminals[t].gates.insert(gate, occupant).is_none(),
@@ -375,9 +487,12 @@ impl Airport {
             .range(..=(now_ms, u64::MAX))
             .map(|(key, _)| *key)
             .collect();
-        let from = self.terminal_point(0);
+        let mut freed = false;
         for key in due {
-            let index = self.ground().stands[&key].aircraft;
+            let stand = &self.ground().stands[&key];
+            let index = stand.aircraft;
+            let gate = self.gate_of(&stand.id);
+            let from = self.terminal_point(gate.map_or(0, |(t, _)| t));
             let Some((r, taxi)) = self.choose_runway(index, from) else {
                 continue;
             };
@@ -390,11 +505,21 @@ impl Airport {
             flight.filed_ms = now_ms;
             flight.asked_ms = ready_ms;
             flight.ready_ms = ready_ms;
+            flight.due_ms = if gate.is_some() {
+                flight.due_ms + START_UP_MS + taxi
+            } else {
+                ready_ms
+            };
             flight.route = Route::Runway {
                 runway: u8::try_from(r).expect("A1: a runway position fits a u8"),
                 to_m: self.take_off_point(r),
             };
             assert!(flight.kind == Kind::Departure && ready_ms > now_ms);
+            assert!(flight.due_ms <= ready_ms, "push_back_due: due after ready");
+            if let Some((t, gate)) = gate {
+                self.leave_gate(t, gate, &flight.id, out);
+                freed = true;
+            }
             out.push(Output::PushedBack {
                 flight: flight.id.clone(),
                 runway: self.end_name(r).to_owned(),
@@ -403,6 +528,46 @@ impl Airport {
             });
             self.requeue(flight);
         }
+        if freed {
+            self.seat_line(out);
+        }
+    }
+
+    /// The arrival at gate `gate` of terminal `t` leaves as onward flight
+    /// `id`, freeing the gate.
+    fn leave_gate(&mut self, t: usize, gate: u16, id: &str, out: &mut Vec<Output>) {
+        let turnaround_ms = self
+            .config
+            .ground
+            .as_ref()
+            .expect("leave_gate: no ground")
+            .turnaround_ms;
+        let name = self
+            .config
+            .ground
+            .as_ref()
+            .map(|g| g.terminals[t].name.clone())
+            .expect("leave_gate: no ground");
+        let now_ms = self.now_ms;
+        let occupant = self.ground_mut().terminals[t]
+            .gates
+            .remove(&gate)
+            .expect("leave_gate: gate just found");
+        // A43: no onward flight leaves before its turnaround ends.
+        assert!(
+            occupant.parked
+                && occupant.parks_ms + turnaround_ms <= now_ms
+                && occupant.leaves_ms <= now_ms
+                && occupant.onward.as_ref().is_some_and(|o| o.flight == id),
+            "leave_gate: {} leaves early as {id}",
+            occupant.flight
+        );
+        out.push(Output::LeftGate {
+            flight: occupant.flight,
+            terminal: name,
+            gate,
+            at_ms: now_ms,
+        });
     }
 
     /// Every queued departure whose runway is out of use taxis on to
@@ -493,6 +658,7 @@ impl Airport {
             .terminals
             .iter()
             .flat_map(|t| t.gates.values())
+            .filter(|o| !o.parked || o.onward.is_none())
             .map(|o| if o.parked { o.leaves_ms } else { o.parks_ms });
         let rolling = ground.rolling.first().map(|t| t.vacated_ms);
         let stands = ground
@@ -533,6 +699,7 @@ impl Airport {
                             flight: o.flight.clone(),
                             parks_ms: o.parks_ms,
                             leaves_ms: o.leaves_ms,
+                            onward: o.onward.as_ref().map(|n| n.flight.clone()),
                         })
                         .collect(),
                 })
@@ -550,6 +717,48 @@ impl Airport {
         };
         assert_eq!(snapshot.terminals.len(), config.terminals.len());
         Some(snapshot)
+    }
+
+    /// A43: an onward flight waits at its arrival's gate, from when the
+    /// arrival parks until it pushes back, no earlier than it asked or the
+    /// turnaround ends.
+    fn check_turnaround(&self, occupant: &Occupant) {
+        let Some(onward) = &occupant.onward else {
+            return;
+        };
+        let turnaround_ms = self.config.ground.as_ref().map_or(0, |g| g.turnaround_ms);
+        let status = self.flights.get(&onward.flight);
+        if occupant.parked {
+            assert_eq!(
+                status,
+                Some(&FlightStatus::AtStand),
+                "A43: {}",
+                onward.flight
+            );
+            let waiting = self
+                .ground()
+                .stands
+                .iter()
+                .find(|(_, f)| f.id == onward.flight);
+            let Some(((leaves_ms, _), flight)) = waiting else {
+                panic!("A43: {} boards nowhere", onward.flight);
+            };
+            assert!(
+                *leaves_ms == occupant.leaves_ms
+                    && *leaves_ms >= occupant.parks_ms + turnaround_ms
+                    && *leaves_ms >= onward.earliest_ms
+                    && flight.due_ms == onward.earliest_ms,
+                "A43: {} leaves at {leaves_ms}",
+                onward.flight
+            );
+        } else {
+            assert_eq!(
+                status,
+                Some(&FlightStatus::Linked),
+                "A43: {}",
+                onward.flight
+            );
+        }
     }
 
     /// A39, A40, A45 and the ground's part of A2 (run by `check_invariants`).
@@ -593,10 +802,11 @@ impl Airport {
                 assert!(
                     occupant.parks_ms < occupant.leaves_ms
                         && occupant.parked == (occupant.parks_ms <= self.now_ms)
-                        && occupant.leaves_ms > self.now_ms,
+                        && (occupant.leaves_ms > self.now_ms || occupant.onward.is_some()),
                     "A39: {occupant:?} at {}",
                     self.now_ms
                 );
+                self.check_turnaround(occupant);
             }
         }
         for plane in &ground.rolling {

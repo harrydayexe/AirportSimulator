@@ -390,6 +390,7 @@ mod tests {
                     flight: "BA1".into(),
                     aircraft: "A320".into(),
                     earliest_ms: 0,
+                    onward: None,
                 },
                 Command::AdvanceTime { now_ms: 600_000 },
             ],

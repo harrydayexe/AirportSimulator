@@ -538,6 +538,7 @@ mod tests {
             flight: flight.into(),
             aircraft: "A320".into(),
             earliest_ms: 0,
+            onward: None,
         }
     }
 

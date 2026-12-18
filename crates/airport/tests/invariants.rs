@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use ground_model::GroundModel;
 
-use airport::command::{DivertReason, GoAroundReason};
+use airport::command::{DivertReason, GoAroundReason, Onward};
 use airport::data::{
     AIRCRAFT_TYPES, AircraftType, GO_AROUND_MS, MAX_CLOSURE_MS, MAX_TIME_MS, aircraft,
     aircraft_index, approach_separation_nm, arrival_occupancy_ms, departure_occupancy_ms,
@@ -196,51 +196,81 @@ fn disruption(
             }
             return timed;
         }
-        // Commands the airport must refuse.
-        _ => match rng.below(7) {
-            0 => Command::RequestLanding {
-                flight: format!("X{}", rng.below(1_000)),
-                aircraft: unknown_name(rng),
-                earliest_ms: at_ms,
-            },
-            1 => Command::DeclareEmergency {
-                flight: unknown_name(rng),
-                kind: Emergency::Mayday,
-            },
-            2 => Command::CloseRunway {
-                runway: unknown_name(rng),
-                reason,
-                reopens_ms: at_ms + 1,
-            },
-            6 => Command::SetGates {
-                terminal: if rng.below(2) == 0 {
-                    unknown_name(rng)
-                } else {
-                    "T1".to_owned()
-                },
-                gates: 201 + below::<u16>(rng, u64::from(u16::MAX - 201)),
-            },
-            5 => Command::CloseRunway {
-                runway: runway.high.clone(),
-                reason,
-                reopens_ms: if rng.below(2) == 0 {
-                    at_ms - rng.below(at_ms + 1)
-                } else {
-                    at_ms + MAX_CLOSURE_MS + 1 + rng.below(MS_PER_HOUR)
-                },
-            },
-            3 => Command::OpenRunway {
-                runway: unknown_name(rng),
-                reason,
-            },
-            _ => Command::SetWind {
-                direction_deg: 361 + below::<u16>(rng, u64::from(u16::MAX - 361)),
-                speed_kt: below(rng, 45),
-            },
-        },
+        _ => refusal(rng, airport, at_ms, runway, reason),
     };
     timed.push(Timed { at_ms, command });
     timed
+}
+
+/// One random command the airport must refuse.
+fn refusal(
+    rng: &mut Rng,
+    airport: &AirportConfig,
+    at_ms: Ms,
+    runway: &RunwayConfig,
+    reason: Reason,
+) -> Command {
+    match rng.below(8) {
+        0 => Command::RequestLanding {
+            flight: format!("X{}", rng.below(1_000)),
+            aircraft: unknown_name(rng),
+            earliest_ms: at_ms,
+            onward: None,
+        },
+        1 => Command::DeclareEmergency {
+            flight: unknown_name(rng),
+            kind: Emergency::Mayday,
+        },
+        // An onward flight with no gates, its arrival's own identifier,
+        // or a time too far ahead.
+        7 => {
+            let flight = format!("X{}", rng.below(1_000));
+            let same = airport.ground.is_some() && rng.below(2) == 0;
+            Command::RequestLanding {
+                flight: flight.clone(),
+                aircraft: "A320".to_owned(),
+                earliest_ms: at_ms,
+                onward: Some(Onward {
+                    flight: if same { flight } else { format!("{flight}b") },
+                    earliest_ms: if same {
+                        at_ms
+                    } else {
+                        MAX_TIME_MS - rng.below(MS_PER_HOUR)
+                    },
+                }),
+            }
+        }
+        2 => Command::CloseRunway {
+            runway: unknown_name(rng),
+            reason,
+            reopens_ms: at_ms + 1,
+        },
+        6 => Command::SetGates {
+            terminal: if rng.below(2) == 0 {
+                unknown_name(rng)
+            } else {
+                "T1".to_owned()
+            },
+            gates: 201 + below::<u16>(rng, u64::from(u16::MAX - 201)),
+        },
+        5 => Command::CloseRunway {
+            runway: runway.high.clone(),
+            reason,
+            reopens_ms: if rng.below(2) == 0 {
+                at_ms - rng.below(at_ms + 1)
+            } else {
+                at_ms + MAX_CLOSURE_MS + 1 + rng.below(MS_PER_HOUR)
+            },
+        },
+        3 => Command::OpenRunway {
+            runway: unknown_name(rng),
+            reason,
+        },
+        _ => Command::SetWind {
+            direction_deg: 361 + below::<u16>(rng, u64::from(u16::MAX - 361)),
+            speed_kt: below(rng, 45),
+        },
+    }
 }
 
 fn random_scenario(seed: u64) -> Scenario {
@@ -277,10 +307,18 @@ fn random_timed(seed: u64) -> (AirportConfig, Vec<Timed>, (Ms, Ms), Rng) {
         let earliest_ms = rng.below(duration);
         let at_ms = earliest_ms.saturating_sub(rng.below(30 * MS_PER_MINUTE));
         let command = if rng.below(2) == 0 {
+            // At an airport with gates, half the arrivals leave again as an
+            // onward flight, which may ask to go before the arrival can.
+            let onward = (airport.ground.is_some() && rng.below(2) == 0).then(|| Onward {
+                flight: format!("F{i}b"),
+                earliest_ms: earliest_ms.saturating_sub(30 * MS_PER_MINUTE)
+                    + rng.below(3 * MS_PER_HOUR),
+            });
             Command::RequestLanding {
                 flight: flight.clone(),
                 aircraft,
                 earliest_ms,
+                onward,
             }
         } else {
             Command::RequestDeparture {
@@ -416,8 +454,15 @@ struct FlightRecord {
     /// When it last went around, if it has.
     went_around_ms: Option<Ms>,
     /// The earliest the flight may move: the time it asked for, or the
-    /// time it asked if that was later.
+    /// time it asked if that was later. For an onward flight not yet pushed
+    /// back, the earliest it may push back.
     ready_ms: Ms,
+    /// When its delay starts counting.
+    due_ms: Ms,
+    /// For an arrival, the flight it leaves as.
+    onward: Option<String>,
+    /// For an onward flight, the arrival it leaves as.
+    onward_of: Option<String>,
     /// The clock and the step when it first declared an emergency.
     declared: Option<(Ms, usize)>,
     /// The most serious emergency it has declared.
@@ -506,6 +551,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
     let mut last_disruption: Option<usize> = None;
     let mut rejected = 0u64;
     let mut diverted = 0u64;
+    let mut cancelled = 0u64;
     let (mut arrival_delay, mut departure_delay) = (0, 0);
 
     for (step, (command, outputs)) in steps.iter().enumerate() {
@@ -516,10 +562,30 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         {
             clock = clock.max(*now_ms);
         }
-        // A mayday landing's inspection must come straight after it.
+        // A mayday landing's inspection must come straight after it, and so
+        // must the cancellation of a diverted arrival's onward flight.
         let mut pending_inspection: Option<(usize, Ms, Ms)> = None;
+        let mut pending_cancel: Option<(String, String, Ms)> = None;
 
         for output in outputs {
+            if let Some((arrival, onward, diverted_ms)) = pending_cancel.take() {
+                match output {
+                    Output::Cancelled { flight, at_ms }
+                        if *flight == onward && *at_ms == diverted_ms =>
+                    {
+                        let record = flights.get_mut(flight.as_str()).unwrap();
+                        record.ended += 1;
+                        cancelled += 1;
+                        if let Some(model) = &mut ground
+                            && let Err(why) = model.cancelled(&arrival, flight)
+                        {
+                            fail(&why, output);
+                        }
+                        continue;
+                    }
+                    _ => fail("a diverted arrival's onward flight not cancelled", output),
+                }
+            }
             if let Some(expected) = pending_inspection.take() {
                 match output {
                     Output::RunwayInspection {
@@ -558,6 +624,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                 | Output::LeftGate { at_ms, .. }
                 | Output::PushedBack { at_ms, .. }
                 | Output::Rerouted { at_ms, .. }
+                | Output::Cancelled { at_ms, .. }
                 | Output::GatesChanged { at_ms, .. } => Some(*at_ms),
             };
             if at_ms.is_some_and(|t| t > clock) {
@@ -566,32 +633,71 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
 
             match output {
                 Output::Accepted { flight, .. } => {
-                    let (landing, earliest_ms, code) = match command {
+                    let (landing, earliest_ms, code, onward, onward_of) = match command {
                         Command::RequestLanding {
+                            flight: asked,
                             earliest_ms,
                             aircraft,
+                            onward,
+                        } if asked == flight => (
+                            true,
+                            *earliest_ms,
+                            aircraft,
+                            onward.as_ref().map(|o| o.flight.clone()),
+                            None,
+                        ),
+                        Command::RequestLanding {
+                            flight: arrival,
+                            aircraft,
+                            onward: Some(onward),
                             ..
-                        } => (true, *earliest_ms, aircraft),
+                        } if onward.flight == *flight => (
+                            false,
+                            onward.earliest_ms,
+                            aircraft,
+                            None,
+                            Some(arrival.clone()),
+                        ),
                         Command::RequestDeparture {
                             earliest_ms,
                             aircraft,
                             ..
-                        } => (false, *earliest_ms, aircraft),
+                        } => (false, *earliest_ms, aircraft, None, None),
                         _ => fail("accepted something that is not a request", output),
                     };
+                    let ty = aircraft(aircraft_index(code).unwrap());
+                    let ready_ms = if onward_of.is_some() {
+                        earliest_ms
+                    } else {
+                        earliest_ms.max(clock)
+                    };
+                    if let (Some(arrival), Some(model)) = (&onward_of, &mut ground) {
+                        if !flights.contains_key(arrival.as_str()) {
+                            fail("an onward flight accepted before its arrival", output);
+                        }
+                        model.accepted_onward(arrival, flight, earliest_ms, ty);
+                    } else if onward_of.is_some() {
+                        fail("an onward flight at an airport without gates", output);
+                    }
                     let record = FlightRecord {
                         landing,
-                        ty: aircraft(aircraft_index(code).unwrap()),
+                        ty,
                         filed_ms: clock,
                         approach: None,
                         declared_on_approach: false,
                         went_around_ms: None,
-                        ready_ms: earliest_ms.max(clock),
+                        ready_ms,
+                        due_ms: ready_ms,
+                        onward,
+                        onward_of: onward_of.clone(),
                         declared: None,
                         emergency: None,
                         ended: 0,
                     };
-                    if !landing && let Some(model) = &mut ground {
+                    if !landing
+                        && onward_of.is_none()
+                        && let Some(model) = &mut ground
+                    {
                         model.accepted_departure(flight, record.ty, record.ready_ms);
                     }
                     if flights.insert(flight, record).is_some() {
@@ -612,12 +718,21 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         fail(&why, output);
                     }
                     if let Output::PushedBack {
-                        flight, ready_ms, ..
+                        flight,
+                        ready_ms,
+                        at_ms,
+                        ..
                     } = output
                     {
                         // A departure's delay counts from when it reaches
-                        // its runway.
+                        // its runway, or for an onward flight, from when it
+                        // would have had it pushed back as early as it asked.
                         let record = flights.get_mut(flight.as_str()).unwrap();
+                        record.due_ms = if record.onward_of.is_some() {
+                            record.ready_ms + (ready_ms - at_ms)
+                        } else {
+                            *ready_ms
+                        };
                         record.ready_ms = *ready_ms;
                     }
                 }
@@ -723,10 +838,11 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     let Some(record) = flights.get_mut(flight.as_str()) else {
                         fail("unknown flight diverted", output)
                     };
-                    if *delay_ms != at_ms.saturating_sub(record.ready_ms) {
+                    if *delay_ms != at_ms.saturating_sub(record.due_ms) {
                         fail("diverted with the wrong delay", output);
                     }
                     record.ended += 1;
+                    pending_cancel = record.onward.clone().map(|o| (flight.clone(), o, *at_ms));
                     if !record.landing {
                         fail("a departure diverted", output);
                     }
@@ -809,6 +925,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                 Output::RunwayInspection { .. } => {
                     fail("inspection with no mayday landing", output);
                 }
+                Output::Cancelled { .. } => fail("cancelled with no diversion", output),
                 Output::ActiveRunways { runways, .. } => {
                     active.clone_from(runways);
                     last_disruption = Some(step);
@@ -890,7 +1007,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     // Nobody moves before they asked, and the delay is
                     // measured from then.
                     let ready_ms = flight_record.ready_ms;
-                    if *at_ms < ready_ms || *delay_ms != at_ms - ready_ms {
+                    if *at_ms < ready_ms || *delay_ms != at_ms - flight_record.due_ms {
                         fail("moved before it was ready, or wrong delay", output);
                     }
                     if *at_ms < clock_before {
@@ -1051,8 +1168,11 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                 }
             }
         }
-        if pending_inspection.is_some() {
-            fail("mayday landing without its inspection", command);
+        if pending_inspection.is_some() || pending_cancel.is_some() {
+            fail(
+                "mayday landing without its inspection, or a lost cancellation",
+                command,
+            );
         }
         if let Some(model) = &mut ground
             && let Err(why) = model.end_of_step(clock, &active)
@@ -1088,6 +1208,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
     );
     assert_eq!(stats.rejected, rejected, "seed {seed}: rejected");
     assert_eq!(stats.diverted, diverted, "seed {seed}: diverted");
+    assert_eq!(stats.cancelled, cancelled, "seed {seed}: cancelled");
     assert_eq!(
         stats.accepted,
         flights.len() as u64,
@@ -1110,7 +1231,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         }
         assert_eq!(
             stats.accepted,
-            stats.landed + stats.departed + stats.diverted,
+            stats.landed + stats.departed + stats.diverted + stats.cancelled,
             "seed {seed}"
         );
     }
@@ -1330,10 +1451,15 @@ fn no_command_can_crash_the_airport() {
                     let aircraft = some_name(&mut rng, &codes);
                     let earliest_ms = extreme(&mut rng);
                     if rng.below(2) == 0 {
+                        let onward = (rng.below(3) == 0).then(|| Onward {
+                            flight: some_name(&mut rng, &flights),
+                            earliest_ms: extreme(&mut rng),
+                        });
                         Command::RequestLanding {
                             flight,
                             aircraft,
                             earliest_ms,
+                            onward,
                         }
                     } else {
                         Command::RequestDeparture {
@@ -1411,6 +1537,7 @@ fn in_time_order(outputs: Vec<Output>) -> Vec<Output> {
                 | Output::LeftGate { at_ms, .. }
                 | Output::PushedBack { at_ms, .. }
                 | Output::Rerouted { at_ms, .. }
+                | Output::Cancelled { at_ms, .. }
                 | Output::GatesChanged { at_ms, .. } => *at_ms,
             };
             (at_ms, format!("{o:?}"), o)

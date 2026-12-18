@@ -48,6 +48,7 @@ fn landing(flight: &str) -> Command {
         flight: flight.into(),
         aircraft: "A320".into(),
         earliest_ms: 0,
+        onward: None,
     }
 }
 

@@ -512,6 +512,7 @@ fn report(result: &RunResult, quiet: bool) -> String {
         mean(stats.departure_delay_ms, stats.departed)
     );
     let _ = writeln!(text, "diverted     {}", stats.diverted);
+    let _ = writeln!(text, "cancelled    {}", stats.cancelled);
     let _ = writeln!(text, "rejected     {}", stats.rejected);
     let _ = writeln!(text, "still queued {}", end.queue.len());
     let _ = writeln!(text, "fingerprint  {}", end.fingerprint);
@@ -575,6 +576,10 @@ fn describe_ground(output: &Output) -> String {
             at_ms,
             gates,
         } => format!("{} {terminal} has {gates} gates open", clock(*at_ms)),
+        Output::Cancelled { flight, at_ms } => format!(
+            "{} {flight} cancelled: its aircraft diverted",
+            clock(*at_ms)
+        ),
         other => format!("{other:?}"),
     }
 }
@@ -596,6 +601,7 @@ fn describe(output: &Output) -> Option<String> {
         | Output::LeftGate { .. }
         | Output::PushedBack { .. }
         | Output::Rerouted { .. }
+        | Output::Cancelled { .. }
         | Output::GatesChanged { .. } => describe_ground(output),
         Output::Rejected {
             subject,
@@ -1382,6 +1388,10 @@ mod tests {
                 terminal: "T1".into(),
                 at_ms: 0,
                 gates: 4,
+            },
+            Output::Cancelled {
+                flight: "A2".into(),
+                at_ms: 0,
             },
         ] {
             let text = line(output);

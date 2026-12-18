@@ -41,6 +41,7 @@ function snapshot(nowMs: number, activeEnds: (string | null)[]): Snapshot {
       landed: 0,
       departed: 0,
       diverted: 0,
+      cancelled: 0,
       rejected: 0,
       arrival_delay_ms: 0,
       departure_delay_ms: 0,

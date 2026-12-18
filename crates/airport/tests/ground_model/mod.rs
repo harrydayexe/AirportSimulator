@@ -1,4 +1,5 @@
-//! The checker's own model of gates and taxiing (design ticket AL5), worked
+//! The checker's own model of gates, taxiing and turnarounds (design
+//! tickets AL5 and AL6), worked
 //! out from the outputs alone. It shares the tables in `data.rs` with the
 //! airport but none of its logic: taxi times, thresholds and every choice
 //! are worked out again here.
@@ -32,6 +33,8 @@ struct Gate {
     flight: String,
     parks_ms: Ms,
     parked: bool,
+    /// The flight it leaves as, and the earliest that may push back.
+    onward: Option<(String, Ms)>,
 }
 
 /// An arrival that has landed and has not yet been given a gate.
@@ -46,6 +49,8 @@ struct Landed {
 enum Departure {
     Stand {
         leaves_ms: Ms,
+        /// The terminal and gate of the arrival it leaves as, if any.
+        gate: Option<(usize, u16)>,
     },
     Runway {
         runway: usize,
@@ -66,6 +71,12 @@ pub struct GroundModel {
     /// Landed arrivals without a gate, in the order they landed.
     landed: Vec<Landed>,
     departures: BTreeMap<String, (Departure, &'static AircraftType)>,
+    /// Onward flights whose aircraft has not yet parked, by arrival: the
+    /// onward flight and the earliest it may push back.
+    onwards: BTreeMap<String, (String, Ms, &'static AircraftType)>,
+    /// The onward flight that must push back next, its arrival having just
+    /// left its gate.
+    leaving: Option<String>,
 }
 
 impl GroundModel {
@@ -78,6 +89,8 @@ impl GroundModel {
             gates: BTreeMap::new(),
             landed: Vec::new(),
             departures: BTreeMap::new(),
+            onwards: BTreeMap::new(),
+            leaving: None,
         })
     }
 
@@ -165,8 +178,37 @@ impl GroundModel {
     }
 
     pub fn accepted_departure(&mut self, flight: &str, ty: &'static AircraftType, leaves_ms: Ms) {
-        self.departures
-            .insert(flight.to_owned(), (Departure::Stand { leaves_ms }, ty));
+        self.departures.insert(
+            flight.to_owned(),
+            (
+                Departure::Stand {
+                    leaves_ms,
+                    gate: None,
+                },
+                ty,
+            ),
+        );
+    }
+
+    /// Arrival `flight` will leave as `onward`, no earlier than
+    /// `earliest_ms`.
+    pub fn accepted_onward(
+        &mut self,
+        flight: &str,
+        onward: &str,
+        earliest_ms: Ms,
+        ty: &'static AircraftType,
+    ) {
+        self.onwards
+            .insert(flight.to_owned(), (onward.to_owned(), earliest_ms, ty));
+    }
+
+    /// The onward flight of arrival `flight` is cancelled.
+    pub fn cancelled(&mut self, flight: &str, onward: &str) -> Result<(), String> {
+        match self.onwards.remove(flight) {
+            Some((id, ..)) if id == onward => Ok(()),
+            other => Err(format!("{onward} cancelled when {flight} had {other:?}")),
+        }
     }
 
     pub fn landed(&mut self, flight: &str, runway: &str, vacated_ms: Ms) {
@@ -205,11 +247,12 @@ impl GroundModel {
         }
     }
 
+    /// Whether `flight` is a departure that has not pushed back.
     pub fn at_stand(&self, flight: &str) -> bool {
         matches!(
             self.departures.get(flight),
             Some((Departure::Stand { .. }, _))
-        )
+        ) || self.onwards.values().any(|(id, ..)| id == flight)
     }
 
     /// Checks one ground output against the model and updates it. Returns
@@ -256,12 +299,17 @@ impl GroundModel {
                     .position(|l| l.flight == *flight)
                     .unwrap();
                 self.landed.remove(i);
+                let onward = self
+                    .onwards
+                    .get(flight)
+                    .map(|(id, earliest_ms, _)| (id.clone(), *earliest_ms));
                 self.gates.insert(
                     (t, *gate),
                     Gate {
                         flight: flight.clone(),
                         parks_ms: *parks_ms,
                         parked: false,
+                        onward,
                     },
                 );
             }
@@ -277,35 +325,7 @@ impl GroundModel {
                 }
                 plane.told = true;
             }
-            Output::Parked {
-                flight,
-                terminal,
-                gate,
-                at_ms,
-            } => {
-                let t = self.terminal(terminal);
-                match self.gates.get_mut(&(t, *gate)) {
-                    Some(g) if g.flight == *flight && !g.parked && g.parks_ms == *at_ms => {
-                        g.parked = true;
-                    }
-                    _ => return Err("parked where it was not going".into()),
-                }
-            }
-            Output::LeftGate {
-                flight,
-                terminal,
-                gate,
-                at_ms,
-            } => {
-                let t = self.terminal(terminal);
-                match self.gates.remove(&(t, *gate)) {
-                    Some(g)
-                        if g.flight == *flight
-                            && g.parked
-                            && g.parks_ms + self.ground.turnaround_ms == *at_ms => {}
-                    _ => return Err("left a gate at the wrong time".into()),
-                }
-            }
+            Output::Parked { .. } | Output::LeftGate { .. } => return self.at_gate(output),
             Output::GatesChanged {
                 terminal, gates, ..
             } => {
@@ -321,6 +341,76 @@ impl GroundModel {
         Ok(())
     }
 
+    /// The gates' part of [`GroundModel::output`]: parking and leaving.
+    fn at_gate(&mut self, output: &Output) -> Result<(), String> {
+        match output {
+            Output::Parked {
+                flight,
+                terminal,
+                gate,
+                at_ms,
+            } => {
+                let t = self.terminal(terminal);
+                let turnaround_ms = self.ground.turnaround_ms;
+                let onward = match self.gates.get_mut(&(t, *gate)) {
+                    Some(g) if g.flight == *flight && !g.parked && g.parks_ms == *at_ms => {
+                        g.parked = true;
+                        g.onward.clone()
+                    }
+                    _ => return Err("parked where it was not going".into()),
+                };
+                if let Some((id, earliest_ms)) = onward {
+                    let Some((.., ty)) = self.onwards.remove(flight) else {
+                        return Err("parked with an onward flight not on record".into());
+                    };
+                    let leaves_ms = earliest_ms.max(at_ms + turnaround_ms);
+                    self.departures.insert(
+                        id,
+                        (
+                            Departure::Stand {
+                                leaves_ms,
+                                gate: Some((t, *gate)),
+                            },
+                            ty,
+                        ),
+                    );
+                }
+            }
+            Output::LeftGate {
+                flight,
+                terminal,
+                gate,
+                at_ms,
+            } => {
+                let t = self.terminal(terminal);
+                let turnaround_ms = self.ground.turnaround_ms;
+                match self.gates.remove(&(t, *gate)) {
+                    Some(Gate {
+                        flight: f,
+                        parked: true,
+                        parks_ms,
+                        onward: None,
+                    }) if f == *flight && parks_ms + turnaround_ms == *at_ms => {}
+                    Some(Gate {
+                        flight: f,
+                        parked: true,
+                        parks_ms,
+                        onward: Some((id, earliest_ms)),
+                    }) if f == *flight
+                        && *at_ms >= parks_ms + turnaround_ms
+                        && *at_ms >= earliest_ms
+                        && self.leaving.is_none() =>
+                    {
+                        self.leaving = Some(id);
+                    }
+                    _ => return Err("left a gate at the wrong time".into()),
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// The departures' part of [`GroundModel::output`].
     fn departure_output(&mut self, output: &Output, active: &[String]) -> Result<(), String> {
         match output {
@@ -330,7 +420,7 @@ impl GroundModel {
                 at_ms,
                 ready_ms,
             } => {
-                let Some((Departure::Stand { leaves_ms }, ty)) =
+                let Some((Departure::Stand { leaves_ms, gate }, ty)) =
                     self.departures.get(flight).copied()
                 else {
                     return Err("pushed back from no stand".into());
@@ -338,7 +428,13 @@ impl GroundModel {
                 if *at_ms < leaves_ms {
                     return Err("pushed back early".into());
                 }
-                let from = self.terminal_point(0);
+                let left = self.leaving.take();
+                if gate.is_some() != (left.as_deref() == Some(flight.as_str())) {
+                    return Err(format!(
+                        "pushed back from gate {gate:?} after {left:?} left"
+                    ));
+                }
+                let from = self.terminal_point(gate.map_or(0, |(t, _)| t));
                 let Some((end, r, start, time)) = self.best_runway(ty, from, active, flight) else {
                     return Err("pushed back with no runway".into());
                 };
@@ -412,6 +508,9 @@ impl GroundModel {
 
     /// Checks what must be true once a command's outputs are all in.
     pub fn end_of_step(&mut self, clock: Ms, active: &[String]) -> Result<(), String> {
+        if let Some(id) = &self.leaving {
+            return Err(format!("{id} left its gate without pushing back"));
+        }
         for plane in &self.landed {
             if plane.vacated_ms <= clock && !plane.told {
                 return Err(format!("{} clear with neither gate nor wait", plane.flight));
@@ -422,7 +521,8 @@ impl GroundModel {
         }
         for ((t, gate), g) in &self.gates {
             let leaves = g.parks_ms + self.ground.turnaround_ms;
-            if (g.parks_ms <= clock) != g.parked || leaves <= clock {
+            let boarding = g.parked && g.onward.is_some();
+            if (g.parks_ms <= clock) != g.parked || (leaves <= clock && !boarding) {
                 return Err(format!(
                     "{} at gate {gate} of terminal {t} out of time",
                     g.flight
@@ -439,7 +539,7 @@ impl GroundModel {
             let (departure, ty) = self.departures[&id];
             let can_go = self.best_runway(ty, (0, 0), active, &id).is_some();
             match departure {
-                Departure::Stand { leaves_ms } if leaves_ms <= clock && can_go => {
+                Departure::Stand { leaves_ms, .. } if leaves_ms <= clock && can_go => {
                     return Err(format!("{id} still at its stand with a runway to go to"));
                 }
                 Departure::Runway {
@@ -464,6 +564,9 @@ impl GroundModel {
 
     /// Whether every plane has left: no stands, gates or waiting planes.
     pub fn is_empty(&self) -> bool {
-        self.gates.is_empty() && self.landed.is_empty() && self.departures.is_empty()
+        self.gates.is_empty()
+            && self.landed.is_empty()
+            && self.departures.is_empty()
+            && self.onwards.is_empty()
     }
 }

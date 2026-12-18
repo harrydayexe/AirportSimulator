@@ -291,19 +291,21 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A1 | `runways.len() == config.runways.len() == crossing.len()`, between 1 and `MAX_RUNWAYS`. |
 | A2 | Queue, approaches and index agree: for every `(key, flight)` in `queue`, `flights[flight.id] == Queued(key)`; for every approach on runway `r`, `flights[id] == Approach(r)`; and the number of `Queued` entries in `flights` equals `queue.len()`. A flight is in the queue or in one approach list, never both. |
 | A3 | For every queued flight: `key.priority == priority(flight.emergency)`, `key.asked_ms == flight.asked_ms`, `key.seq == flight.seq < next_seq`, no two keys share a `seq`, and `filed_ms <= asked_ms <= ready_ms`. |
-| A4 | `stats.accepted == flights.len()`, and the counts of `Landed`, `Departed`, `Diverted`, `Queued`, `Approach` and `AtStand` statuses equal `stats.landed`, `stats.departed`, `stats.diverted`, `queue.len()`, the number of approaches and the number of departures at their stands. |
+| A4 | `stats.accepted == flights.len()`, and the counts of `Landed`, `Departed`, `Diverted`, `Cancelled`, `Queued`, `Approach`, `AtStand` and `Linked` statuses equal `stats.landed`, `stats.departed`, `stats.diverted`, `stats.cancelled`, `queue.len()`, the number of approaches, the number of departures at their stands, and the number of arrivals (queued, on approach, rolling out, waiting for a gate or taxiing to one) still carrying an onward flight. |
 | A5 | Every queued flight's `aircraft` index is in the table, and some runway is long enough for it. Otherwise it would wait for ever. |
 | A6 | `wind.direction_deg < 360`. |
 | A7 | The active set is legal: every active runway has no closures and a crosswind within its limit; no two active runways cross; and if any runway is a candidate, the active set is non-empty and contains one of the longest candidates. |
 | A8 | `last_arrival.at_ms <= now_ms` and `last_departure.at_ms <= now_ms` on every runway. Movements are never performed in the future. Landings are performed in time order, so these are always the latest. |
 | A9 | Every flight with status `Diverted` was an arrival. Departures never divert. An ordinary arrival diverts at its hold limit (`HoldLimit`), or at once after a go-around that would bring it back past that limit; any arrival, emergencies included, diverts when no runway is usable for it (`NoRunway`). |
 | A10 | After `advance_time` returns: no ordinary arrival is still queued with `asked_ms + hold <= now_ms`. |
-| A11 | Across one `apply`: `now_ms` never decreases, and changes only for `AdvanceTime`. `next_seq`, every stats counter and every `inspection_until_ms` never decrease. |
+| A11 | Across one `apply`: `now_ms` never decreases, and changes only for `AdvanceTime`. `next_seq`, every stats counter (`cancelled` included) and every `inspection_until_ms` never decrease. |
 | A12 | `now_ms <= MAX_TIME_MS` (after X1). |
 | A37 | Committed landings on a runway are in time order and far enough apart: each is at least `gap_after` (the gap, plus the inspection behind a mayday) behind every earlier one. |
 | A38 | Every approach is by an arrival, to the runway end in use on an active runway, outside any ground stop, no earlier than the flight's `ready_ms`, and due after the clock. |
 | A41 | No arrival holds past the time it asked for, or flies an approach, without a usable runway: one with no closures, a crosswind within its limit and long enough for it. An inspection does not make a runway unusable. |
-| A39 | (AL5) Each plane is in one stage: a departure at its stand has status `AtStand` and is nowhere else; an arrival rolling out, waiting for a gate or at a gate has status `Landed` and is in exactly one of those places. Each gate holds at most one plane, numbered 1 to `MAX_GATES`. A plane at a gate has `parks_ms < leaves_ms`, has parked exactly when `parks_ms <= now_ms`, and leaves after the clock. Every plane in the line has been told it is waiting. |
+| A39 | (AL5) Each plane is in one stage: a departure at its stand has status `AtStand` and is nowhere else; an arrival rolling out, waiting for a gate or at a gate has status `Landed` and is in exactly one of those places. Each gate holds at most one plane, numbered 1 to `MAX_GATES`. A plane at a gate has `parks_ms < leaves_ms`, has parked exactly when `parks_ms <= now_ms`, and leaves after the clock unless it is held there by its onward flight (AL6). Every plane in the line has been told it is waiting. |
+| A43 | (AL6) An onward flight is `Linked` until its arrival parks, then `AtStand` at that gate, with `leaves_ms` the later of its `earliest_ms` and the end of the turnaround, and `due_ms` its `earliest_ms`. The arrival leaves the gate only as its onward flight pushes back (`LeftGate` then `PushedBack`), never before the turnaround has ended. Checked in `check_turnaround`, `board`, `gate_of` and `leave_gate`. |
+| A44 | (AL6) Every accepted flight is accounted for: `stats.accepted` equals landed plus departed plus diverted plus cancelled plus those still in progress. A diverted arrival's onward flight is `Cancelled` with it, from `Linked`, never otherwise. |
 | A40 | (AL5) No plane waits for a gate while an open gate is free. |
 | A45 | (AL5) Without gates every queued flight may use any runway. With them, every queued arrival may use any runway, and every queued departure is routed to one runway that is active and long enough for it, or waits only while there is none. A departure stays at its stand past the time it asked to leave only while no runway can take it. |
 | A42 | Every closure ends after the clock: `reopens_ms > now_ms` for every entry of every runway's `closures`. A closure due now has already ended. |
@@ -314,7 +316,7 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 |---|---|---|---|
 | A13 | `apply` | POST | Every output's `at_ms <= now_ms`. For `Landed` and `Departed`: `vacated_ms > at_ms`, and `at_ms >=` the clock time before this command. For `ApproachStarted`: `at_ms >=` the clock before the command and `lands_ms >= at_ms`. |
 | A14 | `reject` | POST | Exactly one output is pushed and only `stats.rejected` changed. (Whole-state comparison is a test, AP-R1, not an assertion.) |
-| A15 | `request`, accept path | POST | `queue.len()`, `flights.len()` and `stats.accepted` each rose by one; `flight.ready_ms >= now_ms`. |
+| A15 | `request`, accept path | POST | `flights.len()` and `stats.accepted` each rose by one, or by two for a landing with an onward flight; `flight.ready_ms >= now_ms`. A landing with an onward flight is refused whole, changing nothing, if there are no gates (`NoGates`), if the onward identifier is used or equals the landing's (`DuplicateFlight`), or if its time is too far ahead (`InvalidTime`). |
 | A16 | `enqueue` | POST | `queue.insert(key, flight)` returned `None`. A key collision would silently drop a flight. |
 | A17 | `declare_emergency` | — | `queue.remove(&key)` returning `None` contradicts A2. Replace `else { return; }` with `expect`. |
 | A18 | `declare_emergency` | POST | `queue.len()` unchanged, and the flight's emergency did not go down. |
@@ -340,7 +342,7 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A35 | `end_name`, `busy_until` | PRE | `r < runways.len()`. Already enforced by indexing; no change needed. |
 | A36 | `snapshot` | POST | `fingerprint.len() == 16`. |
 
-### `state/ground.rs` (AL5)
+### `state/ground.rs` (AL5, AL6)
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
@@ -349,6 +351,7 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | G2 | `free_gate` | POST | The gate found is open and holds no plane. |
 | G3 | `park_due`, `leave_due`, `clear_runways`, `next_ground_event` | LOOP | Every parking, leaving and clearing time is reached exactly: `advance_time` stops at each one, so none is handled late. With gates, committed landings are stops too, and a landing committed for now is performed in the same step. |
 | G4 | `set_gates` | REJECT | An unknown terminal (or any terminal at an airport without gates) is rejected with `UnknownTerminal`, more than `MAX_GATES` with `TooManyGates`. The same number again is a no-op. |
+| G5 | `push_back_due` | POST | (AL6) A departure's `due_ms` is at most its `ready_ms`: for an onward flight, its `earliest_ms` plus start-up and taxi; for any other, its `ready_ms`. `perform` asserts `due_ms <= asked_ms <= ready_ms` and counts the delay from `due_ms`. A gate freed by a pushback is offered to the line at once (A40). |
 | Y2 | `layout::taxi_ms` | PRE/POST | The two points are no more than `4 * MAX_POSITION_M` apart by `x` plus `y`, so the time is at most `MAX_TAXI_MS`. |
 
 ### `scenario.rs`, `traffic.rs`, `policy.rs`
@@ -360,7 +363,7 @@ These are built by code, not by users, so assertions on their arguments are appr
 | SC1 | `script` | POST | The `AdvanceTime` values are strictly increasing; the number of other commands equals `timed.len()`; and each of them comes after an `AdvanceTime` equal to its own `at_ms` (unless that is 0). |
 | T1 | `traffic::generate` | PRE | If any flights are to be generated: `mix` is non-empty, `total_weight > 0` and `duration_ms > 0`. **Today** an empty mix silently generates A320s through the fallback at the end of `pick`. |
 | T2 | `pick` | PRE | `roll < total weight`. The final line becomes `unreachable!`. |
-| T3 | `traffic::generate` | POST | The result is sorted by `at_ms`, every `at_ms <= earliest_ms`, and flight identifiers are unique. |
+| T3 | `traffic::generate` | POST | The result is sorted by `at_ms`, every `at_ms <= earliest_ms`, and flight identifiers, onward ones included, are unique. With `linked` (AL6) every onward flight is due at least `ONWARD_AFTER_MS` after its arrival asks to land; without it there are none. |
 | P1 | `policy::curfew` | PRE | `start_of_day_ms < MS_PER_DAY` and `end_of_day_ms <= MS_PER_DAY`. POST: `0 < length <= MS_PER_DAY`. |
 | P2 | `policy::maintenance` | PRE | `0 < duration_ms <= MAX_CLOSURE_MS`, and `every_ms == 0 \|\| every_ms >= duration_ms`. Each closure carries its own reopening time, so no `OpenRunway` is sent. |
 | P3 | `policy::wind_schedule` | PRE | Every direction `<= 360`. Otherwise the schedule is rejected at run time, one command at a time. |

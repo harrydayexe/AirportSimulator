@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Ms;
 use crate::command::{
-    Command, DivertReason, Emergency, GoAroundReason, Output, Reason, RejectReason,
+    Command, DivertReason, Emergency, GoAroundReason, Onward, Output, Reason, RejectReason,
 };
 use crate::config::MAX_RUNWAYS;
 use crate::config::{AirportConfig, ConfigError};
@@ -119,10 +119,18 @@ struct Flight {
     seq: u64,
     emergency: Option<Emergency>,
     route: Route,
+    /// When its delay starts: `asked_ms`, except for an onward departure,
+    /// whose delay starts when it would have reached the runway had it
+    /// pushed back at the time it asked for.
+    due_ms: Ms,
+    /// The flight this arrival leaves as after its turnaround, if any.
+    onward: Option<ground::Turnaround>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum FlightStatus {
+    /// An onward departure whose aircraft has not yet reached its gate.
+    Linked,
     /// A departure at its stand, not yet pushed back.
     AtStand,
     Queued(QueueKey),
@@ -131,6 +139,8 @@ enum FlightStatus {
     Landed,
     Departed,
     Diverted,
+    /// An onward departure whose arrival diverted.
+    Cancelled,
 }
 
 /// The last movement of one kind on a runway.
@@ -176,6 +186,9 @@ pub struct Stats {
     pub departed: u64,
     /// Arrivals that diverted.
     pub diverted: u64,
+    /// Onward departures cancelled because their arrival diverted.
+    #[serde(default)]
+    pub cancelled: u64,
     /// Commands refused.
     pub rejected: u64,
     /// Sum of the delays of every flight that landed.
@@ -397,12 +410,25 @@ impl Airport {
                 flight,
                 aircraft,
                 earliest_ms,
-            } => self.request(flight, aircraft, *earliest_ms, Kind::Arrival, &mut out),
+                onward,
+            } => self.request(
+                flight,
+                aircraft,
+                *earliest_ms,
+                (Kind::Arrival, onward.as_ref()),
+                &mut out,
+            ),
             Command::RequestDeparture {
                 flight,
                 aircraft,
                 earliest_ms,
-            } => self.request(flight, aircraft, *earliest_ms, Kind::Departure, &mut out),
+            } => self.request(
+                flight,
+                aircraft,
+                *earliest_ms,
+                (Kind::Departure, None),
+                &mut out,
+            ),
             Command::DeclareEmergency { flight, kind } => {
                 self.declare_emergency(flight, *kind, &mut out);
             }
@@ -517,7 +543,7 @@ impl Airport {
         id: &str,
         aircraft_code: &str,
         earliest_ms: Ms,
-        kind: Kind,
+        (kind, onward): (Kind, Option<&Onward>),
         out: &mut Vec<Output>,
     ) {
         if self.flights.contains_key(id) {
@@ -533,6 +559,17 @@ impl Airport {
         if !self.config.runways.iter().any(|r| r.length_m >= needs_m) {
             return self.reject(id, RejectReason::NoSuitableRunway, out);
         }
+        if let Some(onward) = onward {
+            if self.ground.is_none() {
+                return self.reject(id, RejectReason::NoGates, out);
+            }
+            if onward.flight == id || self.flights.contains_key(&onward.flight) {
+                return self.reject(&onward.flight, RejectReason::DuplicateFlight, out);
+            }
+            if onward.earliest_ms > self.now_ms + MAX_FILING_AHEAD_MS {
+                return self.reject(&onward.flight, RejectReason::InvalidTime, out);
+            }
+        }
         let asked_ms = earliest_ms.max(self.now_ms);
         let mut flight = Flight {
             id: id.to_owned(),
@@ -544,8 +581,15 @@ impl Airport {
             seq: 0,
             emergency: None,
             route: Route::Any,
+            due_ms: asked_ms,
+            onward: onward.map(|o| ground::Turnaround {
+                flight: o.flight.clone(),
+                earliest_ms: o.earliest_ms,
+                aircraft: index,
+            }),
         };
-        let sizes = (self.flights.len(), self.stats.accepted);
+        let added = 1 + u64::from(onward.is_some());
+        let sizes = (self.flights.len() as u64, self.stats.accepted);
         if kind == Kind::Departure && self.ground.is_some() {
             flight.seq = self.next_seq;
             self.next_seq += 1;
@@ -554,16 +598,27 @@ impl Airport {
             self.enqueue(flight);
         }
         self.stats.accepted += 1;
-        // A15
-        assert_eq!(
-            (self.flights.len(), self.stats.accepted),
-            (sizes.0 + 1, sizes.1 + 1),
-            "request: {id} not added exactly once"
-        );
         out.push(Output::Accepted {
             flight: id.to_owned(),
             at_ms: self.now_ms,
         });
+        if let Some(onward) = onward {
+            let previous = self
+                .flights
+                .insert(onward.flight.clone(), FlightStatus::Linked);
+            assert!(previous.is_none(), "request: {} reused", onward.flight);
+            self.stats.accepted += 1;
+            out.push(Output::Accepted {
+                flight: onward.flight.clone(),
+                at_ms: self.now_ms,
+            });
+        }
+        // A15
+        assert_eq!(
+            (self.flights.len() as u64, self.stats.accepted),
+            (sizes.0 + added, sizes.1 + added),
+            "request: {id} not added exactly once"
+        );
         self.push_back_due(out);
         self.divert_stranded(out);
     }
@@ -834,10 +889,29 @@ impl Airport {
         out.push(Output::Diverted {
             flight: flight.id.clone(),
             at_ms,
-            delay_ms: at_ms.saturating_sub(flight.asked_ms),
+            delay_ms: at_ms.saturating_sub(flight.due_ms),
             reason,
         });
-        self.flights.insert(flight.id, FlightStatus::Diverted);
+        let previous = self.flights.insert(flight.id, FlightStatus::Diverted);
+        assert!(
+            matches!(
+                previous,
+                Some(FlightStatus::Queued(_) | FlightStatus::Approach(_))
+            ),
+            "divert: from {previous:?}"
+        );
+        if let Some(onward) = flight.onward {
+            let previous = self
+                .flights
+                .insert(onward.flight.clone(), FlightStatus::Cancelled);
+            // A44
+            assert_eq!(previous, Some(FlightStatus::Linked), "divert: onward");
+            self.stats.cancelled += 1;
+            out.push(Output::Cancelled {
+                flight: onward.flight,
+                at_ms,
+            });
+        }
     }
 
     fn set_wind(&mut self, direction_deg: u16, speed_kt: u16, out: &mut Vec<Output>) {
@@ -1386,7 +1460,11 @@ impl Airport {
         if let Some(deadline) = self.hold_deadline(flight) {
             assert!(at_ms <= deadline, "perform: {id} after its hold limit");
         }
-        let delay_ms = at_ms - flight.asked_ms;
+        assert!(
+            flight.due_ms <= flight.asked_ms && flight.asked_ms <= flight.ready_ms,
+            "perform: {id} due after it asked"
+        );
+        let delay_ms = at_ms - flight.due_ms;
         let last = Some(Last {
             at_ms,
             aircraft: flight.aircraft,
@@ -1405,7 +1483,7 @@ impl Airport {
                 self.stats.landed += 1;
                 self.stats.arrival_delay_ms += delay_ms;
                 if self.ground.is_some() {
-                    self.roll_out(&flight.id, r, vacated_ms);
+                    self.roll_out(&flight.id, r, vacated_ms, flight.onward.clone());
                 }
                 out.push(Output::Landed {
                     flight: flight.id.clone(),
@@ -1546,7 +1624,7 @@ impl Airport {
     /// A2, A4: every status is counted where it should be.
     fn check_counts(&self, on_approach: u64) {
         // A2, A4
-        let mut counts = [0u64; 6];
+        let mut counts = [0u64; 8];
         for status in self.flights.values() {
             let i = match status {
                 FlightStatus::Queued(_) => 0,
@@ -1555,11 +1633,21 @@ impl Airport {
                 FlightStatus::Departed => 3,
                 FlightStatus::Diverted => 4,
                 FlightStatus::AtStand => 5,
+                FlightStatus::Linked => 6,
+                FlightStatus::Cancelled => 7,
             };
             counts[i] += 1;
         }
         let stats = self.stats;
         let at_stands = self.ground.as_ref().map_or(0, |g| g.stands.len() as u64);
+        let linked = self.queue.values().filter(|f| f.onward.is_some()).count()
+            + self
+                .runways
+                .iter()
+                .flat_map(|r| &r.approaches)
+                .filter(|a| a.flight.onward.is_some())
+                .count()
+            + self.linked_on_ground();
         assert_eq!(counts[0], self.queue.len() as u64, "A2: queued count");
         assert_eq!(
             counts,
@@ -1570,8 +1658,16 @@ impl Airport {
                 stats.departed,
                 stats.diverted,
                 at_stands,
+                linked as u64,
+                stats.cancelled,
             ],
             "A4: statuses do not match the stats"
+        );
+        // A44
+        assert_eq!(
+            stats.accepted,
+            counts.iter().sum::<u64>(),
+            "A44: accepted flights unaccounted for"
         );
         self.check_ground();
     }
@@ -1804,6 +1900,7 @@ impl Airport {
                 && a.landed >= b.landed
                 && a.departed >= b.departed
                 && a.diverted >= b.diverted
+                && a.cancelled >= b.cancelled
                 && a.rejected >= b.rejected
                 && a.arrival_delay_ms >= b.arrival_delay_ms
                 && a.departure_delay_ms >= b.departure_delay_ms,
@@ -1845,6 +1942,7 @@ impl Airport {
                 | Output::Parked { at_ms, .. }
                 | Output::WaitingForGate { at_ms, .. }
                 | Output::LeftGate { at_ms, .. }
+                | Output::Cancelled { at_ms, .. }
                 | Output::GatesChanged { at_ms, .. } => *at_ms,
                 Output::GateAssigned {
                     at_ms,
@@ -1969,8 +2067,11 @@ pub struct GateSnapshot {
     pub flight: String,
     /// When it reaches, or reached, the gate.
     pub parks_ms: Ms,
-    /// When it leaves.
+    /// When it leaves: when its onward flight is due to push back, if it
+    /// has one.
     pub leaves_ms: Ms,
+    /// The flight it leaves as, if any.
+    pub onward: Option<String>,
 }
 
 /// One departure at its stand in a [`Snapshot`].

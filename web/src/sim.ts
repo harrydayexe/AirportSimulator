@@ -87,13 +87,15 @@ export type Output =
   | { type: "left_gate"; flight: string; terminal: string; gate: number; at_ms: number }
   | { type: "pushed_back"; flight: string; runway: string; at_ms: number; ready_ms: number }
   | { type: "rerouted"; flight: string; runway: string; at_ms: number; ready_ms: number }
-  | { type: "gates_changed"; terminal: string; at_ms: number; gates: number };
+  | { type: "gates_changed"; terminal: string; at_ms: number; gates: number }
+  | { type: "cancelled"; flight: string; at_ms: number };
 
 export interface Stats {
   accepted: number;
   landed: number;
   departed: number;
   diverted: number;
+  cancelled: number;
   rejected: number;
   arrival_delay_ms: number;
   departure_delay_ms: number;
@@ -122,7 +124,13 @@ export interface Snapshot {
     terminals: {
       name: string;
       open: number;
-      gates: { gate: number; flight: string; parks_ms: number; leaves_ms: number }[];
+      gates: {
+        gate: number;
+        flight: string;
+        parks_ms: number;
+        leaves_ms: number;
+        onward: string | null;
+      }[];
     }[];
     waiting: string[];
     stands: { flight: string; aircraft: string; leaves_ms: number }[];
