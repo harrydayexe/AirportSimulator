@@ -136,7 +136,7 @@ export function buildTimeline(airport: AirportConfig, result: RunResult): Timeli
       case "ground_stop_started":
         if (stopSince === undefined) {
           stopSince = o.at_ms;
-          stopWhy = o.reason;
+          stopWhy = o.scope === "all" ? o.reason : `${o.reason}, ${o.scope} only`;
         }
         break;
       case "ground_stop_lifted":

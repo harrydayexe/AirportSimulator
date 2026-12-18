@@ -621,9 +621,10 @@ impl Airport {
     }
 
     /// Departures whose time to leave has come push back, if some runway can
-    /// take them; the rest stay at their stands.
+    /// take them and departures are not stopped; the rest stay at their
+    /// stands.
     pub(super) fn push_back_due(&mut self, out: &mut Vec<Output>) {
-        if self.ground.is_none() {
+        if self.ground.is_none() || self.departures_stopped() {
             return;
         }
         let now_ms = self.now_ms;
@@ -1037,6 +1038,7 @@ impl Airport {
             );
             assert!(
                 *leaves_ms > self.now_ms
+                    || self.departures_stopped()
                     || self.choose_runway(flight.aircraft, (0, 0), false).is_none(),
                 "A45: {} at its stand with a runway to go to",
                 flight.id

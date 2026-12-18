@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::Ms;
 use crate::command::{
     Command, DivertReason, Emergency, GoAroundReason, Onward, Output, Reason, RejectReason,
-    RunwayMode,
+    RunwayMode, StopScope,
 };
 use crate::config::MAX_RUNWAYS;
 use crate::config::{AirportConfig, ConfigError};
@@ -235,7 +235,8 @@ pub struct Airport {
     longest_gap_ms: Ms,
     now_ms: Ms,
     wind: Wind,
-    ground_stops: BTreeSet<Reason>,
+    /// Each ground stop in force and the movements it halts.
+    ground_stops: BTreeMap<Reason, StopScope>,
     runways: Vec<RunwayState>,
     queue: BTreeMap<QueueKey, Flight>,
     /// Every flight ever accepted, so an identifier is never used twice.
@@ -279,7 +280,7 @@ impl Airport {
             longest_gap_ms: 0,
             now_ms: 0,
             wind: Wind::default(),
-            ground_stops: BTreeSet::new(),
+            ground_stops: BTreeMap::new(),
             runways,
             queue: BTreeMap::new(),
             flights: BTreeMap::new(),
@@ -492,27 +493,8 @@ impl Airport {
                 },
                 &mut out,
             ),
-            Command::GroundStop { reason } => {
-                if self.ground_stops.insert(*reason) {
-                    out.push(Output::GroundStopStarted {
-                        at_ms: self.now_ms,
-                        reason: *reason,
-                    });
-                    for r in 0..self.runways.len() {
-                        self.abandon_approaches(r, GoAroundReason::Stopped, &mut out);
-                    }
-                }
-            }
-            Command::LiftGroundStop { reason } => {
-                if self.ground_stops.remove(reason) {
-                    let clear = self.ground_stops.is_empty();
-                    out.push(Output::GroundStopLifted {
-                        at_ms: self.now_ms,
-                        reason: *reason,
-                        clear,
-                    });
-                }
-            }
+            Command::GroundStop { reason, scope } => self.ground_stop(*reason, *scope, &mut out),
+            Command::LiftGroundStop { reason } => self.lift_ground_stop(*reason, &mut out),
             Command::SetGates { terminal, gates } => self.set_gates(terminal, *gates, &mut out),
             Command::SetRunwayMode { runway, mode } => self.set_mode(runway, *mode, &mut out),
         }
@@ -522,6 +504,90 @@ impl Airport {
             "A4: accepted after a command"
         );
         out
+    }
+
+    /// Whether a ground stop in force halts ordinary landings.
+    fn arrivals_stopped(&self) -> bool {
+        let stopped = self.ground_stops.values().any(|s| s.stops_arrivals());
+        assert!(
+            !stopped || !self.ground_stops.is_empty(),
+            "arrivals_stopped: stopped with no stop in force"
+        );
+        stopped
+    }
+
+    /// Whether a ground stop in force halts take-offs and pushbacks.
+    fn departures_stopped(&self) -> bool {
+        let stopped = self.ground_stops.values().any(|s| s.stops_departures());
+        assert!(
+            !stopped || !self.ground_stops.is_empty(),
+            "departures_stopped: stopped with no stop in force"
+        );
+        stopped
+    }
+
+    /// Whether a ground stop in force holds `flight` where it is: an
+    /// ordinary arrival while arrivals are stopped, or any departure while
+    /// departures are. An emergency may land during any stop.
+    fn stopped(&self, flight: &Flight) -> bool {
+        let stopped = match flight.kind {
+            Kind::Arrival => flight.emergency.is_none() && self.arrivals_stopped(),
+            Kind::Departure => self.departures_stopped(),
+        };
+        assert!(
+            !stopped || !self.ground_stops.is_empty(),
+            "stopped: {} held with no stop in force",
+            flight.id
+        );
+        stopped
+    }
+
+    /// Starts a ground stop for `reason`, or changes its scope. Ordinary
+    /// approaches are broken off if arrivals are now stopped.
+    fn ground_stop(&mut self, reason: Reason, scope: StopScope, out: &mut Vec<Output>) {
+        if self.ground_stops.insert(reason, scope) == Some(scope) {
+            return;
+        }
+        out.push(Output::GroundStopStarted {
+            at_ms: self.now_ms,
+            reason,
+            scope,
+        });
+        if self.arrivals_stopped() {
+            for r in 0..self.runways.len() {
+                self.abandon_ordinary_approaches(r, GoAroundReason::Stopped, out);
+            }
+        }
+        self.push_back_due(out);
+        // A49
+        assert!(
+            !self.arrivals_stopped()
+                || self
+                    .runways
+                    .iter()
+                    .flat_map(|r| &r.approaches)
+                    .all(|a| a.flight.emergency.is_some()),
+            "ground_stop: an ordinary approach carries on while arrivals are stopped"
+        );
+        assert_eq!(self.ground_stops.get(&reason), Some(&scope), "ground_stop");
+    }
+
+    /// Lifts the ground stop for `reason`; departures due to push back go.
+    fn lift_ground_stop(&mut self, reason: Reason, out: &mut Vec<Output>) {
+        if self.ground_stops.remove(&reason).is_none() {
+            return;
+        }
+        let clear = self.ground_stops.is_empty();
+        out.push(Output::GroundStopLifted {
+            at_ms: self.now_ms,
+            reason,
+            clear,
+        });
+        self.push_back_due(out);
+        assert!(
+            !self.ground_stops.contains_key(&reason),
+            "lift_ground_stop: {reason:?} still in force"
+        );
     }
 
     fn reject(&mut self, subject: &str, reason: RejectReason, out: &mut Vec<Output>) {
@@ -1326,6 +1392,36 @@ impl Airport {
         );
     }
 
+    /// Every plane on an ordinary approach to runway `r` goes around.
+    /// Emergencies carry on.
+    fn abandon_ordinary_approaches(
+        &mut self,
+        r: usize,
+        reason: GoAroundReason,
+        out: &mut Vec<Output>,
+    ) {
+        assert!(
+            r < self.runways.len(),
+            "abandon_ordinary_approaches: runway {r}"
+        );
+        let ids: Vec<String> = self.runways[r]
+            .approaches
+            .iter()
+            .filter(|a| a.flight.emergency.is_none())
+            .map(|a| a.flight.id.clone())
+            .collect();
+        for id in ids {
+            self.go_around(r, &id, reason, out);
+        }
+        assert!(
+            self.runways[r]
+                .approaches
+                .iter()
+                .all(|a| a.flight.emergency.is_some()),
+            "abandon_ordinary_approaches: runway {r} still has ordinary approaches"
+        );
+    }
+
     /// Takes the plane `id` off its approach to runway `r`.
     fn leave_approach(&mut self, r: usize, id: &str) -> Flight {
         assert!(r < self.runways.len(), "leave_approach: runway {r}");
@@ -1700,9 +1796,6 @@ impl Airport {
     /// approach starts now and performs every take-off due now. Returns the
     /// next moment anything could be decided.
     fn schedule(&mut self, out: &mut Vec<Output>) -> Option<Ms> {
-        if !self.ground_stops.is_empty() {
-            return None;
-        }
         let floor_ms = self.now_ms;
         assert!(
             floor_ms <= MAX_TIME_MS && self.longest_gap_ms >= MIN_OCCUPANCY_MS,
@@ -1731,6 +1824,9 @@ impl Airport {
             if ordinary && key.asked_ms > limit_ms {
                 note(later_ms);
                 break;
+            }
+            if self.stopped(flight) {
+                continue;
             }
             let only = match flight.route {
                 Route::Runway { runway, .. } => Some(runway),
@@ -1767,7 +1863,7 @@ impl Airport {
             }
             // A25, A27: nobody moves on a runway that cannot take them, or
             // into a slot that delays a flight ahead of them.
-            assert!(floor_ms <= t && self.ground_stops.is_empty());
+            assert!(floor_ms <= t && !self.stopped(flight));
             assert!(
                 self.runways[r].active
                     && self.config.runways[r].length_m >= aircraft(flight.aircraft).runway_m
@@ -2109,7 +2205,14 @@ impl Airport {
         let snapshot = Snapshot {
             now_ms: self.now_ms,
             wind: self.wind,
-            ground_stops: self.ground_stops.iter().copied().collect(),
+            ground_stops: self
+                .ground_stops
+                .iter()
+                .map(|(reason, scope)| GroundStopSnapshot {
+                    reason: *reason,
+                    scope: *scope,
+                })
+                .collect(),
             runways: (0..self.runways.len())
                 .map(|r| {
                     let runway = &self.runways[r];
@@ -2352,9 +2455,10 @@ impl Airport {
                                 .all(|a| a.high_end == approach.high_end)),
                     "A48: {id} on approach to the old end of runway {r}"
                 );
+                // A49
                 assert!(
-                    self.ground_stops.is_empty(),
-                    "A38: {id} on approach during a stop"
+                    approach.flight.emergency.is_some() || !self.arrivals_stopped(),
+                    "A49: {id} on an ordinary approach while arrivals are stopped"
                 );
                 assert!(
                     approach.lands_ms >= approach.flight.ready_ms,
@@ -2415,9 +2519,15 @@ impl Airport {
     /// The part of [`Airport::check_invariants`] that the passing of time
     /// alone could break (A8, A10, A12).
     fn check_clock_rules(&self) {
+        // A49
         assert!(
-            self.ground_stops.is_empty() || self.runways.iter().all(|r| r.approaches.is_empty()),
-            "A38: an approach during a ground stop"
+            !self.arrivals_stopped()
+                || self
+                    .runways
+                    .iter()
+                    .flat_map(|r| &r.approaches)
+                    .all(|a| a.flight.emergency.is_some()),
+            "A49: an ordinary approach while arrivals are stopped"
         );
         // A8, A38, A42
         for (r, runway) in self.runways.iter().enumerate() {
@@ -2574,8 +2684,8 @@ pub struct Snapshot {
     pub now_ms: Ms,
     /// The current wind.
     pub wind: Wind,
-    /// Reasons for the ground stops in force; empty when movements may run.
-    pub ground_stops: Vec<Reason>,
+    /// The ground stops in force; empty when movements may run.
+    pub ground_stops: Vec<GroundStopSnapshot>,
     /// Every runway, in configuration order.
     pub runways: Vec<RunwaySnapshot>,
     /// Waiting flights, front of the queue first.
@@ -2587,6 +2697,15 @@ pub struct Snapshot {
     pub stats: Stats,
     /// The state fingerprint as 16 hexadecimal digits.
     pub fingerprint: String,
+}
+
+/// One ground stop in a [`Snapshot`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroundStopSnapshot {
+    /// Why movements are stopped.
+    pub reason: Reason,
+    /// Which movements are stopped.
+    pub scope: StopScope,
 }
 
 /// One runway in a [`Snapshot`].

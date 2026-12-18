@@ -52,6 +52,37 @@ pub enum Reason {
     Other,
 }
 
+/// Which movements a ground stop halts. An emergency may land during any
+/// stop.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum StopScope {
+    /// Landings, take-offs and pushbacks.
+    #[default]
+    All,
+    /// Landings only: approaches are broken off and none start.
+    Arrivals,
+    /// Take-offs and pushbacks only: departures wait, at their gates if
+    /// they have not left them.
+    Departures,
+}
+
+impl StopScope {
+    /// Whether this stop halts ordinary landings.
+    #[must_use]
+    pub fn stops_arrivals(self) -> bool {
+        matches!(self, Self::All | Self::Arrivals)
+    }
+
+    /// Whether this stop halts take-offs and pushbacks.
+    #[must_use]
+    pub fn stops_departures(self) -> bool {
+        matches!(self, Self::All | Self::Departures)
+    }
+}
+
 /// The two levels of declared emergency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -146,10 +177,14 @@ pub enum Command {
         #[serde(default)]
         gust_kt: Option<u16>,
     },
-    /// No movements at all until lifted.
+    /// Halts the movements `scope` covers until lifted. Stopping again for
+    /// the same reason with another scope replaces the scope.
     GroundStop {
         /// Why movements are stopped; lifting names the same reason.
         reason: Reason,
+        /// Which movements stop: all of them unless given.
+        #[serde(default)]
+        scope: StopScope,
     },
     /// Lifts the ground stop made for `reason`.
     LiftGroundStop {
@@ -391,12 +426,16 @@ pub enum Output {
         #[serde(default)]
         gust_kt: Option<u16>,
     },
-    /// All movements stopped.
+    /// The movements `scope` covers stopped, or a stop for the same reason
+    /// changed its scope.
     GroundStopStarted {
         /// When the stop began.
         at_ms: Ms,
         /// Why movements stopped.
         reason: Reason,
+        /// Which movements stopped.
+        #[serde(default)]
+        scope: StopScope,
     },
     /// A plane clear of the runway was given a gate and starts to taxi
     /// there.

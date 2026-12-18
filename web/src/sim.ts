@@ -19,6 +19,7 @@ export function parseSeed(text: string): bigint | undefined {
 export type Reason = "maintenance" | "storm" | "curfew" | "incident" | "other";
 export type RunwayMode = "mixed" | "landings" | "take_offs";
 export type Emergency = "pan_pan" | "mayday";
+export type StopScope = "all" | "arrivals" | "departures";
 
 export interface RunwayConfig {
   low: string;
@@ -81,7 +82,7 @@ export type Output =
   | { type: "runway_inspection"; runway: string; from_ms: number; until_ms: number }
   | { type: "active_runways"; at_ms: number; runways: string[] }
   | { type: "wind_changed"; at_ms: number; direction_deg: number; speed_kt: number; gust_kt?: number | null }
-  | { type: "ground_stop_started"; at_ms: number; reason: Reason }
+  | { type: "ground_stop_started"; at_ms: number; reason: Reason; scope: StopScope }
   | { type: "ground_stop_lifted"; at_ms: number; reason: Reason; clear: boolean }
   | { type: "gate_assigned"; flight: string; terminal: string; gate: number; at_ms: number; parks_ms: number }
   | { type: "parked"; flight: string; terminal: string; gate: number; at_ms: number }
@@ -107,7 +108,7 @@ export interface Stats {
 export interface Snapshot {
   now_ms: number;
   wind: { direction_deg: number; speed_kt: number; gust_kt?: number | null };
-  ground_stops: Reason[];
+  ground_stops: { reason: Reason; scope: StopScope }[];
   runways: {
     name: string;
     active_end: string | null;

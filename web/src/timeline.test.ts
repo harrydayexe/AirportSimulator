@@ -173,17 +173,17 @@ test("a zero-length band is dropped", () => {
 test("ground stops become stop bands", () => {
   const t = timeline(
     [
-      { type: "ground_stop_started", at_ms: 10, reason: "storm" },
-      { type: "ground_stop_started", at_ms: 15, reason: "curfew" },
+      { type: "ground_stop_started", at_ms: 10, reason: "storm", scope: "all" },
+      { type: "ground_stop_started", at_ms: 15, reason: "curfew", scope: "all" },
       { type: "ground_stop_lifted", at_ms: 20, reason: "storm", clear: false },
       { type: "ground_stop_lifted", at_ms: 30, reason: "curfew", clear: true },
-      { type: "ground_stop_started", at_ms: 60, reason: "incident" },
+      { type: "ground_stop_started", at_ms: 60, reason: "incident", scope: "arrivals" },
     ],
     100,
   );
   expect(t.stops.map((b) => [b.fromMs, b.toMs, b.label])).toEqual([
     [10, 30, "ground stop: storm"],
-    [60, 100, "ground stop: incident"],
+    [60, 100, "ground stop: incident, arrivals only"],
   ]);
 });
 

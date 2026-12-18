@@ -81,6 +81,8 @@ pub struct GroundModel {
     modes: Vec<RunwayMode>,
     /// Flights that have declared an emergency, which may use any runway.
     emergencies: BTreeSet<String>,
+    /// Whether a ground stop halts departures, so none pushes back (AL10).
+    pub departures_stopped: bool,
 }
 
 impl GroundModel {
@@ -97,6 +99,7 @@ impl GroundModel {
             leaving: None,
             modes: config.runways.iter().map(|r| r.mode).collect(),
             emergencies: BTreeSet::new(),
+            departures_stopped: false,
         })
     }
 
@@ -443,8 +446,8 @@ impl GroundModel {
                 else {
                     return Err("pushed back from no stand".into());
                 };
-                if *at_ms < leaves_ms {
-                    return Err("pushed back early".into());
+                if *at_ms < leaves_ms || self.departures_stopped {
+                    return Err("pushed back early, or while departures are stopped".into());
                 }
                 let left = self.leaving.take();
                 if gate.is_some() != (left.as_deref() == Some(flight.as_str())) {
@@ -561,7 +564,9 @@ impl GroundModel {
             let (departure, ty) = self.departures[&id];
             let can_go = self.best_runway(ty, (0, 0), active, &id).is_some();
             match departure {
-                Departure::Stand { leaves_ms, .. } if leaves_ms <= clock && can_go => {
+                Departure::Stand { leaves_ms, .. }
+                    if leaves_ms <= clock && can_go && !self.departures_stopped =>
+                {
                     return Err(format!("{id} still at its stand with a runway to go to"));
                 }
                 Departure::Runway {

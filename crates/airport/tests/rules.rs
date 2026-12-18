@@ -5,7 +5,7 @@
 use airport::command::{DivertReason, GoAroundReason};
 use airport::{
     Airport, AirportConfig, Command, Emergency, GroundConfig, MS_PER_DAY, MS_PER_HOUR,
-    MS_PER_MINUTE, Ms, Output, Reason, RejectReason, RunwayConfig, RunwayMode,
+    MS_PER_MINUTE, Ms, Output, Reason, RejectReason, RunwayConfig, RunwayMode, StopScope,
 };
 
 fn land(flight: &str, aircraft: &str, earliest_ms: Ms) -> Command {
@@ -552,38 +552,27 @@ fn others_keep_moving_until_they_would_delay_the_emergency() {
 
 #[test]
 fn an_emergency_never_diverts_at_the_hold_limit() {
-    let mut a = demo();
+    // A mayday lands at once and its runway is inspected for three hours:
+    // until 50 000 + 10 800 000 = 10 850 000. NORMAL and PAN wait behind it.
+    let mut config = AirportConfig::single_runway();
+    config.mayday_inspection_ms = 3 * MS_PER_HOUR;
+    config.max_arrival_hold_ms = Some(45 * MS_PER_MINUTE);
+    let mut a = Airport::new(config).unwrap();
     send(
         &mut a,
         &[
-            Command::GroundStop {
-                reason: Reason::Storm,
-            },
+            land("MAYDAY", "A320", 0),
+            emergency("MAYDAY", Emergency::Mayday),
             land("NORMAL", "A320", 0),
             land("PAN", "A320", 0),
             emergency("PAN", Emergency::PanPan),
         ],
     );
     let out = advance(&mut a, 2 * MS_PER_HOUR, MS_PER_MINUTE);
-    assert_eq!(
-        out,
-        [Output::Diverted {
-            flight: "NORMAL".into(),
-            at_ms: 45 * MS_PER_MINUTE,
-            delay_ms: 45 * MS_PER_MINUTE,
-            reason: DivertReason::HoldLimit
-        }]
-    );
+    assert_eq!(diverted(&out), [("NORMAL", 45 * MS_PER_MINUTE)]);
     assert_eq!(a.queue_len(), 1);
     // With no runway it could use, it diverts at once.
-    let out = send(
-        &mut a,
-        &[
-            close("09L", Reason::Storm),
-            close("09R", Reason::Storm),
-            close("18", Reason::Storm),
-        ],
-    );
+    let out = send(&mut a, &[close("09", Reason::Storm)]);
     assert_eq!(diverted(&out), [("PAN", 2 * MS_PER_HOUR)]);
 }
 
@@ -730,8 +719,6 @@ fn overlapping_closures_are_lifted_separately() {
 fn nothing_moves_during_a_ground_stop() {
     let mut a = demo();
     send(&mut a, &[land("A", "A320", 0), land("B", "A320", 0)]);
-    let stop = |reason| Command::GroundStop { reason };
-    let lift = |reason| Command::LiftGroundStop { reason };
     send(&mut a, &[stop(Reason::Storm), stop(Reason::Curfew)]);
     assert_eq!(advance(&mut a, 5 * MS_PER_MINUTE, 1_000), []);
     let out = send(&mut a, &[lift(Reason::Storm)]);
@@ -952,9 +939,7 @@ fn the_fingerprint_covers_the_whole_state() {
         emergency("A", Emergency::PanPan),
         close("18", Reason::Storm),
         wind(90, 1),
-        Command::GroundStop {
-            reason: Reason::Storm,
-        },
+        stop(Reason::Storm),
     ] {
         let mut a = base();
         a.apply(&command);
@@ -1021,7 +1006,11 @@ fn times_past_the_cap_are_rejected() {
 // ---------------------------------------------------------------------------
 
 fn stop(reason: Reason) -> Command {
-    Command::GroundStop { reason }
+    stop_only(reason, StopScope::All)
+}
+
+fn stop_only(reason: Reason, scope: StopScope) -> Command {
+    Command::GroundStop { reason, scope }
 }
 
 fn lift(reason: Reason) -> Command {
@@ -2384,9 +2373,7 @@ fn a_one_hour_stop_on_landings_makes_the_onward_departure_late() {
     let out = send(
         &mut stopped,
         &[
-            Command::GroundStop {
-                reason: Reason::Storm,
-            },
+            stop(Reason::Storm),
             land_then("A", 600_000, "A2", 4_400_000),
         ],
     );
@@ -2886,4 +2873,204 @@ fn bad_or_repeated_mode_commands() {
     ));
     assert_eq!(a.apply(&mode("09", RunwayMode::Mixed)), []);
     assert_eq!(a.snapshot().runways[0].mode, RunwayMode::Mixed);
+}
+
+// ---------------------------------------------------------------------------
+// AL10: stops for arrivals only, departures only, or both.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stopping_arrivals_sends_the_plane_round_but_departures_carry_on() {
+    // A is due at 300 000 and is on approach by 200 000. D, due at the same
+    // time, would have to wait behind A until it turned off at 350 000.
+    // Stopping arrivals sends A round, so D goes on time. A can land again
+    // 12 minutes after going round, at 200 000 + 720 000 = 920 000, and
+    // the stop is lifted before then.
+    let mut a = single();
+    send(
+        &mut a,
+        &[land("A", "A320", 300_000), depart("D", "A320", 300_000)],
+    );
+    advance(&mut a, 200_000, 1_000);
+    let out = send(&mut a, &[stop_only(Reason::Storm, StopScope::Arrivals)]);
+    assert_eq!(went_around(&out), [("A", GoAroundReason::Stopped)]);
+    let mut out = advance(&mut a, 250_000, 1_000);
+    out.extend(send(&mut a, &[lift(Reason::Storm)]));
+    out.extend(advance(&mut a, MS_PER_HOUR, 1_000));
+    assert_eq!(
+        movements(&out),
+        [("D", "09", 300_000), ("A", "09", 920_000)]
+    );
+}
+
+#[test]
+fn stopped_arrivals_hold_and_divert_only_at_their_limit() {
+    // The runways can still be used, so A holds until 45 minutes after the
+    // time it asked for rather than diverting at once.
+    let mut a = demo();
+    send(
+        &mut a,
+        &[
+            stop_only(Reason::Storm, StopScope::Arrivals),
+            land("A", "A320", 0),
+        ],
+    );
+    let out = advance(&mut a, 44 * MS_PER_MINUTE, 1_000);
+    assert_eq!(diverted(&out), []);
+    let out = advance(&mut a, 46 * MS_PER_MINUTE, 1_000);
+    assert_eq!(diverted(&out), [("A", 45 * MS_PER_MINUTE)]);
+}
+
+#[test]
+fn stopping_departures_lets_arrivals_land() {
+    // A lands on time at 300 000 and is clear at 350 000. D waits until the
+    // stop is lifted at 600 000 and goes then.
+    let mut a = single();
+    send(
+        &mut a,
+        &[
+            stop_only(Reason::Curfew, StopScope::Departures),
+            land("A", "A320", 300_000),
+            depart("D", "A320", 300_000),
+        ],
+    );
+    let mut out = advance(&mut a, 600_000, 1_000);
+    out.extend(send(&mut a, &[lift(Reason::Curfew)]));
+    out.extend(advance(&mut a, MS_PER_HOUR, 1_000));
+    assert_eq!(
+        movements(&out),
+        [("A", "09", 300_000), ("D", "09", 600_000)]
+    );
+    assert_eq!(went_around(&out), []);
+}
+
+#[test]
+fn an_emergency_lands_during_any_stop_and_keeps_its_approach() {
+    // E (pan-pan) and N both ask for 300 000; N is 78 833 behind E, due at
+    // 378 833. At 250 000 both are on approach: E since 142 335 and N since
+    // 221 168. Stopping everything sends N round, but E lands on time.
+    let mut a = single();
+    send(
+        &mut a,
+        &[
+            land("E", "A320", 300_000),
+            land("N", "A320", 300_000),
+            emergency("E", Emergency::PanPan),
+        ],
+    );
+    advance(&mut a, 250_000, 1_000);
+    assert_eq!(a.approach_count(), 2);
+    let out = send(&mut a, &[stop(Reason::Storm)]);
+    assert_eq!(went_around(&out), [("N", GoAroundReason::Stopped)]);
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(movements(&out), [("E", "09", 300_000)]);
+
+    // And one that declares while the stop is in force lands too: its
+    // approach starts as it declares, at 3 600 000, and takes 157 665 ms.
+    let out = send(&mut a, &[emergency("N", Emergency::PanPan)]);
+    assert_eq!(out.len(), 1);
+    let out = advance(&mut a, 2 * MS_PER_HOUR, 1_000);
+    assert_eq!(movements(&out), [("N", "09", 3_757_665)]);
+}
+
+#[test]
+fn a_new_scope_for_the_same_reason_replaces_the_old_one() {
+    let mut a = single();
+    let out = send(&mut a, &[stop_only(Reason::Storm, StopScope::Arrivals)]);
+    assert_eq!(
+        out,
+        [Output::GroundStopStarted {
+            at_ms: 0,
+            reason: Reason::Storm,
+            scope: StopScope::Arrivals
+        }]
+    );
+    assert_no_trace(&mut a, &stop_only(Reason::Storm, StopScope::Arrivals));
+    let out = send(&mut a, &[stop_only(Reason::Storm, StopScope::Departures)]);
+    assert_eq!(
+        out,
+        [Output::GroundStopStarted {
+            at_ms: 0,
+            reason: Reason::Storm,
+            scope: StopScope::Departures
+        }]
+    );
+    let stops = a.snapshot().ground_stops;
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0].scope, StopScope::Departures);
+    let out = send(&mut a, &[lift(Reason::Storm)]);
+    assert_eq!(
+        out,
+        [Output::GroundStopLifted {
+            at_ms: 0,
+            reason: Reason::Storm,
+            clear: true
+        }]
+    );
+}
+
+#[test]
+fn a_stop_without_a_scope_stops_everything() {
+    let command: Command =
+        serde_json::from_str(r#"{"type": "ground_stop", "reason": "storm"}"#).unwrap();
+    assert_eq!(command, stop(Reason::Storm));
+}
+
+/// One gate at (700, 0), turned round in ten minutes.
+fn one_quick_gate() -> Airport {
+    let mut config = AirportConfig::new(
+        "Gated",
+        vec![RunwayConfig::new("09", "27", 90, 3_500).at(0, 0)],
+    );
+    config.max_arrival_hold_ms = None;
+    let mut ground = GroundConfig::new(&[(700, 0)], 1);
+    ground.turnaround_ms = 10 * MS_PER_MINUTE;
+    config.ground = Some(ground);
+    Airport::new(config).unwrap()
+}
+
+#[test]
+fn stopping_departures_keeps_planes_at_their_gates_so_arrivals_wait() {
+    // A lands at 0, is clear at 50 000 and parks at gate 1 after a 700 m
+    // taxi of 90 713 ms, at 140 713. Its turnaround ends at 740 713, when
+    // it would leave as A2 and free the gate before B is clear at
+    // 1 050 000. With departures stopped, A2 stays at the gate, so B waits.
+    // Lifting the stop at 2 000 000 lets A2 push back and B take the gate,
+    // parking at 2 090 713.
+    let mut free = one_quick_gate();
+    send(
+        &mut free,
+        &[land_then("A", 0, "A2", 0), land("B", "A320", 1_000_000)],
+    );
+    let out = advance(&mut free, 2 * MS_PER_HOUR, 60_000);
+    assert!(ground_events(&out).contains(&("B", "gate 1".into(), 1_050_000)));
+
+    let mut a = one_quick_gate();
+    send(
+        &mut a,
+        &[
+            stop_only(Reason::Storm, StopScope::Departures),
+            land_then("A", 0, "A2", 0),
+            land("B", "A320", 1_000_000),
+        ],
+    );
+    let mut out = advance(&mut a, 2_000_000, 60_000);
+    out.extend(send(&mut a, &[lift(Reason::Storm)]));
+    out.extend(advance(&mut a, 2 * MS_PER_HOUR, 60_000));
+    let events: Vec<(&str, String, Ms)> = ground_events(&out).into_iter().take(6).collect();
+    let expected: Vec<(&str, String, Ms)> = vec![
+        ("A", "gate 1".into(), 50_000),
+        ("A", "parked 1".into(), 140_713),
+        ("B", "waiting".into(), 1_050_000),
+        ("A", "left 1".into(), 2_000_000),
+        ("B", "gate 1".into(), 2_000_000),
+        ("B", "parked 1".into(), 2_090_713),
+    ];
+    assert_eq!(events, expected);
+    // A2 starts up for 240 000 ms and taxis 2 450 m to the 09 threshold in
+    // 317 495 ms. It was due there at 557 495 and leaves 2 000 000 late.
+    assert_eq!(
+        onward_times(&out, "A2"),
+        (2_000_000, 2_557_495, 2_557_495, 2_000_000)
+    );
 }

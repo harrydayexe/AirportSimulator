@@ -29,7 +29,7 @@ pub const MS_PER_HOUR: Ms = 3_600_000;
 /// Milliseconds in one day.
 pub const MS_PER_DAY: Ms = 24 * MS_PER_HOUR;
 
-pub use command::{Command, Emergency, Output, Reason, RejectReason, RunwayMode};
+pub use command::{Command, Emergency, Output, Reason, RejectReason, RunwayMode, StopScope};
 pub use config::{AirportConfig, ConfigError, GroundConfig, RunwayConfig, Terminal};
 pub use separation::gap_ms;
 pub use state::{Airport, Snapshot};

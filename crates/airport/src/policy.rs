@@ -1,7 +1,7 @@
 //! Small generators of commands for things that follow a schedule: curfew,
 //! maintenance and wind. These were the "policies" of the old calculator.
 
-use crate::command::{Command, Reason};
+use crate::command::{Command, Reason, StopScope};
 use crate::scenario::Timed;
 use crate::{MS_PER_DAY, Ms};
 
@@ -34,7 +34,10 @@ pub fn curfew(start_of_day_ms: Ms, end_of_day_ms: Ms, until_ms: Ms) -> Vec<Timed
     while start < until_ms {
         commands.push(Timed {
             at_ms: start,
-            command: Command::GroundStop { reason },
+            command: Command::GroundStop {
+                reason,
+                scope: StopScope::All,
+            },
         });
         commands.push(Timed {
             at_ms: start + length,

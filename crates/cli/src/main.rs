@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use host::DemoOptions;
 use host::airport::command::DivertReason;
 use host::airport::scenario::RunResult;
-use host::airport::{Output, RunwayMode};
+use host::airport::{Output, RunwayMode, StopScope};
 use host::faults::Level;
 use host::mistakes::Switches;
 use host::run::Report;
@@ -730,9 +730,19 @@ fn describe(output: &Output) -> Option<String> {
             clock(*at_ms),
             gust_kt.map_or_else(String::new, |gust| format!(" gusting {gust}"))
         ),
-        Output::GroundStopStarted { at_ms, reason } => {
-            format!("{} ground stop: {reason:?}", clock(*at_ms))
-        }
+        Output::GroundStopStarted {
+            at_ms,
+            reason,
+            scope,
+        } => format!(
+            "{} ground stop{}: {reason:?}",
+            clock(*at_ms),
+            match scope {
+                StopScope::All => "",
+                StopScope::Arrivals => " for arrivals",
+                StopScope::Departures => " for departures",
+            }
+        ),
         Output::GroundStopLifted {
             at_ms,
             reason,
@@ -1311,6 +1321,14 @@ mod tests {
             })
             .contains("still closed")
         );
+        assert_eq!(
+            line(Output::GroundStopStarted {
+                at_ms: 0,
+                reason: Reason::Curfew,
+                scope: StopScope::Departures,
+            }),
+            "00:00:00 ground stop for departures: Curfew"
+        );
         assert!(
             line(Output::GroundStopLifted {
                 at_ms: 0,
@@ -1456,6 +1474,7 @@ mod tests {
             Output::GroundStopStarted {
                 at_ms: 0,
                 reason: Reason::Storm,
+                scope: StopScope::All,
             },
         ] {
             assert!(line(output).starts_with("00:00:00 "));

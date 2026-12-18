@@ -41,7 +41,7 @@ use airport::rng::Rng;
 use airport::scenario::{Scenario, Timed, run, script};
 use airport::{
     Airport, AirportConfig, Command, Emergency, GroundConfig, MS_PER_HOUR, MS_PER_MINUTE, Ms,
-    Output, Reason, RunwayConfig, RunwayMode, policy,
+    Output, Reason, RunwayConfig, RunwayMode, StopScope, policy,
 };
 
 const MODES: [RunwayMode; 3] = [
@@ -49,6 +49,8 @@ const MODES: [RunwayMode; 3] = [
     RunwayMode::Landings,
     RunwayMode::TakeOffs,
 ];
+
+const SCOPES: [StopScope; 3] = [StopScope::All, StopScope::Arrivals, StopScope::Departures];
 
 const REASONS: [Reason; 5] = [
     Reason::Maintenance,
@@ -251,7 +253,10 @@ fn disruption(
                 gust_kt: (rng.below(3) == 0).then(|| speed_kt + below::<u16>(rng, 15)),
             }
         }
-        6 => Command::GroundStop { reason },
+        6 => Command::GroundStop {
+            reason,
+            scope: SCOPES[index(rng, SCOPES.len())],
+        },
         7 => Command::LiftGroundStop { reason },
         10 => Command::SetRunwayMode {
             runway: if rng.below(2) == 0 {
@@ -885,6 +890,17 @@ fn check_ends(
     Ok(())
 }
 
+/// AL10: whether ordinary landings, and take-offs, may go under `stops`.
+fn free_to_go(stops_in_force: &BTreeMap<Reason, StopScope>) -> (bool, bool) {
+    let arrivals = !stops_in_force
+        .values()
+        .any(|s| matches!(s, StopScope::All | StopScope::Arrivals));
+    let departures = !stops_in_force
+        .values()
+        .any(|s| matches!(s, StopScope::All | StopScope::Departures));
+    (arrivals, departures)
+}
+
 /// Every command a scenario sent, with the outputs it produced.
 type Steps<'a> = [(&'a Command, Vec<Output>)];
 
@@ -915,8 +931,11 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
     let mut wind: (u16, u16, Option<u16>) = (0, 0, None);
     let mut ground = GroundModel::new(config);
     let mut runway_modes: Vec<RunwayMode> = config.runways.iter().map(|r| r.mode).collect();
-    let mut ground_stopped = false;
-    let mut ground_clear_since: Ms = 0;
+    // AL10: the stops in force, and when landings and take-offs were last
+    // free to go again.
+    let mut stops_in_force: BTreeMap<Reason, StopScope> = BTreeMap::new();
+    let mut arrivals_clear_since: Ms = 0;
+    let mut departures_clear_since: Ms = 0;
     let mut flights: BTreeMap<&str, FlightRecord> = BTreeMap::new();
     let mut clock: Ms = 0;
     // The last step that changed which runways may be used, or how.
@@ -1149,7 +1168,8 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     if !record.landing || record.ended != 0 || record.approach.is_some() {
                         fail("approach by a flight that cannot start one", output);
                     }
-                    if !active.contains(runway) || ground_stopped {
+                    let arrivals_stopped = !free_to_go(&stops_in_force).0;
+                    if !active.contains(runway) || arrivals_stopped && record.emergency.is_none() {
                         fail("approach to a runway not in use", output);
                     }
                     let r = config.runway_index(runway).unwrap();
@@ -1193,6 +1213,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         fail("went around from another runway, or in the past", output);
                     }
                     record.went_around_ms = Some(*at_ms);
+                    let ordinary = record.emergency.is_none();
                     let r = config.runway_index(runway).unwrap();
                     let emergency_waiting = flights
                         .values()
@@ -1202,7 +1223,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         GoAroundReason::RunwayChanged => {
                             last_disruption == Some(step) && runways[r].open_since.is_some()
                         }
-                        GoAroundReason::Stopped => ground_stopped,
+                        GoAroundReason::Stopped => ordinary && !free_to_go(&stops_in_force).0,
                         GoAroundReason::Emergency => emergency_waiting,
                         GoAroundReason::Inspection => {
                             matches!(command, Command::DeclareEmergency { .. })
@@ -1314,14 +1335,50 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     active.clone_from(runways);
                     last_disruption = Some(step);
                 }
-                Output::GroundStopStarted { .. } => {
-                    ground_stopped = true;
+                Output::GroundStopStarted {
+                    at_ms,
+                    reason,
+                    scope,
+                } => {
+                    let asked = matches!(
+                        command,
+                        Command::GroundStop { reason: r, scope: s } if r == reason && s == scope
+                    );
+                    if !asked || stops_in_force.insert(*reason, *scope) == Some(*scope) {
+                        fail("ground stop started without being asked", output);
+                    }
+                    let (arrivals, departures) = free_to_go(&stops_in_force);
+                    if arrivals {
+                        arrivals_clear_since = arrivals_clear_since.max(*at_ms);
+                    }
+                    if departures {
+                        departures_clear_since = departures_clear_since.max(*at_ms);
+                    }
+                    if let Some(model) = &mut ground {
+                        model.departures_stopped = !departures;
+                    }
                     last_disruption = Some(step);
                 }
-                Output::GroundStopLifted { at_ms, clear, .. } => {
-                    if *clear {
-                        ground_stopped = false;
-                        ground_clear_since = *at_ms;
+                Output::GroundStopLifted {
+                    at_ms,
+                    reason,
+                    clear,
+                } => {
+                    let (arrivals_before, departures_before) = free_to_go(&stops_in_force);
+                    if stops_in_force.remove(reason).is_none()
+                        || *clear != stops_in_force.is_empty()
+                    {
+                        fail("lifted a stop not in force, or wrongly clear", output);
+                    }
+                    let (arrivals, departures) = free_to_go(&stops_in_force);
+                    if arrivals && !arrivals_before {
+                        arrivals_clear_since = *at_ms;
+                    }
+                    if departures && !departures_before {
+                        departures_clear_since = *at_ms;
+                    }
+                    if let Some(model) = &mut ground {
+                        model.departures_stopped = !departures;
                     }
                     last_disruption = Some(step);
                 }
@@ -1455,7 +1512,13 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         fail("an ordinary take-off from a runway not taking off", output);
                     }
                     // Closures respected.
-                    if ground_stopped || *at_ms < ground_clear_since {
+                    let (arrivals_free, departures_free) = free_to_go(&stops_in_force);
+                    let held = if landing {
+                        emergency.is_none() && (!arrivals_free || *at_ms < arrivals_clear_since)
+                    } else {
+                        !departures_free || *at_ms < departures_clear_since
+                    };
+                    if held {
                         fail("moved during a ground stop", output);
                     }
                     match runways[r].open_since {
@@ -1594,7 +1657,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                             .max(back_ms)
                             .max(taxied_ready.unwrap_or(0))
                             .max(declared_ms + flying)
-                            .max(ground_clear_since + flying)
+                            .max(if landing { 0 } else { departures_clear_since })
                             .max(own.open_since.unwrap_or(0) + flying)
                             .max(own.inspection_until);
                         // Every movement that could have held it back, except
@@ -1870,6 +1933,7 @@ fn time_in_a_script_only_moves_forward() {
             .map(|_| Timed {
                 at_ms: rng.below(10 * MS_PER_HOUR),
                 command: Command::GroundStop {
+                    scope: StopScope::All,
                     reason: Reason::Other,
                 },
             })
@@ -1990,7 +2054,10 @@ fn no_command_can_crash_the_airport() {
                         _ => below(&mut rng, u64::from(MAX_GATES) + 2),
                     },
                 },
-                _ if rng.below(2) == 0 => Command::GroundStop { reason },
+                _ if rng.below(2) == 0 => Command::GroundStop {
+                    reason,
+                    scope: SCOPES[index(&mut rng, SCOPES.len())],
+                },
                 _ => Command::LiftGroundStop { reason },
             };
             let unknown_aircraft = matches!(

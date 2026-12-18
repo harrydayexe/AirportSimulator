@@ -270,6 +270,7 @@ mod tests {
             at_ms: 25,
             command: Command::GroundStop {
                 reason: crate::Reason::Storm,
+                scope: crate::StopScope::All,
             },
         };
         assert_eq!(
