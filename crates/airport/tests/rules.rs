@@ -3378,3 +3378,58 @@ fn conditions_are_read_from_json() {
     .unwrap();
     assert_eq!(command, conditions(Visibility::Low, Surface::Wet));
 }
+
+/// Plays the case of a plane an emergency sends round that then declares a
+/// pan-pan, with the clock ticking every `step`.
+fn sent_round_short_of_fuel(step: Ms) -> Vec<Output> {
+    let mut config = AirportConfig::single_runway();
+    config.final_approach_nm = 50;
+    let mut a = Airport::new(config).unwrap();
+    send(
+        &mut a,
+        &[
+            land_holding("A", "A320", 1_990_000, 0),
+            land("E", "A320", 2_000_000),
+        ],
+    );
+    let mut out = advance(&mut a, 700_000, step);
+    out.extend(send(&mut a, &[emergency("E", Emergency::PanPan)]));
+    out.extend(advance(&mut a, MS_PER_HOUR, step));
+    out
+}
+
+#[test]
+fn a_plane_sent_round_by_an_emergency_that_declares_is_planned_at_once() {
+    // A 50 nm final at 137 kt takes 50 / 137 h = 1 313 868.6 ms, longer than
+    // going round. A, which cannot hold at all, is on approach from
+    // 1 990 000 - 1 313 869 = 676 131. At 700 000 E declares a pan-pan and
+    // starts its approach at once, landing at 700 000 + 1 313 869 =
+    // 2 013 869, too close ahead of A, which goes round. A is back at
+    // 2 013 869, past its limit, so it declares a pan-pan too. It asked
+    // before E, so it sorts ahead of it, and must still be planned at
+    // 700 000, not whenever the clock next ticks: 3 nm behind E, 78 833 ms,
+    // lands at 2 092 702 on an approach from 2 092 702 - 1 313 869 =
+    // 778 833.
+    for step in [1_000, MS_PER_HOUR] {
+        let out = sent_round_short_of_fuel(step);
+        assert_eq!(went_around(&out), [("A", GoAroundReason::Emergency)]);
+        assert!(out.contains(&Output::EmergencyDeclared {
+            flight: "A".into(),
+            at_ms: 700_000,
+            kind: Emergency::PanPan,
+        }));
+        assert!(
+            out.contains(&Output::ApproachStarted {
+                flight: "A".into(),
+                runway: "09".into(),
+                at_ms: 778_833,
+                lands_ms: 2_092_702,
+            }),
+            "tick {step}: {out:?}"
+        );
+        assert_eq!(
+            movements(&out),
+            [("E", "09", 2_013_869), ("A", "09", 2_092_702)]
+        );
+    }
+}

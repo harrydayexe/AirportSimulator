@@ -155,6 +155,19 @@ impl GroundModel {
         }
     }
 
+    /// Whether a departure `id` of type `ty` heading for `to` on runway `r`
+    /// may carry on there: the runway is in use from the end at `to`, long
+    /// enough, and takes off ordinary flights unless `id` is an emergency.
+    /// One that may not is about to be rerouted, and counts for no runway.
+    fn takes(&self, r: usize, to: Point, id: &str, ty: &AircraftType, active: &[String]) -> bool {
+        active
+            .iter()
+            .any(|end| self.config.runway_index(end) == Some(r))
+            && !self.turned_from(r, to, active)
+            && self.config.runways[r].length_m >= self.length_needed(ty)
+            && (self.emergencies.contains(id) || self.modes[r].allows(false))
+    }
+
     fn free(&self, t: usize) -> Option<u16> {
         (1..=self.open[t]).find(|g| !self.gates.contains_key(&(t, *g)))
     }
@@ -184,9 +197,10 @@ impl GroundModel {
                 let heading = self
                     .departures
                     .iter()
-                    .filter(|(id, (d, _))| {
+                    .filter(|(id, (d, ty))| {
                         id.as_str() != except
-                            && matches!(d, Departure::Runway { runway, .. } if *runway == r)
+                            && matches!(d, Departure::Runway { runway, to, .. }
+                                if *runway == r && self.takes(r, *to, id, ty, active))
                     })
                     .count() as u64;
                 let time = taxi(from, start);

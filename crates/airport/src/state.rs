@@ -1881,6 +1881,19 @@ impl Airport {
         plan
     }
 
+    /// [`committed_plan`](Self::committed_plan) for every runway.
+    fn committed_plans(&self) -> Vec<Vec<Slot>> {
+        let plans: Vec<Vec<Slot>> = (0..self.runways.len())
+            .map(|r| self.committed_plan(r))
+            .collect();
+        assert_eq!(
+            plans.len(),
+            self.config.runways.len(),
+            "A1: committed_plans"
+        );
+        plans
+    }
+
     /// When the last approach to the end runway `r` has turned away from
     /// lands, if one remains: nothing may use the runway before then.
     fn old_end_lands_ms(&self, r: usize) -> Option<Ms> {
@@ -2005,7 +2018,7 @@ impl Airport {
         let limit_ms = floor_ms + self.longest_approach_ms + self.longest_gap_ms;
         let later_ms = floor_ms + self.longest_gap_ms;
         let count = self.runways.len();
-        let mut plan: Vec<Vec<Slot>> = (0..count).map(|r| self.committed_plan(r)).collect();
+        let mut plan = self.committed_plans();
         let mut closed: BTreeSet<(Kind, u16, Option<u8>)> = BTreeSet::new();
         let mut next: Option<Ms> = None;
         let mut note = |at_ms: Ms| next = Some(next.map_or(at_ms, |n: Ms| n.min(at_ms)));
@@ -2076,8 +2089,10 @@ impl Airport {
             match flight.kind {
                 Kind::Arrival => {
                     self.commit(flight, r, t, start_ms.max(floor_ms), out);
-                    if !ordinary {
-                        self.make_way(r, &slot, &mut plan, out);
+                    if !ordinary && self.make_way(key, r, &slot, &mut plan, out) {
+                        (cursor, plan) = (None, self.committed_plans());
+                        closed.clear();
+                        continue;
                     }
                     plan[r].push(Slot {
                         breakable: ordinary,
@@ -2146,8 +2161,19 @@ impl Airport {
 
     /// Every ordinary landing, on runway `r` or one related to it, too close
     /// to the emergency landing `slot` on `r` goes around and leaves the
-    /// plan.
-    fn make_way(&mut self, r: usize, slot: &Slot, plans: &mut [Vec<Slot>], out: &mut Vec<Output>) {
+    /// plan. Returns whether one of them declared a pan-pan that sorts ahead
+    /// of `key`, the emergency's place in the queue: the walk in `schedule`
+    /// has passed that place, so it must start again from the front. Each
+    /// plane declares only once, so that ends.
+    fn make_way(
+        &mut self,
+        key: QueueKey,
+        r: usize,
+        slot: &Slot,
+        plans: &mut [Vec<Slot>],
+        out: &mut Vec<Output>,
+    ) -> bool {
+        let seq_before = self.next_seq;
         assert!(
             r < self.runways.len() && plans.len() == self.runways.len(),
             "make_way: runway {r} of {} plans",
@@ -2170,6 +2196,11 @@ impl Airport {
             assert_eq!(plans[c].len() + 1, before, "make_way: {id} not in the plan");
             self.go_around(c, &id, GoAroundReason::Emergency, out);
         }
+        assert!(
+            self.queue.keys().all(|k| k.seq < self.next_seq),
+            "make_way: a queued seq not yet handed out"
+        );
+        self.queue.range(..key).any(|(k, _)| k.seq >= seq_before)
     }
 
     /// The moment an ordinary arrival gives up waiting, if there is one

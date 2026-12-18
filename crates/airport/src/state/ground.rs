@@ -755,20 +755,24 @@ impl Airport {
             })
             .map(|(key, _)| *key)
             .collect();
-        let now_ms = self.now_ms;
-        for key in stranded {
-            let flight = &self.queue[&key];
+        // None is counted among the departures heading for a runway while
+        // the others choose, whatever their order in the queue.
+        for key in &stranded {
+            let flight = self.queue.get_mut(key).expect("reroute: key just read");
             let from = match flight.route {
                 Route::Runway { to_m, .. } => to_m,
                 Route::Waiting { at_m } => at_m,
                 Route::Any => unreachable!("reroute: a flight with any runway"),
             };
+            flight.route = Route::Waiting { at_m: from };
+        }
+        let now_ms = self.now_ms;
+        for key in stranded {
+            let flight = &self.queue[&key];
+            let Route::Waiting { at_m: from } = flight.route else {
+                unreachable!("reroute: {} stranded but not waiting", flight.id);
+            };
             let (aircraft, emergency) = (flight.aircraft, flight.emergency.is_some());
-            // Not counted among the departures already heading for a runway.
-            self.queue
-                .get_mut(&key)
-                .expect("reroute: key just read")
-                .route = Route::Waiting { at_m: from };
             let choice = self.choose_runway(aircraft, from, emergency);
             let flight = &self.queue[&key];
             assert!(
