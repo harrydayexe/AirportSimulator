@@ -17,6 +17,7 @@ pub mod session;
 pub mod stats;
 pub mod surprise;
 pub mod track;
+pub mod view;
 
 pub use preset::Preset;
 pub use scene::Scene;

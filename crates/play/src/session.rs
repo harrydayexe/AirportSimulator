@@ -15,6 +15,7 @@ use crate::preset::Preset;
 use crate::scene::Scene;
 use crate::stats::{History, SAMPLE_MS, Stats, Tally};
 use crate::surprise::{SurpriseLevel, Surprises};
+use crate::view::{Airfield, Layout};
 
 /// The longest real time one tick counts, so a tab back from the
 /// background does not jump hours.
@@ -663,6 +664,18 @@ impl Session {
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
         self.airport.snapshot()
+    }
+
+    /// The fixed layout of the scene.
+    #[must_use]
+    pub fn layout(&self) -> Layout {
+        Layout::of(self.planner.scene())
+    }
+
+    /// The airfield as it is now.
+    #[must_use]
+    pub fn airfield(&self) -> Airfield {
+        Airfield::of(&self.airport.snapshot())
     }
 
     /// The stats panel.
