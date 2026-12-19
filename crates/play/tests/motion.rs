@@ -1,0 +1,320 @@
+//! P4: the motion planner against scripted runs, with expected positions
+//! worked out by hand from the presets' layouts rather than from the
+//! planner's own geometry.
+
+use airport::command::{Command, Onward, Output, Reason, StopScope};
+use airport::{Airport, Ms};
+use play::Preset;
+use play::motion::{FrameColumns, Planner};
+use play::scene::Scene;
+use play::track::Phase;
+
+/// An airport and a planner fed together, as the session feeds them.
+struct Rig {
+    airport: Airport,
+    planner: Planner,
+    outputs: Vec<Output>,
+    clock: Ms,
+}
+
+impl Rig {
+    fn new(preset: Preset) -> Self {
+        let config = preset.config();
+        let scene = Scene::new(&config, preset.stand_cap());
+        let airport = Airport::new(config.clone()).unwrap();
+        let modes = config.runways.iter().map(|r| r.mode).collect();
+        let planner = Planner::new(scene, 7, &airport.active_runways(), modes);
+        Self {
+            airport,
+            planner,
+            outputs: Vec::new(),
+            clock: 0,
+        }
+    }
+
+    fn feed(&mut self, outputs: Vec<Output>) {
+        for output in &outputs {
+            self.planner.observe_output(output);
+        }
+        self.outputs.extend(outputs);
+    }
+
+    fn to(&mut self, now_ms: Ms) {
+        self.clock = self.clock.max(now_ms);
+        let now_ms = self.clock;
+        let outputs = self.airport.apply(&Command::AdvanceTime { now_ms });
+        self.feed(outputs);
+        self.planner.settle(now_ms);
+        self.planner.check_invariants(&self.airport.snapshot());
+    }
+
+    fn send(&mut self, at_ms: Ms, command: &Command) {
+        self.to(at_ms);
+        self.planner.observe_command(at_ms, command);
+        let outputs = self.airport.apply(command);
+        self.feed(outputs);
+        self.planner.settle(at_ms);
+        self.planner.check_invariants(&self.airport.snapshot());
+    }
+
+    /// Where aircraft `id` is at `t`, which advances the clock to `t` if
+    /// it is behind.
+    fn at(&mut self, id: u32, t: Ms) -> (i32, i32, i32, Phase) {
+        self.to(t);
+        let mut columns = FrameColumns::default();
+        self.planner.frame(t, &mut columns);
+        let row = columns
+            .ids
+            .iter()
+            .position(|i| *i == id)
+            .expect("aircraft in the frame");
+        let phase = Phase::ALL[usize::from(columns.phase[row])];
+        (columns.x[row], columns.y[row], columns.z[row], phase)
+    }
+
+    fn find<T>(&self, pick: impl Fn(&Output) -> Option<T>) -> T {
+        self.outputs
+            .iter()
+            .find_map(pick)
+            .expect("the output happened")
+    }
+}
+
+fn landing(flight: &str, earliest_ms: Ms) -> Command {
+    Command::RequestLanding {
+        flight: flight.into(),
+        aircraft: "A320".into(),
+        earliest_ms,
+        onward: None,
+        hold_ms: None,
+    }
+}
+
+fn near(actual: (i32, i32, i32), expected: (i32, i32, i32)) -> bool {
+    (actual.0 - expected.0).abs() <= 2
+        && (actual.1 - expected.1).abs() <= 2
+        && (actual.2 - expected.2).abs() <= 2
+}
+
+#[test]
+fn one_arrival_flies_lands_and_taxis_to_its_gate() {
+    let mut rig = Rig::new(Preset::SingleRunway);
+    assert_eq!(rig.airport.active_runways(), ["09"]);
+    // Held by a stop on arrivals from the time it asks for, 1 minute, until
+    // 10 minutes: three turns of its 3-minute orbit, so back at the fix.
+    rig.send(
+        0,
+        &Command::GroundStop {
+            reason: Reason::Other,
+            scope: StopScope::Arrivals,
+        },
+    );
+    rig.send(0, &landing("BAW1", 60_000));
+    let id = rig.planner.id_of("BAW1").unwrap();
+    assert_eq!(rig.at(id, 300_000).3, Phase::Holding);
+    rig.send(
+        600_000,
+        &Command::LiftGroundStop {
+            reason: Reason::Other,
+        },
+    );
+    rig.to(600_001);
+    // 6 nm at 137 kt is 157 665 ms.
+    let (at, lands) = rig.find(|o| match o {
+        Output::ApproachStarted {
+            at_ms, lands_ms, ..
+        } => Some((*at_ms, *lands_ms)),
+        _ => None,
+    });
+    assert_eq!((at, lands), (600_000, 757_665));
+    // The fix of 09 is 6 nm = 11 112 m west of the threshold at
+    // (-1 600 m, 0), on a 3-degree glide: 11 112 x 0.0524 = 582.2 m up.
+    let (x, y, z, phase) = rig.at(id, 600_000);
+    assert_eq!((x, y, z, phase), (-127_120, 0, 5_822, Phase::Approach));
+    // Halfway down final, the blend is long over: halfway from the fix to
+    // the threshold, and half as high.
+    let (x, y, z, phase) = rig.at(id, 600_000 + 78_832);
+    assert!(near((x, y, z), (-71_560, 0, 2_911)), "{x} {y} {z}");
+    assert_eq!(phase, Phase::Approach);
+    let (x, y, z, _) = rig.at(id, lands);
+    assert_eq!((x, y, z), (-16_000, 0, 0));
+    let vacated = rig.find(|o| match o {
+        Output::Landed { vacated_ms, .. } => Some(*vacated_ms),
+        _ => None,
+    });
+    // Slowing evenly to a stop at the centre: halfway in time, three
+    // quarters of the 1 600 m from the threshold.
+    let (x, y, z, phase) = rig.at(id, u64::midpoint(lands, vacated));
+    assert_eq!(phase, Phase::Rollout);
+    assert!(near((x, y, z), (-4_000, 0, 0)), "{x}");
+    // Clear at the runway's centre, then 900 m south to the terminal at
+    // 15 kt: 900 x 3 600 000 / (15 x 1 852) = 116 630.6, so 116 631 ms.
+    let (x, y, z, _) = rig.at(id, vacated);
+    assert_eq!((x, y, z), (0, 0, 0));
+    let parks = rig.find(|o| match o {
+        Output::GateAssigned { parks_ms, gate, .. } => Some((*parks_ms, *gate)),
+        _ => None,
+    });
+    assert_eq!(parks, (vacated + 116_631, 1));
+    // The path is 900 m south, 60 m on down the pier and 50 m across to
+    // gate 1: 1 010 m. Halfway in time is 505 m along, still going south.
+    let (x, y, _, phase) = rig.at(id, vacated + 116_631 / 2);
+    assert!(near((x, y, 0), (0, -5_050, 0)), "{x} {y}");
+    assert_eq!(phase, Phase::TaxiIn);
+    let (x, y, z, phase) = rig.at(id, parks.0);
+    assert_eq!((x, y, z, phase), (-500, -9_600, 0, Phase::AtGate));
+}
+
+#[test]
+fn a_go_around_from_a_closure_is_continuous_and_lands_later() {
+    let mut rig = Rig::new(Preset::ParallelsAndCrossing);
+    rig.send(0, &landing("BAW1", 600_000));
+    let id = rig.planner.id_of("BAW1").unwrap();
+    // On final from 442 335 ms, to land at 600 000 ms.
+    let mut last = rig.at(id, 499_000);
+    let runway = rig.find(|o| match o {
+        Output::ApproachStarted { runway, .. } => Some(runway.clone()),
+        _ => None,
+    });
+    rig.send(
+        500_000,
+        &Command::CloseRunway {
+            runway,
+            reason: Reason::Incident,
+            reopens_ms: 1_200_000,
+        },
+    );
+    rig.to(500_001);
+    assert!(
+        rig.outputs
+            .iter()
+            .any(|o| matches!(o, Output::WentAround { .. }))
+    );
+    let mut phases = Vec::new();
+    for t in (499_250..2_500_000).step_by(250) {
+        if rig
+            .outputs
+            .iter()
+            .any(|o| matches!(o, Output::Landed { .. }))
+        {
+            break;
+        }
+        let now = rig.at(id, t);
+        let moved = i64::from(now.0 - last.0).abs() + i64::from(now.1 - last.1).abs();
+        assert!(moved <= 2 * 500, "jumped {moved} dm at {t}");
+        if phases.last() != Some(&now.3) {
+            phases.push(now.3);
+        }
+        last = now;
+    }
+    assert_eq!(
+        phases[..3],
+        [Phase::Approach, Phase::GoAround, Phase::Holding]
+    );
+    assert!(
+        rig.outputs
+            .iter()
+            .any(|o| matches!(o, Output::Landed { at_ms, .. } if *at_ms > 1_200_000))
+    );
+}
+
+#[test]
+fn a_reroute_mid_taxi_meets_both_ready_times() {
+    let mut rig = Rig::new(Preset::ParallelsAndCrossing);
+    rig.send(
+        0,
+        &Command::RequestDeparture {
+            flight: "EZY1".into(),
+            aircraft: "A320".into(),
+            earliest_ms: 60_000,
+        },
+    );
+    let id = rig.planner.id_of("EZY1").unwrap();
+    assert_eq!(rig.at(id, 30_000).3, Phase::AtStand);
+    rig.to(60_000);
+    let (runway, ready) = rig.find(|o| match o {
+        Output::PushedBack {
+            runway, ready_ms, ..
+        } => Some((runway.clone(), *ready_ms)),
+        _ => None,
+    });
+    let scene = Scene::new(&Preset::ParallelsAndCrossing.config(), 30);
+    let old_end = scene.end_index(&runway).unwrap();
+    let mid = (60_000 + 240_000 + ready) / 2;
+    assert_eq!(rig.at(id, mid).3, Phase::TaxiOut);
+    rig.send(
+        mid,
+        &Command::CloseRunway {
+            runway: runway.clone(),
+            reason: Reason::Incident,
+            reopens_ms: 3_600_000,
+        },
+    );
+    let (new_runway, new_ready) = rig.find(|o| match o {
+        Output::Rerouted {
+            runway, ready_ms, ..
+        } => Some((runway.clone(), *ready_ms)),
+        _ => None,
+    });
+    assert_ne!(new_runway, runway);
+    // At the old ready time, at the old take-off point: the line was empty.
+    let threshold = scene.ends[old_end].threshold;
+    let (x, y, _, _) = rig.at(id, ready);
+    assert_eq!((i64::from(x), i64::from(y)), threshold);
+    let new_end = scene.end_index(&new_runway).unwrap();
+    let (x, y, _, _) = rig.at(id, new_ready);
+    assert_eq!((i64::from(x), i64::from(y)), scene.ends[new_end].threshold);
+}
+
+#[test]
+fn an_onward_flight_keeps_its_aircraft_and_takes_a_new_name_at_pushback() {
+    let mut rig = Rig::new(Preset::SingleRunway);
+    rig.send(
+        0,
+        &Command::RequestLanding {
+            flight: "BAW1".into(),
+            aircraft: "A320".into(),
+            earliest_ms: 0,
+            onward: Some(Onward {
+                flight: "BAW2".into(),
+                earliest_ms: 3_600_000,
+            }),
+            hold_ms: None,
+        },
+    );
+    let id = rig.planner.id_of("BAW1").unwrap();
+    assert_eq!(rig.planner.id_of("BAW2"), Some(id));
+    let roster = rig.planner.take_roster();
+    assert_eq!(roster.len(), 1);
+    assert!(roster[0].arriving && roster[0].flight == "BAW1");
+    // Parked at 166 631 ms, it turns round for an hour.
+    rig.to(3_800_000);
+    let pushed = rig.find(|o| match o {
+        Output::PushedBack { flight, at_ms, .. } => Some((flight.clone(), *at_ms)),
+        _ => None,
+    });
+    assert_eq!(pushed.0, "BAW2");
+    assert_eq!(rig.planner.flight_of(id), Some("BAW2"));
+    assert_eq!(rig.planner.id_of("BAW1"), None);
+    let roster = rig.planner.take_roster();
+    assert!(
+        roster
+            .iter()
+            .any(|r| r.id == id && r.flight == "BAW2" && !r.arriving && !r.removed)
+    );
+    assert_eq!(rig.at(id, pushed.1 + 1_000).3, Phase::Pushback);
+    // It takes off and climbs away, then leaves the scene.
+    rig.to(5_600_000);
+    assert!(
+        rig.outputs
+            .iter()
+            .any(|o| matches!(o, Output::Departed { flight, .. } if flight == "BAW2"))
+    );
+    assert!(
+        rig.planner
+            .take_roster()
+            .iter()
+            .any(|r| r.id == id && r.removed)
+    );
+    assert!(rig.planner.tracks().is_empty());
+}

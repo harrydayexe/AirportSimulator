@@ -324,6 +324,24 @@ fn stand_at(point: Point, pier_dd: u16, along: i64, lateral: i64) -> Stand {
     stand
 }
 
+/// Remote stand `i` near `first`: rows beside its pier, further out each
+/// pair of rows.
+fn remote_stand_of(first: &TerminalGeom, i: usize) -> Stand {
+    let per_row = REMOTE_STANDS / REMOTE_ROWS_DM.len();
+    let along = PIER_START_DM + i64::try_from(i % per_row).expect("small") * STAND_SPACING_DM;
+    let row = i / per_row;
+    let lateral = REMOTE_ROWS_DM.get(row).copied().unwrap_or_else(|| {
+        let pair = i64::try_from(row / 2).expect("rows fit an i64");
+        let out = REMOTE_ROWS_DM[2] + (pair - 1) * 1_200;
+        if row.is_multiple_of(2) { out } else { -out }
+    });
+    assert!(
+        lateral.abs() >= REMOTE_ROWS_DM[0],
+        "remote_stand_of: row {row}"
+    );
+    stand_at(first.point, first.pier_dd, along, lateral)
+}
+
 fn terminal_geoms(
     ground: &airport::GroundConfig,
     points: &[Point],
@@ -344,7 +362,7 @@ fn terminal_geoms(
             let stands = (0..t.gates.max(stand_cap))
                 .map(|i| {
                     let along = PIER_START_DM + i64::from(i / 2) * STAND_SPACING_DM;
-                    let lateral = if i % 2 == 0 {
+                    let lateral = if i.is_multiple_of(2) {
                         STAND_LATERAL_DM
                     } else {
                         -STAND_LATERAL_DM
@@ -593,15 +611,75 @@ impl Scene {
     /// The taxi route from runway `r`'s centre to the point `to`: off the
     /// runway at right angles first, then the other way. Its length by `x`
     /// plus `y` is the engine's taxi distance.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn route_from_runway(&self, r: usize, to: Point) -> Vec<Point> {
-        let from = self.runways[r].centre;
+        assert!(r < self.runways.len(), "route_from_runway: runway {r}");
+        self.route_leaving(r, self.runways[r].centre, to)
+    }
+
+    /// The taxi route from `from`, on or beside runway `r`, to `to`: across
+    /// the runway's line first, then the other way.
+    ///
+    /// # Panics
+    /// If `r` names no runway.
+    #[must_use]
+    pub fn route_leaving(&self, r: usize, from: Point, to: Point) -> Vec<Point> {
         let corner = if self.runs_east_west(r) {
             (from.0, to.1)
         } else {
             (to.0, from.1)
         };
-        staircase(from, corner, to)
+        let route = staircase(from, corner, to);
+        assert!(route.len() <= 3, "route_leaving: {} points", route.len());
+        route
+    }
+
+    /// Remote stand `i` near terminal 1: one drawn, or where the rows would
+    /// put it if the scene drew fewer.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own state fails, which would be a bug here.
+    #[must_use]
+    pub fn remote_stand(&self, i: usize) -> Stand {
+        let stand = self
+            .remote_stands
+            .get(i)
+            .copied()
+            .unwrap_or_else(|| remote_stand_of(&self.terminals[0], i));
+        assert!(
+            geom::within(stand.point),
+            "remote_stand: {i} outside any scene"
+        );
+        stand
+    }
+
+    /// The stand of `gate` (from 1) at terminal `t`: one drawn, or where the
+    /// pier would put it if the scene drew fewer.
+    ///
+    /// # Panics
+    /// If `t` names no terminal or `gate` is 0.
+    #[must_use]
+    pub fn gate_stand(&self, t: usize, gate: u16) -> Stand {
+        assert!(t < self.terminals.len(), "gate_stand: terminal {t}");
+        assert!(gate >= 1, "gate_stand: gate 0");
+        let terminal = &self.terminals[t];
+        let i = gate - 1;
+        terminal
+            .stands
+            .get(usize::from(i))
+            .copied()
+            .unwrap_or_else(|| {
+                let along = PIER_START_DM + i64::from(i / 2) * STAND_SPACING_DM;
+                let lateral = if i.is_multiple_of(2) {
+                    STAND_LATERAL_DM
+                } else {
+                    -STAND_LATERAL_DM
+                };
+                stand_at(terminal.point, terminal.pier_dd, along, lateral)
+            })
     }
 
     /// The taxi route from `from` to the point `to` beside end `e`, arriving

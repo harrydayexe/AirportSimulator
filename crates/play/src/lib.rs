@@ -7,8 +7,10 @@
 //! depends on `host`; the browser reaches it through `play-wasm`.
 
 pub mod geom;
+pub mod motion;
 pub mod preset;
 pub mod scene;
+pub mod track;
 
 pub use preset::Preset;
 pub use scene::Scene;
