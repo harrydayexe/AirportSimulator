@@ -38,6 +38,11 @@ pub struct TrafficParams {
     /// same either way. Departures of their own when flights are `linked`
     /// still spread evenly over the first hour.
     pub hourly_weights: Vec<u32>,
+    /// The number of the first flight generated. Flights are numbered from
+    /// it upwards, arrivals first; an onward flight takes the number after
+    /// its arrival's. Chain calls with [`next_number`] to keep identifiers
+    /// unique across them.
+    pub first_number: u32,
 }
 
 /// A typical mix for a large airport: mostly medium jets, some heavies.
@@ -65,7 +70,7 @@ pub fn default_mix() -> Vec<(String, u32)> {
 
 impl TrafficParams {
     /// Traffic starting at time 0, with 20 minutes' notice and
-    /// [`default_mix`].
+    /// [`default_mix`], numbered from 100.
     #[must_use]
     pub fn new(
         seed: u64,
@@ -84,6 +89,7 @@ impl TrafficParams {
             linked: false,
             hold_ms: None,
             hourly_weights: Vec::new(),
+            first_number: 100,
         }
     }
 }
@@ -106,7 +112,7 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
     let mut rng = Rng::new(params.seed);
     let total_weight: u64 = params.mix.iter().map(|(_, w)| u64::from(*w)).sum();
     let mut flights = Vec::new();
-    let mut number = 100u32;
+    let mut number = params.first_number;
     for (landing, per_hour) in [
         (true, params.arrivals_per_hour),
         (false, params.departures_per_hour),
@@ -175,6 +181,34 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
     flights.sort_by_key(|timed| timed.at_ms);
     check_generated(params, &flights);
     flights
+}
+
+/// The first free flight number after `flights`, generated from `params`:
+/// `first_number` plus one for each identifier used, two for a landing with
+/// an onward flight.
+///
+/// # Panics
+/// If `flights` holds a command other than a request (T3), or the numbers
+/// run past `u32::MAX`.
+#[must_use]
+pub fn next_number(params: &TrafficParams, flights: &[Timed]) -> u32 {
+    let used: u64 = flights
+        .iter()
+        .map(|timed| match &timed.command {
+            Command::RequestLanding {
+                onward: Some(_), ..
+            } => 2,
+            Command::RequestLanding { .. } | Command::RequestDeparture { .. } => 1,
+            other => unreachable!("traffic only generates requests, not {other:?}"),
+        })
+        .sum();
+    assert!(
+        used >= flights.len() as u64 && used <= 2 * flights.len() as u64,
+        "next_number: {used} identifiers for {} requests",
+        flights.len()
+    );
+    let next = u64::from(params.first_number) + used;
+    u32::try_from(next).expect("next_number: flight numbers past u32::MAX")
 }
 
 /// T4: hourly weights, if given, cover every hour of the window, the last
@@ -397,6 +431,52 @@ mod tests {
             .collect();
         landing.sort_unstable();
         assert_eq!(landing, [100, 101, 102]);
+    }
+
+    #[test]
+    fn numbering_starts_where_asked_and_next_number_follows_on() {
+        let mut params = TrafficParams::new(4, MS_PER_HOUR, 3, 2);
+        params.first_number = 500;
+        let traffic = generate(&params);
+        let mut numbers: Vec<u32> = requests(&traffic)
+            .iter()
+            .map(|r| r.0[3..].parse().unwrap())
+            .collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, [500, 501, 502, 503, 504]);
+        assert_eq!(next_number(&params, &traffic), 505);
+        params.linked = true;
+        let linked = generate(&params);
+        // Three arrivals with onward flights, and two departures of their own.
+        assert_eq!(next_number(&params, &linked), 508);
+    }
+
+    #[test]
+    fn hours_chained_by_next_number_never_reuse_an_identifier() {
+        let mut ids = std::collections::BTreeSet::new();
+        let mut first_number = 100;
+        for hour in 0..48 {
+            let mut params = TrafficParams::new(hour + 77, MS_PER_HOUR, 40, 15);
+            params.start_ms = hour * MS_PER_HOUR;
+            params.linked = true;
+            params.first_number = first_number;
+            let traffic = generate(&params);
+            for timed in &traffic {
+                match &timed.command {
+                    Command::RequestLanding { flight, onward, .. } => {
+                        assert!(ids.insert(flight[3..].to_owned()), "{flight}");
+                        let onward = onward.as_ref().unwrap();
+                        assert!(ids.insert(onward.flight[3..].to_owned()), "{onward:?}");
+                    }
+                    Command::RequestDeparture { flight, .. } => {
+                        assert!(ids.insert(flight[3..].to_owned()), "{flight}");
+                    }
+                    other => panic!("unexpected command {other:?}"),
+                }
+            }
+            first_number = next_number(&params, &traffic);
+        }
+        assert_eq!(ids.len() as u64, u64::from(first_number) - 100);
     }
 
     #[test]
