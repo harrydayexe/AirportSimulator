@@ -1,0 +1,14 @@
+//! A live session around one [`airport::Airport`]: endless seeded traffic
+//! and surprises, a sim clock with speed and pause, commands from the user
+//! at any moment, and where every aircraft is at any time.
+//!
+//! Like `airport`, it is deterministic: no floats, clocks, hash maps or
+//! threads. Positions are integer decimetres (see [`geom`]). It never
+//! depends on `host`; the browser reaches it through `play-wasm`.
+
+pub mod geom;
+pub mod preset;
+pub mod scene;
+
+pub use preset::Preset;
+pub use scene::Scene;

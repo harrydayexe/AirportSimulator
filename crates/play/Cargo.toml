@@ -1,0 +1,26 @@
+[package]
+name = "play"
+description = "A live session around one airport: endless seeded traffic and surprises, a sim clock, user commands, and where every aircraft is."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+det.workspace = true
+airport.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# Tests always run the whole-state invariant scans, in release builds too.
+play = { path = ".", features = ["paranoid"] }
+
+[lints]
+workspace = true
+
+[features]
+# Whole-state invariant scans of the airport and the motion planner after
+# every step, also in release builds (they always run in debug builds and tests).
+paranoid = ["airport/paranoid"]

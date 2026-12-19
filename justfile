@@ -142,15 +142,15 @@ check-ban:
     done
     exit "$status"
 
-# Check that det, airport, raft and node never depend on host
+# Check that det, airport, raft, node and play never depend on host
 [group("check")]
 [script("bash")]
 check-layers:
     set -euo pipefail
     # Capture first so a cargo error (such as a cycle through host) fails the check.
-    tree=$(cargo tree -p det -p airport -p raft -p node -e normal,build --prefix none)
+    tree=$(cargo tree -p det -p airport -p raft -p node -p play -e normal,build --prefix none)
     if grep -q '^host ' <<<"$tree"; then
-        echo "det, airport, raft or node depends on host; see AGENTS.md" >&2
+        echo "det, airport, raft, node or play depends on host; see AGENTS.md" >&2
         exit 1
     fi
 

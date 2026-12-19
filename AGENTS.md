@@ -23,7 +23,7 @@ natively for seeded tests and as WebAssembly for the React demo. The full plan i
 
 There is one implementation of every node; only the host differs between the demo and a
 real deployment. Never add a browser-only or simulation-only variant of anything in `raft` or
-`node`, and never make those crates (or `det`, `airport`) depend on `host`.
+`node`, and never make those crates (or `det`, `airport`, `play`) depend on `host`.
 
 ## Structure
 
@@ -33,7 +33,10 @@ those listed before it: `det` holds the deterministic tools everything shares (t
 values a Raft member exchanges with its replica, such as `Durable`, `Input` and `Effect`); `airport`
 is the pure state machine and knows nothing of replicas,
 networks or browsers; `raft` is the hand-written agreement logic (`Member`); `node` holds the
-`Node` trait and, as Phase 2 lands, the replica and the group client; `host` holds the
+`Node` trait and, as Phase 2 lands, the replica and the group client; `play` (phase 3-2,
+`design/phase-3-2-play-crate-and-live-session.md`) wraps one `Airport` in a live session with
+endless seeded traffic, surprises, a sim clock, user commands and aircraft motion, and depends
+only on `det`, `airport` and serde; `host` holds the
 simulated hosts (`SimHost` per node, `Sim` for the fake network, disk and clock they share); `cli` (binary `airport-sim`) and `wasm` are thin
 wrappers around `host` for bulk seeded runs and for the browser. `just wasm` compiles the
 `wasm` crate and writes JS bindings to `web/src/wasm/` (generated, not committed), which
@@ -58,7 +61,7 @@ output, so anything added to `Airport` must derive `Hash` to stay in the fingerp
 overflow checks on. Whole-state scans (`Airport::check_invariants`, `Member::check_invariants`)
 run after every `apply`/`step` in debug builds and tests, or in release with the `paranoid` feature.
 
-In the deterministic crates (`det`, `airport`, `raft`, `node`), trap illegal states as close to
+In the deterministic crates (`det`, `airport`, `raft`, `node`, `play`), trap illegal states as close to
 where they arise as possible: aim for an average of at least two assertions per function. An
 assertion checks a condition that should never happen in a real execution, is a side-effect-free
 Boolean test, and is neither provably always true nor provably always false (a static checker
@@ -90,7 +93,7 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just test` | All tests (`just test-rust`, `just test-web`) |
 | `just check` | `rustfmt --check`, clippy (native + wasm32), TypeScript typecheck, `check-ban`, `check-layers`, `check-no-mistakes` |
 | `just check-ban` | Clippy on `tests/ban-canary/`, which must report every banned item |
-| `just check-layers` | Fails if `det`, `airport`, `raft` or `node` depends on `host` |
+| `just check-layers` | Fails if `det`, `airport`, `raft`, `node` or `play` depends on `host` |
 | `just check-no-mistakes` | Fails if a normal build of the CLI or the wasm turns on E4's `mistakes` feature |
 | `just ci` | Everything CI runs: `check`, `test`, `web-build`, `seeds` |
 | `just dev` | Rebuild wasm, then serve the web app at http://localhost:3000 |
