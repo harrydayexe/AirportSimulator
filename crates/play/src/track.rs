@@ -144,7 +144,7 @@ impl Motion {
         let mut total = 0;
         along.push(0);
         for w in points.windows(2) {
-            total += geom::distance((w[0].0, w[0].1), (w[1].0, w[1].1));
+            total += geom::distance3(w[0], w[1]);
             along.push(total);
         }
         let heading_dd = points
@@ -444,17 +444,20 @@ mod tests {
 
     #[test]
     fn a_path_goes_evenly_slowing_or_speeding() {
-        let points = vec![(0, 0, 0), (1_000, 0, 0), (1_000, 1_000, 100)];
+        let points = vec![(0, 0, 0), (1_000, 0, 0), (1_000, 1_000, 0)];
         let even = Motion::path(points.clone(), Profile::Even, false);
         assert_eq!(even.at(25, 0, Some(100)), ((500, 0, 0), 900));
-        assert_eq!(even.at(75, 0, Some(100)), ((1_000, 500, 50), 0));
-        assert_eq!(even.at(200, 0, Some(100)).0, (1_000, 1_000, 100));
+        assert_eq!(even.at(75, 0, Some(100)), ((1_000, 500, 0), 0));
+        assert_eq!(even.at(200, 0, Some(100)).0, (1_000, 1_000, 0));
         let slowing = Motion::path(points.clone(), Profile::Slowing, false);
         // Halfway through the time, three quarters of the way.
-        assert_eq!(slowing.at(50, 0, Some(100)).0, (1_000, 500, 50));
+        assert_eq!(slowing.at(50, 0, Some(100)).0, (1_000, 500, 0));
         let speeding = Motion::path(points, Profile::Speeding, false);
         assert_eq!(speeding.at(50, 0, Some(100)).0, (500, 0, 0));
         assert_eq!(even.top_speed(0, Some(100_000)), 21);
+        let climb = Motion::path(vec![(0, 0, 0), (300, 0, 400)], Profile::Even, false);
+        assert_eq!(climb.at(50, 0, Some(100)).0, (150, 0, 200));
+        assert_eq!(climb.top_speed(0, Some(1_000)), 501);
     }
 
     #[test]

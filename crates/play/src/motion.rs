@@ -15,12 +15,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use airport::command::{Command, Emergency, Output, RunwayMode};
-use airport::data::{START_UP_MS, WakeClass, aircraft, aircraft_index};
+use airport::command::{Command, Emergency, Output, RunwayMode, Surface};
+use airport::data::{START_UP_MS, WET_LENGTH_PERCENT, WakeClass, aircraft, aircraft_index};
 use airport::{MS_PER_MINUTE, Ms, Snapshot};
 use det::{Fnv1a, Rng, mix};
 
-use crate::geom::{self, Point, Point3, distance, distance3, heading_dd, step};
+use crate::geom::{self, DM_PER_M, Point, Point3, distance, distance3, heading_dd, step};
 use crate::scene::{HOLD_LEVEL_DM, HOLD_PERIOD_MS, HOLD_RADIUS_DM, Scene, Stand};
 use crate::track::{Blend, Leg, MAX_SPEED_DM_S, Motion, Phase, Profile, Slot};
 
@@ -62,6 +62,17 @@ const CLIMB_HEIGHT_DM: i64 = 15_000;
 const LIFT_OFF_HALF_DM_S: i64 = 400;
 /// The delay past which an aircraft is flagged as delayed: 15 minutes.
 pub const DELAYED_MS: Ms = 15 * MS_PER_MINUTE;
+
+/// The fastest a departure taxis to its line place before the airport's
+/// time is given up as unreachable and the taxi counted as forced.
+const MAX_TAXI_DM_S: i64 = 400;
+
+/// Taxi speed for a reroute the airport gives no time for.
+const FORCED_TAXI_DM_S: i64 = 150;
+
+/// How much faster than its old course a taxiing departure may go to reach
+/// a new line place before it keeps to the old one instead.
+const RETARGET_SLACK_DM_S: i64 = 50;
 
 /// Flag bit: a pan-pan.
 pub const FLAG_PAN_PAN: u8 = 1;
@@ -188,6 +199,8 @@ pub struct Track {
     taxi_via: Vec<Point>,
     taxi_start_ms: Ms,
     ready_ms: Ms,
+    /// When the airport has it ready at the runway, which orders its line.
+    queue_ready_ms: Ms,
     diverting: bool,
     climbing_until_ms: Ms,
     last_seen: (Point3, u16),
@@ -274,7 +287,7 @@ impl Track {
         }
         assert!(
             leg.top_speed() <= MAX_SPEED_DM_S,
-            "M3: {} {:?} at {} dm/s",
+            "M3: {} {:?} at {} dm/s: {leg:?}",
             self.flight,
             leg.phase,
             leg.top_speed()
@@ -299,6 +312,7 @@ pub struct Planner {
     spots: Vec<BTreeSet<usize>>,
     remote: BTreeSet<usize>,
     counter: u64,
+    wet: bool,
     now_ms: Ms,
     forced_blends: u64,
     movements: u64,
@@ -357,6 +371,7 @@ impl Planner {
             spots: vec![BTreeSet::new(); runways],
             remote: BTreeSet::new(),
             counter: 0,
+            wet: false,
             now_ms: 0,
             forced_blends: 0,
             movements: 0,
@@ -529,18 +544,24 @@ impl Planner {
 
     /// One output of the airport, in the order it gave them.
     ///
+    /// A diversion for running out of holding time is stamped with its
+    /// deadline, which the airport may notice later; the planner, which has
+    /// already shown the plane holding, sends it away from the latest time
+    /// it has seen.
+    ///
     /// # Panics
-    /// If outputs arrive out of time order, which would be a bug in the
-    /// session.
+    /// If other outputs arrive out of time order, which would be a bug in
+    /// the session.
     pub fn observe_output(&mut self, output: &Output) {
         let at = output_time(output);
+        let late = matches!(output, Output::Diverted { .. } | Output::Cancelled { .. });
         if let Some(at) = at {
             assert!(
-                at >= self.now_ms,
+                at >= self.now_ms || late,
                 "observe_output: {output:?} before {}",
                 self.now_ms
             );
-            self.settle(at);
+            self.settle(at.max(self.now_ms));
         }
         match output {
             Output::Accepted { flight, at_ms } => self.accepted(flight, *at_ms),
@@ -600,7 +621,9 @@ impl Planner {
                 vacated_ms,
                 ..
             } => self.departed(flight, runway, *at_ms, *vacated_ms),
-            Output::Diverted { flight, at_ms, .. } => self.diverted(flight, *at_ms),
+            Output::Diverted { flight, at_ms, .. } => {
+                self.diverted(flight, (*at_ms).max(self.now_ms));
+            }
             Output::Cancelled { flight, .. } => {
                 if let Some(id) = self.by_flight.remove(flight)
                     && let Some(track) = self.tracks.get_mut(&id)
@@ -612,6 +635,15 @@ impl Planner {
             Output::RunwayModeChanged { runway, mode, .. } => {
                 if let Some(r) = self.scene.runways.iter().position(|g| &g.name == runway) {
                     self.modes[r] = *mode;
+                }
+            }
+            Output::ConditionsChanged { surface, at_ms, .. } => {
+                let wet = *surface == Surface::Wet;
+                if wet != self.wet {
+                    self.wet = wet;
+                    for e in 0..self.lines.len() {
+                        self.relay_line(e, *at_ms);
+                    }
                 }
             }
             _ => {}
@@ -649,6 +681,7 @@ impl Planner {
             taxi_via: Vec::new(),
             taxi_start_ms: 0,
             ready_ms: 0,
+            queue_ready_ms: 0,
             diverting: false,
             climbing_until_ms: 0,
             last_seen: ((0, 0, 0), 0),
@@ -894,7 +927,7 @@ impl Planner {
         };
         let (p0, _) = self.position(id, at);
         let heading = self.scene.ends[e].heading_dd;
-        let out = step(flat(p0), u32::from(heading), GO_AROUND_DM);
+        let out = self.scene.ray(flat(p0), u32::from(heading), GO_AROUND_DM);
         let out = (out.0, out.1, p0.2.max(GO_AROUND_HEIGHT_DM));
         let to = self.choose_hold_end(None);
         let level = self.take_level(to, id);
@@ -1126,6 +1159,7 @@ impl Planner {
         track.taxi_via = dedup2(vec![stand.pushed, stand.access, terminal_point]);
         track.taxi_start_ms = at + START_UP_MS;
         track.ready_ms = ready;
+        track.queue_ready_ms = ready;
         track.end = Some(e);
         track.line_key = Some(key);
         track.line_place = None;
@@ -1147,12 +1181,22 @@ impl Planner {
         let Some(old) = self.tracks[&id].end else {
             return;
         };
+        if old == e {
+            let track = self.tracks.get_mut(&id).expect("a track");
+            track.queue_ready_ms = ready;
+            if ready <= at {
+                track.ready_ms = track.ready_ms.min(at);
+            }
+            self.relay_line(e, at);
+            return;
+        }
         self.lines[old].retain(|v| *v != id);
         let old_place = self.tracks[&id].line_place.unwrap_or(0);
-        let old_ready = self.tracks[&id].ready_ms;
+        let old_ready = self.taxi_end(id, at);
         let old_point = self.scene.line_place(old, old_place);
         self.relay_line(old, at);
         let (p0, _) = self.position(id, at);
+        let last_place = self.scene.line_place(e, self.lines[e].len());
         let track = self.tracks.get_mut(&id).expect("a track");
         if at < old_ready {
             track.cut(old_ready);
@@ -1163,10 +1207,24 @@ impl Planner {
             track.taxi_via = vec![flat(p0)];
             track.taxi_start_ms = at;
         }
+        track.queue_ready_ms = ready;
+        let mut ready = ready;
+        if ready <= track.taxi_start_ms {
+            let from = *track.taxi_via.last().expect("a taxi starts somewhere");
+            let route = self.scene.route_to_end(from, e, last_place);
+            let length: i64 = route.windows(2).map(|w| distance(w[0], w[1])).sum();
+            let track = self.tracks.get_mut(&id).expect("a track");
+            ready = track.taxi_start_ms + time_for(length, FORCED_TAXI_DM_S, 1_000);
+            if length > 0 {
+                self.forced_blends += 1;
+            }
+        }
+        let track = self.tracks.get_mut(&id).expect("a track");
         assert!(
             ready > track.taxi_start_ms,
-            "rerouted: {flight} ready at {ready}, taxiing from {}",
-            track.taxi_start_ms
+            "rerouted: {flight} ready at {ready}, taxiing from {} ({} to {runway} at {at}, old ready {old_ready})",
+            track.taxi_start_ms,
+            old
         );
         track.ready_ms = ready;
         track.end = Some(e);
@@ -1175,14 +1233,28 @@ impl Planner {
         self.relay_line(e, at);
     }
 
-    /// Puts end `e`'s line in queue order and sends each aircraft whose
+    /// Puts end `e`'s line in the order its aircraft reach it, then queue
+    /// order, but behind the rest any that need more runway than this one
+    /// has on the surface as it is, which the airport holds back; and sends each aircraft whose
     /// place changed to its new one, from `now`.
     fn relay_line(&mut self, e: usize, now: Ms) {
         let mut line = std::mem::take(&mut self.lines[e]);
+        let length_m = self.scene.runways[self.scene.ends[e].runway].length_dm / DM_PER_M;
         line.sort_by_key(|id| {
-            self.tracks[id]
-                .line_key
-                .expect("a departure in line has a key")
+            let track = &self.tracks[id];
+            let key = track.line_key.expect("a departure in line has a key");
+            let dry_m = aircraft(track.aircraft).runway_m;
+            let needs_m = if self.wet {
+                (dry_m * WET_LENGTH_PERCENT).div_ceil(100)
+            } else {
+                dry_m
+            };
+            (
+                i64::from(needs_m) > length_m,
+                track.queue_ready_ms,
+                key.1,
+                key.2,
+            )
         });
         for (place, &id) in line.iter().enumerate() {
             if self.tracks[&id].line_place != Some(place) {
@@ -1239,7 +1311,26 @@ impl Planner {
         let from = *via.last().expect("a taxi starts somewhere");
         let mut route = via.clone();
         route.extend(self.scene.route_to_end(from, e, target).into_iter().skip(1));
-        let ready = track.ready_ms;
+        let ready = self.taxi_end(id, now);
+        let track = &self.tracks[&id];
+        let route: Vec<Point3> = dedup(route.into_iter().map(ground).collect());
+        let length = route.windows(2).map(|w| distance3(w[0], w[1])).sum::<i64>();
+        let old_speed = track.leg_at(now).map_or(0, Leg::top_speed);
+        let span = i64::try_from(ready - start).unwrap_or(i64::MAX).max(1);
+        let taxiing = start == now && track.line_place.is_some_and(|old| old != place);
+        if taxiing
+            && length.saturating_mul(1_000) / span
+                > old_speed.saturating_mul(5) / 4 + RETARGET_SLACK_DM_S
+        {
+            self.shuffle_after(id, e, place, ready);
+            return;
+        }
+        let ready = if length.saturating_mul(1_000) / span > MAX_TAXI_DM_S {
+            self.forced_blends += 1;
+            start + time_for(length, FORCED_TAXI_DM_S, 1_000)
+        } else {
+            ready
+        };
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(start);
         track.taxi_via = via;
@@ -1249,11 +1340,7 @@ impl Planner {
             Phase::TaxiOut,
             start,
             Some(ready),
-            Motion::path(
-                dedup(route.into_iter().map(ground).collect()),
-                Profile::Even,
-                false,
-            ),
+            Motion::path(route, Profile::Even, false),
         ));
         track.push(
             Leg::new(
@@ -1266,6 +1353,65 @@ impl Planner {
                 },
             )
             .holding(Slot::Line(e, place)),
+        );
+    }
+
+    /// When departure `id`, taxiing at `now`, reaches its line place: the
+    /// airport's time, or later if its taxi was too long to make it.
+    fn taxi_end(&self, id: u32, now: Ms) -> Ms {
+        let track = &self.tracks[&id];
+        let end = track.ready_ms.max(
+            track
+                .legs
+                .iter()
+                .rev()
+                .find(|l| l.phase == Phase::TaxiOut)
+                .and_then(|l| l.end_ms)
+                .filter(|&e| e > now)
+                .unwrap_or(0),
+        );
+        assert!(end >= track.ready_ms, "taxi_end: {} early", track.flight);
+        end
+    }
+
+    /// Keeps a taxiing departure on its way to its old place, then
+    /// shuffles it up to `place` once it is there at `ready`: too little
+    /// time is left to change course.
+    fn shuffle_after(&mut self, id: u32, e: usize, place: usize, ready: Ms) {
+        let target = ground(self.scene.line_place(e, place));
+        let heading = self.scene.line_heading(e);
+        let track = self.tracks.get_mut(&id).expect("a track");
+        let Some(old) = track.line_place else { return };
+        let (old_point, _) = track.at(ready);
+        assert!(
+            old != place,
+            "shuffle_after: {} already at place {place}",
+            track.flight
+        );
+        let there = ready + time_for(distance3(old_point, target), SHUFFLE_DM_S, 1_000);
+        track.cut(ready);
+        track.line_place = Some(place);
+        track.push(Leg::new(
+            Phase::HoldingShort,
+            ready,
+            Some(there),
+            Motion::path(dedup(vec![old_point, target]), Profile::Even, false),
+        ));
+        track.push(
+            Leg::new(
+                Phase::HoldingShort,
+                there,
+                None,
+                Motion::Still {
+                    at: target,
+                    heading_dd: heading,
+                },
+            )
+            .holding(Slot::Line(e, place)),
+        );
+        assert!(
+            track.legs.last().is_some_and(|l| l.end_ms.is_none()),
+            "shuffle_after: no end"
         );
     }
 
@@ -1289,7 +1435,7 @@ impl Planner {
         let roll = (LIFT_OFF_HALF_DM_S * i64::try_from(roll_ms).expect("small") / 1_000)
             .clamp(1_000, (length - 2_000).max(1_000));
         let lift_off = step(end.threshold, u32::from(end.heading_dd), roll);
-        let climb_out = step(
+        let climb_out = self.scene.ray(
             lift_off,
             u32::from(end.heading_dd),
             CLIMB_DM_S * i64::try_from(CLIMB_MS / 1_000).expect("small"),
@@ -1319,6 +1465,22 @@ impl Planner {
                 from: strip(old, at),
                 until_ms: at + blend_ms,
             }));
+            if leg.top_speed() > MAX_SPEED_DM_S {
+                leg = Leg::new(
+                    Phase::TakeOffRoll,
+                    at,
+                    Some(vacated),
+                    Motion::path(
+                        dedup(vec![
+                            ground(flat(p0)),
+                            ground(end.threshold),
+                            ground(lift_off),
+                        ]),
+                        Profile::Speeding,
+                        false,
+                    ),
+                );
+            }
         }
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(at);
@@ -1626,11 +1788,14 @@ impl Planner {
             return;
         }
         let moving = !matches!(leg.motion, Motion::Still { .. });
+        let named = |r: usize| {
+            track.runway == Some(r) || track.end.is_some_and(|e| self.scene.ends[e].runway == r)
+        };
+        let on_named = self.scene.runways_under(flat(p)).any(named);
         for r in self.scene.runways_under(flat(p)) {
-            let own = track.runway == Some(r)
-                || track.end.is_some_and(|e| self.scene.ends[e].runway == r);
+            let own = named(r);
             let allowed = match leg.phase {
-                Phase::Rollout | Phase::Approach | Phase::TakeOffRoll | Phase::Climb => own,
+                Phase::Rollout | Phase::Approach | Phase::TakeOffRoll | Phase::Climb => on_named,
                 Phase::HoldingShort => own && (moving || track.line_place == Some(0)),
                 Phase::TaxiIn | Phase::TaxiOut | Phase::WaitingForGate => moving,
                 _ => false,

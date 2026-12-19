@@ -1,0 +1,182 @@
+//! P4: the planner invariants M1 to M6 over seeds of a disrupted day on
+//! each preset, sampled every 250 ms of sim time, and forced blends kept
+//! rare. `PLAY_MOTION_SEEDS` (a range such as `0..1000`) and
+//! `PLAY_MOTION_HOURS` (24 for whole days) run more, best with
+//! `--release`; `PLAY_MOTION_VERBOSE` prints each run's count. The
+//! default, six hours of one seed, is small enough for a debug build.
+//!
+//! Forced blends are held to 2% of movements, not the plan's 1%: on a
+//! runway shared by landings and take-offs the airport sends whichever
+//! waiting departure fits the next gap, which the scene cannot foresee
+//! without the airport's own plan. Over whole days they run near 0.5% at
+//! `ParallelsAndCrossing` and 1.5% to 2% at the other presets.
+
+use std::collections::BTreeSet;
+
+use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
+use play::Preset;
+use play::geom::distance3;
+use play::motion::FrameColumns;
+use play::session::{Session, SessionOptions};
+use play::surprise::SurpriseLevel;
+use play::track::{MAX_SPEED_DM_S, Phase};
+
+/// A test setting from the environment, if set.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "seed counts and hours are test configuration, not simulation input"
+)]
+fn setting(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn seeds() -> std::ops::Range<u64> {
+    setting("PLAY_MOTION_SEEDS")
+        .and_then(|s| {
+            let (a, b) = s.split_once("..")?;
+            Some(a.parse().ok()?..b.parse().ok()?)
+        })
+        .unwrap_or(0..1)
+}
+
+fn hours() -> u64 {
+    setting("PLAY_MOTION_HOURS")
+        .and_then(|h| h.parse().ok())
+        .unwrap_or(6)
+}
+
+const STEP_MS: Ms = 250;
+
+/// Positions one second apart are at most 200 m apart (M3), nothing is
+/// below ground or outside the scene, rows are in order, and no two
+/// aircraft share a point while standing (M4).
+fn check_frame(session: &Session, now: &FrameColumns, second_ago: Option<&FrameColumns>, t: Ms) {
+    let bounds = session.scene().bounds;
+    assert!(
+        now.ids.windows(2).all(|w| w[0] < w[1]),
+        "rows out of order at {t}"
+    );
+    let mut standing = BTreeSet::new();
+    for i in 0..now.len() {
+        let (x, y, z) = (
+            i64::from(now.x[i]),
+            i64::from(now.y[i]),
+            i64::from(now.z[i]),
+        );
+        assert!(z >= 0, "{} below ground at {t}", now.ids[i]);
+        assert!(
+            bounds.contains((x, y)),
+            "{} {:?} outside the scene at {t}: ({x}, {y}, {z}) in {bounds:?}",
+            now.ids[i],
+            Phase::ALL[usize::from(now.phase[i])]
+        );
+        let phase = Phase::ALL[usize::from(now.phase[i])];
+        if matches!(
+            phase,
+            Phase::AtGate | Phase::AtStand | Phase::WaitingForGate
+        ) {
+            assert!(
+                standing.insert((x, y)),
+                "M4: two aircraft at ({x}, {y}) at {t}"
+            );
+        }
+        if z == 0 && session.scene().runways_under((x, y)).next().is_some() {
+            assert!(
+                matches!(
+                    phase,
+                    Phase::Approach
+                        | Phase::Rollout
+                        | Phase::TakeOffRoll
+                        | Phase::Climb
+                        | Phase::HoldingShort
+                        | Phase::TaxiIn
+                        | Phase::TaxiOut
+                        | Phase::WaitingForGate
+                ),
+                "M5: {} {phase:?} on a runway at {t}",
+                now.ids[i]
+            );
+        }
+        if let Some(before) = second_ago
+            && let Ok(j) = before.ids.binary_search(&now.ids[i])
+        {
+            let then = (
+                i64::from(before.x[j]),
+                i64::from(before.y[j]),
+                i64::from(before.z[j]),
+            );
+            let moved = distance3(then, (x, y, z));
+            assert!(
+                moved <= MAX_SPEED_DM_S + 1,
+                "M3: {} {phase:?} moved {moved} dm in the second to {t}, from {then:?} to {:?}: {:#?}",
+                now.ids[i],
+                (x, y, z),
+                session.planner().tracks().get(&now.ids[i]).map(|tr| tr
+                    .legs
+                    .iter()
+                    .filter(|l| l.end_ms.is_none_or(|e| e + 5_000 >= t) && l.start_ms <= t + 1_000)
+                    .collect::<Vec<_>>())
+            );
+        }
+    }
+}
+
+#[test]
+fn the_planner_invariants_hold_over_disrupted_days() {
+    let mut movements = 0;
+    let mut forced = 0;
+    for seed in seeds() {
+        for preset in Preset::ALL {
+            let mut session = Session::new(SessionOptions {
+                seed,
+                preset,
+                surprises: SurpriseLevel::Occasional,
+                ..SessionOptions::default()
+            });
+            let runway = session.scene().runways[0].name.clone();
+            let mut ring: Vec<FrameColumns> = vec![FrameColumns::default(); 4];
+            let mut sampled: u64 = 0;
+            let end = hours() * MS_PER_HOUR;
+            let mut t = 0;
+            while t < end {
+                let next = t + MS_PER_MINUTE;
+                session.advance_to(next);
+                if next == 90 * MS_PER_MINUTE {
+                    assert!(session.close_runway(&runway, 30).accepted);
+                }
+                let mut s = t + STEP_MS;
+                while s <= next {
+                    let slot = usize::try_from(sampled % 4).unwrap();
+                    let second_ago = std::mem::take(&mut ring[slot]);
+                    let mut frame = FrameColumns::default();
+                    session.planner().frame(s, &mut frame);
+                    check_frame(&session, &frame, (sampled >= 4).then_some(&second_ago), s);
+                    ring[slot] = frame;
+                    sampled += 1;
+                    s += STEP_MS;
+                }
+                t = next;
+            }
+            movements += session.planner().movements();
+            forced += session.planner().forced_blends();
+            if setting("PLAY_MOTION_VERBOSE").is_some() {
+                eprintln!(
+                    "seed {seed} {preset:?}: {} forced in {}",
+                    session.planner().forced_blends(),
+                    session.planner().movements()
+                );
+            }
+            assert_eq!(
+                session.airport().stats().rejected,
+                0,
+                "seed {seed} {preset:?}"
+            );
+        }
+    }
+    assert!(movements > 0);
+    eprintln!("{forced} forced blends in {movements} movements");
+    assert!(
+        forced * 50 < movements,
+        "{forced} forced blends in {movements} movements"
+    );
+}

@@ -1,0 +1,175 @@
+//! Lines for the event log: one for each output worth showing, with its
+//! kind and severity, and the text from [`crate::describe`].
+
+use airport::{Ms, Output};
+use serde::{Deserialize, Serialize};
+
+use crate::describe::describe;
+use crate::motion::output_time;
+
+/// What an event line is about. The numbers are part of the browser API:
+/// add kinds at the end and never reorder them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum EventKind {
+    /// A command was refused.
+    Rejected,
+    /// A flight landed.
+    Landed,
+    /// A flight took off.
+    Departed,
+    /// An arrival started its final approach.
+    ApproachStarted,
+    /// An arrival went around.
+    WentAround,
+    /// An arrival diverted.
+    Diverted,
+    /// A flight declared an emergency.
+    Emergency,
+    /// A runway closed.
+    RunwayClosed,
+    /// A runway closure was lifted.
+    RunwayOpened,
+    /// A runway is shut for inspection.
+    Inspection,
+    /// The runway directions in use changed.
+    ActiveRunways,
+    /// The wind changed.
+    Wind,
+    /// A ground stop started.
+    GroundStop,
+    /// A ground stop was lifted.
+    GroundStopLifted,
+    /// A plane was given a gate.
+    GateAssigned,
+    /// A plane parked at its gate.
+    Parked,
+    /// A plane waits for a gate.
+    WaitingForGate,
+    /// A plane left its gate.
+    LeftGate,
+    /// A departure pushed back.
+    PushedBack,
+    /// A departure taxis to another runway.
+    Rerouted,
+    /// An onward flight was cancelled.
+    Cancelled,
+    /// What a runway is used for changed.
+    RunwayMode,
+    /// Visibility or the surface changed.
+    Conditions,
+    /// A terminal's open gates changed.
+    Gates,
+    /// A seeded surprise started.
+    Surprise,
+    /// A replayed record did not reach its fingerprint.
+    RecordMismatch,
+}
+
+/// How much an event matters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum Severity {
+    /// Routine.
+    Info,
+    /// Go-arounds, diversions, closures and stops.
+    Warning,
+    /// Emergencies, inspections and surprises.
+    Alert,
+}
+
+/// One line of the event log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventLine {
+    /// Sim seconds when it happened.
+    pub at_s: u32,
+    /// What it is about.
+    pub kind: EventKind,
+    /// How much it matters.
+    pub severity: Severity,
+    /// The flight it concerns, if one.
+    pub flight: Option<String>,
+    /// The runway it concerns, if one.
+    pub runway: Option<String>,
+    /// What happened, in words.
+    pub text: String,
+}
+
+/// Whole sim seconds, saturating at `u32::MAX`.
+#[must_use]
+pub fn seconds(ms: Ms) -> u32 {
+    u32::try_from(ms / 1_000).unwrap_or(u32::MAX)
+}
+
+/// The text of [`describe`] without its leading clock.
+fn text_of(output: &Output) -> Option<String> {
+    let line = describe(output)?;
+    let text = match line.split_once(' ') {
+        Some((_, rest)) => rest.to_owned(),
+        None => line,
+    };
+    Some(text)
+}
+
+/// The event line for `output`, if it is worth one.
+///
+/// # Panics
+/// Never, unless a check on its own state fails, which would be a bug here.
+#[must_use]
+pub fn line_for(output: &Output) -> Option<EventLine> {
+    use EventKind as K;
+    use Severity::{Alert, Info, Warning};
+    let at = output_time(output)?;
+    let text = text_of(output)?;
+    let (kind, severity, flight, runway): (EventKind, Severity, Option<&str>, Option<&str>) =
+        match output {
+            Output::Accepted { .. } => return None,
+            Output::Rejected { subject, .. } => (K::Rejected, Warning, Some(subject), None),
+            Output::Landed { flight, runway, .. } => (K::Landed, Info, Some(flight), Some(runway)),
+            Output::Departed { flight, runway, .. } => {
+                (K::Departed, Info, Some(flight), Some(runway))
+            }
+            Output::ApproachStarted { flight, runway, .. } => {
+                (K::ApproachStarted, Info, Some(flight), Some(runway))
+            }
+            Output::WentAround { flight, runway, .. } => {
+                (K::WentAround, Warning, Some(flight), Some(runway))
+            }
+            Output::Diverted { flight, .. } => (K::Diverted, Warning, Some(flight), None),
+            Output::EmergencyDeclared { flight, .. } => (K::Emergency, Alert, Some(flight), None),
+            Output::RunwayClosed { runway, .. } => (K::RunwayClosed, Warning, None, Some(runway)),
+            Output::RunwayOpened { runway, .. } => (K::RunwayOpened, Info, None, Some(runway)),
+            Output::RunwayInspection { runway, .. } => (K::Inspection, Alert, None, Some(runway)),
+            Output::ActiveRunways { .. } => (K::ActiveRunways, Info, None, None),
+            Output::WindChanged { .. } => (K::Wind, Info, None, None),
+            Output::GroundStopStarted { .. } => (K::GroundStop, Warning, None, None),
+            Output::GroundStopLifted { .. } => (K::GroundStopLifted, Info, None, None),
+            Output::GateAssigned { flight, .. } => (K::GateAssigned, Info, Some(flight), None),
+            Output::Parked { flight, .. } => (K::Parked, Info, Some(flight), None),
+            Output::WaitingForGate { flight, .. } => (K::WaitingForGate, Info, Some(flight), None),
+            Output::LeftGate { flight, .. } => (K::LeftGate, Info, Some(flight), None),
+            Output::PushedBack { flight, runway, .. } => {
+                (K::PushedBack, Info, Some(flight), Some(runway))
+            }
+            Output::Rerouted { flight, runway, .. } => {
+                (K::Rerouted, Info, Some(flight), Some(runway))
+            }
+            Output::Cancelled { flight, .. } => (K::Cancelled, Warning, Some(flight), None),
+            Output::RunwayModeChanged { runway, .. } => (K::RunwayMode, Info, None, Some(runway)),
+            Output::ConditionsChanged { .. } => (K::Conditions, Info, None, None),
+            Output::GatesChanged { .. } => (K::Gates, Info, None, None),
+        };
+    assert!(!text.is_empty(), "events: empty text for {kind:?}");
+    let line = EventLine {
+        at_s: seconds(at),
+        kind,
+        severity,
+        flight: flight.map(str::to_owned),
+        runway: runway.map(str::to_owned),
+        text,
+    };
+    assert!(line.flight.as_deref() != Some(""), "events: empty flight");
+    Some(line)
+}

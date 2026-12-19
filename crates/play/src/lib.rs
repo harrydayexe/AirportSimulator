@@ -7,11 +7,17 @@
 //! depends on `host`; the browser reaches it through `play-wasm`.
 
 pub mod describe;
+pub mod events;
+pub mod feed;
 pub mod geom;
 pub mod motion;
 pub mod preset;
 pub mod scene;
+pub mod session;
+pub mod stats;
+pub mod surprise;
 pub mod track;
 
 pub use preset::Preset;
 pub use scene::Scene;
+pub use session::{Session, SessionOptions, Speed};

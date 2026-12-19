@@ -763,6 +763,31 @@ impl Scene {
         p
     }
 
+    /// The point `length` along `heading` from `from`, or the furthest
+    /// point inside the bounds short of it.
+    ///
+    /// # Panics
+    /// If `from` is outside the bounds, which would be a bug here.
+    #[must_use]
+    pub fn ray(&self, from: Point, heading: u32, length: i64) -> Point {
+        assert!(self.bounds.contains(from), "ray: {from:?} outside");
+        let (mut inside, mut outside) = (0, length.max(0) + 1);
+        if self.bounds.contains(step(from, heading, length.max(0))) {
+            return step(from, heading, length.max(0));
+        }
+        while outside - inside > 1 {
+            let mid = inside + (outside - inside) / 2;
+            if self.bounds.contains(step(from, heading, mid)) {
+                inside = mid;
+            } else {
+                outside = mid;
+            }
+        }
+        let p = step(from, heading, inside);
+        assert!(self.bounds.contains(p), "ray: {p:?} outside");
+        p
+    }
+
     /// The nearest point on the scene's edge to `p`.
     ///
     /// # Panics
