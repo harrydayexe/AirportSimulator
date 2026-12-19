@@ -54,6 +54,9 @@ jobs:
       # turns on). The first seed that breaks a rule or an invariant fails the job, printed with the rule and the command
       # that replays it with the trace on.
       - run: just seeds 300
+      # Phase 3-2: 300 live sessions of a day each, on the presets in turn,
+      # each replayed from its record, with the same scans on.
+      - run: just play-seeds 300
       # E4: every deliberate mistake is caught. They also run in the Rust
       # job's `cargo test`; here they print which checker caught each, and
       # at which seed.

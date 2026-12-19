@@ -17,6 +17,9 @@ use host::run::Report;
 use host::trial::{Replay, Trial};
 use play::describe::{clock, describe};
 
+#[path = "play.rs"]
+mod play_cmd;
+
 const USAGE: &str = "\
 usage: airport-sim <command> [options]
 
@@ -27,6 +30,8 @@ commands:
   seeds           play a short scenario on replicas under faults, seed after
                   seed, and stop at the first seed that breaks a rule
   replay          play one seed of `seeds` again and print its report
+  play            run a live session natively and print a JSON summary: the
+                  fingerprint, the stats and frames every 30 sim minutes
 
 options for demo, gen and replay:
   --seed N        random seed: for replay, of the whole run (default 1)
@@ -56,6 +61,19 @@ options for seeds:
                   A.. goes on until a seed fails or the program is stopped
   --quiet         do not report progress every 10000 seeds
 
+options for play:
+  --seed N        seed of the session (default 1)
+  --preset P      parallels_and_crossing (default), single_runway or
+                  close_parallels; a sweep takes turns unless given
+  --hours N       sim hours to run (default 24)
+  --surprises L   off, occasional (default) or frequent
+  --traffic L     quiet, normal (default) or busy
+  --record FILE   replay a saved record to its end instead (`-` for standard
+                  input); fails if it does not reach the record's fingerprint
+  --seeds A..B    sweep: play each seed, replay its record, and stop at the
+                  first stopped by an assertion or with a request refused
+  --quiet         in a sweep, do not report progress every 100 seeds
+
 options for replay:
   --trace         print everything that happened in the run before its report
   --json          print only the replay as JSON: the nodes as they started,
@@ -65,16 +83,20 @@ options for replay:
 /// Each option, and the commands that take it, as [`USAGE`] lists them.
 /// [`FILE`] stands for the scenario file of `run`.
 const TAKEN_BY: &[(&str, &[&str])] = &[
-    ("--seed", &["demo", "gen", "replay"]),
-    ("--hours", &["demo", "gen"]),
+    ("--seed", &["demo", "gen", "replay", "play"]),
+    ("--hours", &["demo", "gen", "play"]),
     ("--arrivals", &["demo", "gen"]),
     ("--departures", &["demo", "gen"]),
     ("--json", &["demo", "run", "replay"]),
-    ("--quiet", &["demo", "run", "seeds"]),
+    ("--quiet", &["demo", "run", "seeds", "play"]),
     ("--level", &["seeds", "replay"]),
     ("--replicas", &["seeds", "replay"]),
     ("--mistake", &["seeds", "replay"]),
-    ("--seeds", &["seeds"]),
+    ("--seeds", &["seeds", "play"]),
+    ("--preset", &["play"]),
+    ("--surprises", &["play"]),
+    ("--traffic", &["play"]),
+    ("--record", &["play"]),
     ("--trace", &["replay"]),
     (FILE, &["run"]),
 ];
@@ -152,6 +174,7 @@ struct Options {
     mistakes: Switches,
     seeds: SeedRange,
     trace: bool,
+    play: play_cmd::PlayOptions,
     /// The options given, by their names in [`TAKEN_BY`], so that one the
     /// command does not take can be refused rather than ignored.
     given: Vec<&'static str>,
@@ -172,6 +195,7 @@ impl Default for Options {
                 end: Some(100),
             },
             trace: false,
+            play: play_cmd::PlayOptions::default(),
             given: Vec::new(),
         }
     }
@@ -193,7 +217,29 @@ fn parse(args: &[String]) -> Result<Options, String> {
         let small = |n: u64| u32::try_from(n).map_err(|_| format!("{n} is too large"));
         match arg.as_str() {
             "--seed" => options.demo.seed = number("--seed")?,
-            "--hours" => options.demo.hours = small(number("--hours")?)?,
+            "--hours" => {
+                let hours = number("--hours")?;
+                options.demo.hours = small(hours)?;
+                options.play.hours = Some(hours);
+            }
+            "--preset" | "--surprises" | "--traffic" | "--record" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("{arg} needs a value\n\n{USAGE}"))?;
+                match arg.as_str() {
+                    "--preset" => {
+                        options.play.preset = Some(play_cmd::parse_name("preset", value)?);
+                    }
+                    "--surprises" => {
+                        options.play.surprises =
+                            Some(play_cmd::parse_name("surprise level", value)?);
+                    }
+                    "--traffic" => {
+                        options.play.traffic = Some(play_cmd::parse_name("traffic level", value)?);
+                    }
+                    _ => options.play.record = Some(value.clone()),
+                }
+            }
             "--arrivals" => options.demo.arrivals_per_hour = small(number("--arrivals")?)?,
             "--departures" => options.demo.departures_per_hour = small(number("--departures")?)?,
             "--replicas" => {
@@ -266,6 +312,10 @@ fn run(args: &[String]) -> Result<Printed, String> {
         "run" => read(options.file.as_deref())?,
         "seeds" => return Ok(sweep(&options)),
         "replay" => return Ok(replay(&options)),
+        "play" if options.given.contains(&"--seeds") => {
+            return Ok(play_cmd::sweep(options.seeds, &options.play, options.quiet));
+        }
+        "play" => return play_cmd::run(options.demo.seed, &options.play),
         _ => return Err(USAGE.to_owned()),
     };
     if options.json {
@@ -1248,5 +1298,38 @@ mod tests {
         ] {
             assert!(line(output).starts_with("00:00:00 "));
         }
+    }
+
+    #[test]
+    fn play_prints_the_same_summary_for_the_same_seed() {
+        let given = args(&[
+            "play",
+            "--seed",
+            "3",
+            "--hours",
+            "2",
+            "--preset",
+            "single_runway",
+        ]);
+        let first = run(&given).unwrap();
+        assert!(first.passed);
+        assert_eq!(first, run(&given).unwrap());
+        let summary: serde_json::Value = serde_json::from_str(&first.text).unwrap();
+        assert_eq!(summary["end_ms"], 7_200_000);
+        assert_eq!(summary["frames"].as_array().unwrap().len(), 4);
+        assert_eq!(summary["options"]["preset"], "single_runway");
+        assert_eq!(summary["rejected"], 0);
+        assert!(run(&args(&["play", "--preset", "nowhere"])).is_err());
+        assert!(run(&args(&["play", "--hours", "0"])).is_err());
+    }
+
+    #[test]
+    fn a_play_sweep_replays_each_seed() {
+        let printed = run(&args(&[
+            "play", "--seeds", "0..3", "--hours", "1", "--quiet",
+        ]))
+        .unwrap();
+        assert!(printed.passed, "{}", printed.text);
+        assert_eq!(printed.text, "play seeds 0 to 2 passed, 1 hours each\n");
     }
 }

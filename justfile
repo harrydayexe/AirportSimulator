@@ -93,6 +93,13 @@ seeds count="300" levels="calm rough hostile":
         target/release/airport-sim seeds --level "$level" --seeds "0..{{ count }}"; \
     done
 
+# Play live sessions seed after seed, a day each, every one replayed from its
+# record, stopping at the first an assertion stops or that has a request refused
+[group("test")]
+play-seeds count="1000" hours="24":
+    cargo build --release -p airport-sim --features paranoid
+    target/release/airport-sim play --seeds "0..{{ count }}" --hours {{ hours }}
+
 # Play seeds under faults until one fails or you stop it (Ctrl-C), e.g. overnight
 [group("test")]
 seeds-overnight level="hostile" from="0":
@@ -176,4 +183,4 @@ fmt:
 
 # Run what CI runs
 [group("check")]
-ci: check test web-build seeds
+ci: check test web-build seeds (play-seeds "300")
