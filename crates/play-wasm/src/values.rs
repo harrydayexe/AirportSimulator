@@ -1,0 +1,461 @@
+//! The objects the session returns to JS, copied from `play`'s own types.
+//! Points are split into `x` and `y` fields, counts saturate at `u32::MAX`
+//! so that only the seed is a `bigint`, and field names are camelCase.
+
+use wasm_bindgen::prelude::wasm_bindgen;
+
+use crate::{
+    Emergency, EventKind, Reason, RunwayMode, Severity, StopScope, Surface, Visibility, WakeClass,
+};
+
+/// A count as a `u32`, saturating.
+fn count(n: u64) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// A change to what is known about one aircraft.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RosterEntry {
+    /// The aircraft's identifier, which stays with it.
+    pub id: u32,
+    /// The flight it is now.
+    pub flight: String,
+    /// ICAO type designator.
+    pub aircraft: String,
+    /// Wake class.
+    pub wake: WakeClass,
+    /// Whether it is an arrival.
+    pub arriving: bool,
+    /// The emergency it has declared, if any.
+    pub emergency: Option<Emergency>,
+    /// Whether it has left the scene.
+    pub removed: bool,
+}
+
+impl From<play::motion::RosterEntry> for RosterEntry {
+    fn from(e: play::motion::RosterEntry) -> Self {
+        Self {
+            id: e.id,
+            flight: e.flight,
+            aircraft: e.aircraft.to_owned(),
+            wake: e.wake.into(),
+            arriving: e.arriving,
+            emergency: e.emergency.map(Emergency::from),
+            removed: e.removed,
+        }
+    }
+}
+
+/// One line of the event log.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventLine {
+    /// Sim seconds when it happened.
+    #[wasm_bindgen(js_name = atS)]
+    pub at_s: u32,
+    /// What it is about.
+    pub kind: EventKind,
+    /// How much it matters.
+    pub severity: Severity,
+    /// The flight it concerns, if one.
+    pub flight: Option<String>,
+    /// The runway it concerns, if one.
+    pub runway: Option<String>,
+    /// What happened, in words.
+    pub text: String,
+}
+
+impl From<play::events::EventLine> for EventLine {
+    fn from(e: play::events::EventLine) -> Self {
+        Self {
+            at_s: e.at_s,
+            kind: e.kind.into(),
+            severity: e.severity.into(),
+            flight: e.flight,
+            runway: e.runway,
+            text: e.text,
+        }
+    }
+}
+
+/// What became of a user command.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandResult {
+    /// Whether it was carried out.
+    pub accepted: bool,
+    /// Why not, if it was refused; otherwise empty.
+    pub message: String,
+    /// The log entry as JSON, or empty if nothing was logged.
+    pub logged: String,
+}
+
+impl From<play::session::CommandResult> for CommandResult {
+    fn from(r: play::session::CommandResult) -> Self {
+        Self {
+            accepted: r.accepted,
+            message: r.message,
+            logged: r.logged,
+        }
+    }
+}
+
+/// The airport at a glance.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stats {
+    /// Arrivals waiting to start their approach.
+    #[wasm_bindgen(js_name = waitingToLand)]
+    pub waiting_to_land: u32,
+    /// Arrivals on final approach.
+    #[wasm_bindgen(js_name = onApproach)]
+    pub on_approach: u32,
+    /// Departures waiting to take off.
+    #[wasm_bindgen(js_name = holdingShort)]
+    pub holding_short: u32,
+    /// Planes at or taxiing to a gate.
+    #[wasm_bindgen(js_name = atGates)]
+    pub at_gates: u32,
+    /// Planes clear of the runway waiting for a gate.
+    #[wasm_bindgen(js_name = waitingForGate)]
+    pub waiting_for_gate: u32,
+    /// Flights landed so far.
+    pub landed: u32,
+    /// Flights departed so far.
+    pub departed: u32,
+    /// Flights diverted so far.
+    pub diverted: u32,
+    /// Onward flights cancelled so far.
+    pub cancelled: u32,
+    /// Average delay over the last hour, in whole seconds.
+    #[wasm_bindgen(js_name = averageDelayS)]
+    pub average_delay_s: u32,
+    /// Landings and take-offs in the last hour.
+    #[wasm_bindgen(js_name = movementsLastHour)]
+    pub movements_last_hour: u32,
+}
+
+impl From<play::stats::Stats> for Stats {
+    fn from(s: play::stats::Stats) -> Self {
+        Self {
+            waiting_to_land: s.waiting_to_land,
+            on_approach: s.on_approach,
+            holding_short: s.holding_short,
+            at_gates: s.at_gates,
+            waiting_for_gate: s.waiting_for_gate,
+            landed: count(s.landed),
+            departed: count(s.departed),
+            diverted: count(s.diverted),
+            cancelled: count(s.cancelled),
+            average_delay_s: s.average_delay_s,
+            movements_last_hour: s.movements_last_hour,
+        }
+    }
+}
+
+/// The recovery chart: columns sampled every 5 sim minutes, the last 24
+/// hours.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct History {
+    /// Sim seconds of each sample.
+    #[wasm_bindgen(js_name = timeS)]
+    pub time_s: Vec<u32>,
+    /// Average delay over the hour before, in seconds.
+    #[wasm_bindgen(js_name = averageDelayS)]
+    pub average_delay_s: Vec<u32>,
+    /// Flights waiting in the queue.
+    pub waiting: Vec<u32>,
+    /// Movements over the hour before.
+    pub movements: Vec<u32>,
+    /// Diversions over the hour before.
+    pub diversions: Vec<u32>,
+}
+
+impl From<play::stats::History> for History {
+    fn from(h: play::stats::History) -> Self {
+        Self {
+            time_s: h.time_s,
+            average_delay_s: h.average_delay_s,
+            waiting: h.waiting,
+            movements: h.movements,
+            diversions: h.diversions,
+        }
+    }
+}
+
+/// One runway as drawn.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunwayLayout {
+    /// The runway's name, such as "09L/27R".
+    pub name: String,
+    /// The name of its low end.
+    pub low: String,
+    /// The name of its high end.
+    pub high: String,
+    /// The low end's threshold, decimetres east.
+    #[wasm_bindgen(js_name = lowX)]
+    pub low_x: i32,
+    /// The low end's threshold, decimetres north.
+    #[wasm_bindgen(js_name = lowY)]
+    pub low_y: i32,
+    /// The high end's threshold, decimetres east.
+    #[wasm_bindgen(js_name = highX)]
+    pub high_x: i32,
+    /// The high end's threshold, decimetres north.
+    #[wasm_bindgen(js_name = highY)]
+    pub high_y: i32,
+    /// Width in decimetres.
+    #[wasm_bindgen(js_name = widthDm)]
+    pub width_dm: i32,
+}
+
+/// A stand: where a plane parks.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandLayout {
+    /// Decimetres east.
+    pub x: i32,
+    /// Decimetres north.
+    pub y: i32,
+    /// The parked heading, tenths of a degree.
+    pub heading: u16,
+}
+
+impl From<play::view::StandLayout> for StandLayout {
+    fn from(s: play::view::StandLayout) -> Self {
+        Self {
+            x: s.point.0,
+            y: s.point.1,
+            heading: s.heading_dd,
+        }
+    }
+}
+
+/// A terminal and its gate stands, gate 1 first.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalLayout {
+    /// The terminal's name.
+    pub name: String,
+    /// Decimetres east.
+    pub x: i32,
+    /// Decimetres north.
+    pub y: i32,
+    /// Its gate stands.
+    pub stands: Vec<StandLayout>,
+}
+
+/// A runway end's holding fix.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixLayout {
+    /// The runway end it serves.
+    pub end: String,
+    /// The fix, decimetres east.
+    pub x: i32,
+    /// The fix, decimetres north.
+    pub y: i32,
+    /// The centre of its holding circle, decimetres east.
+    #[wasm_bindgen(js_name = holdX)]
+    pub hold_x: i32,
+    /// The centre of its holding circle, decimetres north.
+    #[wasm_bindgen(js_name = holdY)]
+    pub hold_y: i32,
+}
+
+/// The fixed layout of the scene.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    /// The runways.
+    pub runways: Vec<RunwayLayout>,
+    /// The terminals.
+    pub terminals: Vec<TerminalLayout>,
+    /// Stands for departures with no arriving aircraft.
+    #[wasm_bindgen(js_name = remoteStands)]
+    pub remote_stands: Vec<StandLayout>,
+    /// Every taxi line's points, flat: x then y.
+    #[wasm_bindgen(js_name = taxiPoints)]
+    pub taxi_points: Vec<i32>,
+    /// Where each taxi line starts in `taxiPoints`, counted in points, and
+    /// one past the last.
+    #[wasm_bindgen(js_name = taxiOffsets)]
+    pub taxi_offsets: Vec<u32>,
+    /// The holding fixes.
+    pub fixes: Vec<FixLayout>,
+    /// The scene's west edge.
+    #[wasm_bindgen(js_name = minX)]
+    pub min_x: i32,
+    /// The scene's south edge.
+    #[wasm_bindgen(js_name = minY)]
+    pub min_y: i32,
+    /// The scene's east edge.
+    #[wasm_bindgen(js_name = maxX)]
+    pub max_x: i32,
+    /// The scene's north edge.
+    #[wasm_bindgen(js_name = maxY)]
+    pub max_y: i32,
+}
+
+impl From<play::view::Layout> for Layout {
+    fn from(l: play::view::Layout) -> Self {
+        let (min_x, min_y, max_x, max_y) = l.bounds;
+        Self {
+            runways: l
+                .runways
+                .into_iter()
+                .map(|r| RunwayLayout {
+                    name: r.name,
+                    low: r.low,
+                    high: r.high,
+                    low_x: r.low_threshold.0,
+                    low_y: r.low_threshold.1,
+                    high_x: r.high_threshold.0,
+                    high_y: r.high_threshold.1,
+                    width_dm: r.width_dm,
+                })
+                .collect(),
+            terminals: l
+                .terminals
+                .into_iter()
+                .map(|t| TerminalLayout {
+                    name: t.name,
+                    x: t.point.0,
+                    y: t.point.1,
+                    stands: t.stands.into_iter().map(StandLayout::from).collect(),
+                })
+                .collect(),
+            remote_stands: l.remote_stands.into_iter().map(StandLayout::from).collect(),
+            taxi_points: l.taxi_points,
+            taxi_offsets: l.taxi_offsets,
+            fixes: l
+                .fixes
+                .into_iter()
+                .map(|f| FixLayout {
+                    end: f.end,
+                    x: f.point.0,
+                    y: f.point.1,
+                    hold_x: f.hold_centre.0,
+                    hold_y: f.hold_centre.1,
+                })
+                .collect(),
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        }
+    }
+}
+
+/// One runway's state.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunwayState {
+    /// The runway's name.
+    pub name: String,
+    /// The end in use, if it is open.
+    #[wasm_bindgen(js_name = activeEnd)]
+    pub active_end: Option<String>,
+    /// What it is used for.
+    pub mode: RunwayMode,
+    /// Sim seconds when its closure ends, if it is closed.
+    #[wasm_bindgen(js_name = closedUntilS)]
+    pub closed_until_s: Option<u32>,
+    /// Sim seconds when its inspection ends, if one is under way.
+    #[wasm_bindgen(js_name = inspectionUntilS)]
+    pub inspection_until_s: Option<u32>,
+    /// Arrivals on final approach to it.
+    pub approaches: u32,
+}
+
+/// One terminal's gates.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatesState {
+    /// The terminal's name.
+    pub name: String,
+    /// Gates 1 to this are open.
+    pub open: u16,
+    /// The gates taken, by number.
+    pub occupied: Vec<u16>,
+}
+
+/// A ground stop in force.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StopState {
+    /// Who started it.
+    pub reason: Reason,
+    /// What it holds.
+    pub scope: StopScope,
+}
+
+/// The changing state of the airfield.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Airfield {
+    /// The runways, in layout order.
+    pub runways: Vec<RunwayState>,
+    /// The terminals' gates, in layout order.
+    pub gates: Vec<GatesState>,
+    /// Where the wind blows from, degrees true.
+    #[wasm_bindgen(js_name = windDirectionDeg)]
+    pub wind_direction_deg: u16,
+    /// Wind speed in knots.
+    #[wasm_bindgen(js_name = windSpeedKt)]
+    pub wind_speed_kt: u16,
+    /// Gusts in knots, if any.
+    #[wasm_bindgen(js_name = gustKt)]
+    pub gust_kt: Option<u16>,
+    /// How far pilots can see.
+    pub visibility: Visibility,
+    /// The runways' surface.
+    pub surface: Surface,
+    /// Ground stops in force.
+    #[wasm_bindgen(js_name = groundStops)]
+    pub ground_stops: Vec<StopState>,
+}
+
+impl From<play::view::Airfield> for Airfield {
+    fn from(a: play::view::Airfield) -> Self {
+        Self {
+            runways: a
+                .runways
+                .into_iter()
+                .map(|r| RunwayState {
+                    name: r.name,
+                    active_end: r.active_end,
+                    mode: r.mode.into(),
+                    closed_until_s: r.closed_until_s,
+                    inspection_until_s: r.inspection_until_s,
+                    approaches: r.approaches,
+                })
+                .collect(),
+            gates: a
+                .gates
+                .into_iter()
+                .map(|g| GatesState {
+                    name: g.name,
+                    open: g.open,
+                    occupied: g.occupied,
+                })
+                .collect(),
+            wind_direction_deg: a.wind_direction_deg,
+            wind_speed_kt: a.wind_speed_kt,
+            gust_kt: a.gust_kt,
+            visibility: a.visibility.into(),
+            surface: a.surface.into(),
+            ground_stops: a
+                .ground_stops
+                .into_iter()
+                .map(|s| StopState {
+                    reason: s.reason.into(),
+                    scope: s.scope.into(),
+                })
+                .collect(),
+        }
+    }
+}

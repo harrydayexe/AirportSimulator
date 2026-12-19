@@ -82,6 +82,7 @@ jobs:
       - run: cargo clippy -p airport-sim-wasm --target wasm32-unknown-unknown -- -D warnings
       # The build that shows E4's mistakes in the browser (`just dev-mistakes`).
       - run: cargo clippy -p airport-sim-wasm --target wasm32-unknown-unknown --features mistakes -- -D warnings
+      - run: cargo clippy -p airport-play-wasm --target wasm32-unknown-unknown -- -D warnings
       - run: bun run typecheck
         working-directory: web
       - run: bun test

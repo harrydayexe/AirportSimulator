@@ -13,6 +13,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "airport-play-wasm"
+version = "0.1.0"
+dependencies = [
+ "airport",
+ "play",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "airport-sim"
 version = "0.1.0"
 dependencies = [

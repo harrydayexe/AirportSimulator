@@ -28,7 +28,7 @@ build: build-rust web-build
 build-rust:
     cargo build --workspace
 
-# Compile the wasm crate and generate JS bindings into web/src/wasm
+# Compile both wasm crates (replicas and the live session) and generate JS bindings into web/src/wasm
 [group("build")]
 wasm: (wasm-with "")
 
@@ -41,6 +41,9 @@ wasm-with features:
     cargo build -p airport-sim-wasm --target {{ wasm_target }} --release {{ features }}
     wasm-bindgen --target web --out-dir {{ wasm_out }} \
         target/{{ wasm_target }}/release/airport_sim_wasm.wasm
+    cargo build -p airport-play-wasm --target {{ wasm_target }} --release
+    wasm-bindgen --target web --out-dir {{ wasm_out }} \
+        target/{{ wasm_target }}/release/airport_play_wasm.wasm
 
 # Production build of the web app into web/dist
 [group("build")]
@@ -124,6 +127,7 @@ check: wasm check-ban check-layers check-no-mistakes
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p airport-sim-wasm --target {{ wasm_target }} -- -D warnings
     cargo clippy -p airport-sim-wasm --target {{ wasm_target }} --features mistakes -- -D warnings
+    cargo clippy -p airport-play-wasm --target {{ wasm_target }} -- -D warnings
     cd web && bun run typecheck
 
 # Check the determinism ban still catches one of each banned item
@@ -161,14 +165,14 @@ check-layers:
         exit 1
     fi
 
-# Check that a normal build of the command line and the wasm has none of E4's mistakes
+# Check that a normal build of the command line and both wasm crates has none of E4's mistakes
 [group("check")]
 [script("bash")]
 check-no-mistakes:
     set -euo pipefail
     # Without dev-dependencies: what `cargo build` and `just wasm` compile.
     # Each package with the features it is built with.
-    tree=$(cargo tree -p airport-sim -p airport-sim-wasm --target all \
+    tree=$(cargo tree -p airport-sim -p airport-sim-wasm -p airport-play-wasm --target all \
         -e normal,build --prefix none --format '{p} [{f}]')
     if grep -E '\[([^]]*,)?mistakes(,[^]]*)?\]' <<<"$tree"; then
         echo "a normal build turns on the mistakes of spec ticket E4; only tests and" >&2

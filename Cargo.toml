@@ -16,6 +16,7 @@ raft = { path = "crates/raft" }
 node = { path = "crates/node" }
 host = { path = "crates/host" }
 play = { path = "crates/play" }
+airport-play-wasm = { path = "crates/play-wasm" }
 # Pinned exactly: the wasm-bindgen CLI (see justfile and CI) must match this version.
 wasm-bindgen = "=0.2.130"
 serde = { version = "1", features = ["derive"] }

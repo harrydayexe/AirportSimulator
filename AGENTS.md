@@ -38,9 +38,16 @@ networks or browsers; `raft` is the hand-written agreement logic (`Member`); `no
 endless seeded traffic, surprises, a sim clock, user commands and aircraft motion, and depends
 only on `det`, `airport` and serde; `host` holds the
 simulated hosts (`SimHost` per node, `Sim` for the fake network, disk and clock they share); `cli` (binary `airport-sim`) and `wasm` are thin
-wrappers around `host` for bulk seeded runs and for the browser. `just wasm` compiles the
-`wasm` crate and writes JS bindings to `web/src/wasm/` (generated, not committed), which
-`web/src/sim.ts` loads.
+wrappers around `host` for bulk seeded runs and for the browser, and `cli` also plays `play`
+sessions (`airport-sim play`); `play-wasm` (package `airport-play-wasm`) is the browser's
+thin wrapper around `play`. There are two wasm crates: `just wasm` compiles both and writes
+their JS bindings to `web/src/wasm/` (generated, not committed): `airport_sim_wasm`, which
+`web/src/sim.ts` loads, and `airport_play_wasm`, which the live page loads.
+
+The web app only draws. TypeScript calls the wasm methods, stores what they return and turns
+decimetres and tenths of a degree into pixels; it does no geometry, timing or rules of its own.
+Anything that works something out belongs in Rust (`play`), and TS imports the API's types from
+the generated bindings rather than writing its own.
 
 ## The airport crate
 
@@ -94,14 +101,15 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just check` | `rustfmt --check`, clippy (native + wasm32), TypeScript typecheck, `check-ban`, `check-layers`, `check-no-mistakes` |
 | `just check-ban` | Clippy on `tests/ban-canary/`, which must report every banned item |
 | `just check-layers` | Fails if `det`, `airport`, `raft`, `node` or `play` depends on `host` |
-| `just check-no-mistakes` | Fails if a normal build of the CLI or the wasm turns on E4's `mistakes` feature |
+| `just check-no-mistakes` | Fails if a normal build of the CLI or either wasm crate turns on E4's `mistakes` feature |
 | `just ci` | Everything CI runs: `check`, `test`, `web-build`, `seeds` |
 | `just dev` | Rebuild wasm, then serve the web app at http://localhost:3000 |
-| `just wasm` | Rebuild only the wasm bindings (rerun after Rust changes) |
+| `just wasm` | Rebuild only the bindings of both wasm crates (rerun after Rust changes) |
 | `just dev-mistakes` | Like `just dev`, with E4's switches compiled in and offered on the replica view (never for a release) |
 | `just wasm-mistakes` | Rebuild only the wasm bindings, with E4's switches; `just wasm` puts the normal ones back |
 | `just run ARGS` | Run the CLI, e.g. `just run demo --seed 7` (`just run` alone prints usage) |
 | `just seeds` | Play 300 seeds under faults at each level in a release build with the `paranoid` scans on (`just seeds 1000 hostile` for others); stops at the first failure and prints the command that replays it |
+| `just play-seeds` | Play 1,000 live sessions of 24 sim hours each (`just play-seeds 300 6` for others) in a release build with the `paranoid` scans on, presets in turn; each must have no request refused and its record must replay to the same fingerprint. `airport-sim play --seed S` prints one session's summary, `--record FILE` replays a record |
 | `just seeds-overnight` | Play hostile seeds until one fails or you press Ctrl-C |
 | `just seeds-mistake N` | Play seeds with E4's switch N on until one fails or Ctrl-C (`just seeds-mistake 3 rough 1000` starts at seed 1000); prints the failing seed, how to replay it, and what to type into `just dev-mistakes`. With 3 replicas the first few seeds catch 1, 2, 3, 5 and 9; an assertion stops 10; 7 needs `--replicas 5`; 4, 6 and 8 need the steered runs of `cargo test -p host --test mistakes switch_N` |
 | `just fmt` / `just clean` | Format Rust / remove build outputs |
