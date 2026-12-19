@@ -22,6 +22,7 @@ const MIX_2: u64 = 0x94D0_49BB_1331_11EB;
 /// The result is deterministic and not symmetric: `mix(a, b) != mix(b, a)` in
 /// general. It is **not** cryptographically secure. Its outputs are pinned by
 /// the tests below, because every recorded seed depends on them.
+#[must_use]
 pub fn mix(a: u64, b: u64) -> u64 {
     let mut z = a ^ b.wrapping_mul(GOLDEN);
     z = (z ^ (z >> 30)).wrapping_mul(MIX_1);

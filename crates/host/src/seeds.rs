@@ -2,7 +2,7 @@
 
 use det::{NodeId, Rng};
 
-use crate::hash::mix;
+use det::mix;
 
 /// What a generator is used for. Each purpose gets its own stream, so that changing one (say, the
 /// fault settings) does not shift the numbers another sees (say, the message delays).

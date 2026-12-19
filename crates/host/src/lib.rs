@@ -29,7 +29,6 @@
 //! same code. Built with the `mistakes` feature, both can also play a trial
 //! broken on purpose by a switch of spec ticket E4 ([`mistakes`]).
 
-mod hash;
 pub use airport;
 pub use node;
 pub use raft;
