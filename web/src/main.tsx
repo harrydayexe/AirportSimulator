@@ -2,6 +2,8 @@ import { StrictMode, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { type DemoOptions, type DemoRun, loadSim, parseSeed, runDemo } from "./sim";
 import { ReplayPage } from "./ReplayView";
+import { LivePage } from "./LiveView";
+import { loadPlay } from "./live";
 import { TimelineView } from "./RunwayView";
 import { buildTimeline, clock } from "./timeline";
 
@@ -164,6 +166,7 @@ function RunwayPage({ ready }: { ready: boolean }) {
 const PAGES = [
   { hash: "#runways", label: "Runway timeline" },
   { hash: "#replicas", label: "Replica view" },
+  { hash: "#live", label: "Live (debug)" },
 ] as const;
 type Page = (typeof PAGES)[number]["hash"];
 
@@ -178,7 +181,7 @@ function App() {
   const [page, setPage] = useState<Page>(() => pageOf(window.location.hash));
 
   useEffect(() => {
-    loadSim()
+    Promise.all([loadSim(), loadPlay()])
       .then(() => setReady(true))
       .catch((e: unknown) => setError(`Failed to load simulator: ${String(e)}`));
     const onHash = () => setPage(pageOf(window.location.hash));
@@ -186,7 +189,7 @@ function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // Both pages stay mounted, so each keeps its run when the other is shown.
+  // Every page stays mounted, so each keeps its run when the other is shown.
   return (
     <main>
       <header>
@@ -205,6 +208,9 @@ function App() {
       </div>
       <div hidden={page !== "#replicas"}>
         <ReplayPage ready={ready} active={page === "#replicas"} />
+      </div>
+      <div hidden={page !== "#live"}>
+        <LivePage ready={ready} active={page === "#live"} />
       </div>
     </main>
   );

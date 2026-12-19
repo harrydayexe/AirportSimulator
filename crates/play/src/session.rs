@@ -115,6 +115,19 @@ pub struct Logged {
     pub command: UserCommand,
 }
 
+/// Sim time `ms` as the user reads it: "Day 1, 06:00" at 0.
+///
+/// # Panics
+/// Never: the text always has a day and a time.
+#[must_use]
+pub fn clock_text_at(ms: Ms) -> String {
+    let minutes = ms / MS_PER_MINUTE + 6 * 60;
+    let day = minutes / (24 * 60) + 1;
+    let text = format!("Day {day}, {:02}:{:02}", minutes / 60 % 24, minutes % 60);
+    assert!(day >= 1 && text.len() >= 12, "clock: {text}");
+    text
+}
+
 /// A saved session: enough to replay it exactly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -347,9 +360,7 @@ impl Session {
     /// The clock as the user reads it: "Day 1, 06:00".
     #[must_use]
     pub fn clock_text(&self) -> String {
-        let minutes = self.now / MS_PER_MINUTE + 6 * 60;
-        let day = minutes / (24 * 60) + 1;
-        format!("Day {day}, {:02}:{:02}", minutes / 60 % 24, minutes % 60)
+        clock_text_at(self.now)
     }
 
     /// The speed now.

@@ -22,6 +22,14 @@ pub use values::{
     RunwayLayout, RunwayState, StandLayout, Stats, StopState, TerminalLayout,
 };
 
+/// Whole sim seconds as the user reads them, as [`Session::clock_text`]
+/// does for now: "Day 1, 06:00" at 0.
+#[wasm_bindgen(js_name = clockAt)]
+#[must_use]
+pub fn clock_at(at_s: u32) -> String {
+    play::session::clock_text_at(u64::from(at_s) * 1_000)
+}
+
 /// How a session starts. The constructor gives the defaults: seed 1,
 /// `ParallelsAndCrossing`, `Normal`, rush hours on, `Occasional`, `X20`.
 #[wasm_bindgen]

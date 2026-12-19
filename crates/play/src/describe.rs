@@ -10,9 +10,30 @@ pub fn clock(ms: u64) -> String {
     format!("{:02}:{:02}:{:02}", s / 3_600, s / 60 % 60, s % 60)
 }
 
-/// The line for one output about gates and taxiing.
+/// Sim time `ms` as a time of day, `hh:mm:ss`, with sim time 0 at 06:00:
+/// the clock the live session shows.
+///
+/// # Panics
+/// Never: `clock` always writes eight characters for a time within a day.
+#[must_use]
+pub fn time_of_day(ms: u64) -> String {
+    const DAY_MS: u64 = 24 * 3_600_000;
+    let text = clock((ms % DAY_MS + 6 * 3_600_000) % DAY_MS);
+    assert_eq!(text.len(), 8, "time of day: {text}");
+    text
+}
+
+/// The line for one output about gates and taxiing, with times as
+/// [`clock`] writes them.
 #[must_use]
 pub fn describe_ground(output: &Output) -> String {
+    describe_ground_with(output, &clock)
+}
+
+/// The line for one output about gates and taxiing, with times as `clock`
+/// writes them.
+#[must_use]
+pub fn describe_ground_with(output: &Output, clock: &dyn Fn(u64) -> String) -> String {
     match output {
         Output::GateAssigned {
             flight,
@@ -89,13 +110,21 @@ pub fn describe_ground(output: &Output) -> String {
     }
 }
 
-/// The line for one output, or `None` for outputs that print nothing.
+/// The line for one output, or `None` for outputs that print nothing,
+/// with times as [`clock`] writes them.
+#[must_use]
+pub fn describe(output: &Output) -> Option<String> {
+    describe_with(output, &clock)
+}
+
+/// The line for one output, or `None` for outputs that print nothing,
+/// with times as `clock` writes them.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
     reason = "one line per kind of output reads best in one place"
 )]
-pub fn describe(output: &Output) -> Option<String> {
+pub fn describe_with(output: &Output, clock: &dyn Fn(u64) -> String) -> Option<String> {
     let tag = |emergency: &Option<_>| match emergency {
         Some(kind) => format!(" [{kind:?}]").to_lowercase(),
         None => String::new(),
@@ -110,7 +139,7 @@ pub fn describe(output: &Output) -> Option<String> {
         | Output::Rerouted { .. }
         | Output::Cancelled { .. }
         | Output::RunwayModeChanged { .. }
-        | Output::GatesChanged { .. } => describe_ground(output),
+        | Output::GatesChanged { .. } => describe_ground_with(output, clock),
         Output::Rejected {
             subject,
             at_ms,
@@ -263,4 +292,19 @@ pub fn describe(output: &Output) -> Option<String> {
             if *clear { "" } else { ", another remains" }
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clock, time_of_day};
+
+    #[test]
+    fn the_live_clock_starts_at_six_and_wraps_at_midnight() {
+        assert_eq!(clock(0), "00:00:00");
+        assert_eq!(time_of_day(0), "06:00:00");
+        assert_eq!(time_of_day(45 * 60_000 + 8_000), "06:45:08");
+        // 18 hours after 06:00 is midnight; 19 h 1 min is 01:01 the next day.
+        assert_eq!(time_of_day(18 * 3_600_000), "00:00:00");
+        assert_eq!(time_of_day(19 * 3_600_000 + 60_000), "01:01:00");
+    }
 }

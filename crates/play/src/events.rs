@@ -4,7 +4,7 @@
 use airport::{Ms, Output};
 use serde::{Deserialize, Serialize};
 
-use crate::describe::describe;
+use crate::describe::{describe_with, time_of_day};
 use crate::motion::output_time;
 
 /// What an event line is about. The numbers are part of the browser API:
@@ -103,9 +103,10 @@ pub fn seconds(ms: Ms) -> u32 {
     u32::try_from(ms / 1_000).unwrap_or(u32::MAX)
 }
 
-/// The text of [`describe`] without its leading clock.
+/// The text of [`describe_with`] without its leading clock, other times
+/// written as times of day.
 fn text_of(output: &Output) -> Option<String> {
-    let line = describe(output)?;
+    let line = describe_with(output, &time_of_day)?;
     let text = match line.split_once(' ') {
         Some((_, rest)) => rest.to_owned(),
         None => line,

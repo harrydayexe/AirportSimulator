@@ -485,3 +485,131 @@ th {
   color: var(--text-muted);
   font-family: system-ui, sans-serif;
 }
+
+/* Live (debug) page */
+.live {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 900px) {
+  .live {
+    grid-template-columns: 1fr;
+  }
+}
+.live .speed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.live .speed strong {
+  margin-right: 8px;
+  font-size: 16px;
+}
+.live .speed button {
+  padding: 4px 10px;
+}
+.live .speed button[aria-pressed="true"] {
+  background: var(--series-1);
+  color: #fff;
+}
+.live canvas.map {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border: 1px solid var(--grid);
+  border-radius: 8px;
+}
+.live .legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.live .legend span {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.live-side {
+  display: grid;
+  gap: 12px;
+}
+.stats.compact {
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 6px;
+}
+.stats.compact div {
+  padding: 6px 8px;
+}
+.stats.compact dd {
+  font-size: 16px;
+}
+.history {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.history svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  background: var(--surface-1);
+  border: 1px solid var(--grid);
+  border-radius: 8px;
+}
+.commands {
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--grid);
+  border-radius: 8px;
+}
+.commands div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: end;
+}
+.commands label {
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.commands input[type="number"] {
+  width: 6em;
+}
+.commands button {
+  padding: 6px 10px;
+}
+.events {
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+  font-size: 12px;
+  background: var(--surface-1);
+  border: 1px solid var(--grid);
+  border-radius: 8px;
+}
+.events li.warning {
+  color: var(--series-2);
+}
+.events li.alert {
+  color: var(--status-critical);
+  font-weight: 600;
+}
+.stopped {
+  padding: 8px 12px;
+  border: 1px solid var(--status-critical);
+  border-radius: 8px;
+}
