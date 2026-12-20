@@ -228,6 +228,8 @@ function draw(canvas: HTMLCanvasElement, live: Live, airfield: PlainAirfield | u
       ctx.arc(x, y, 7, 0, 2 * Math.PI);
       ctx.stroke();
     }
+    // Parked aircraft go unlabelled, or the stands would be unreadable.
+    if (phases[i] === Phase.AtGate || phases[i] === Phase.AtStand) continue;
     ctx.fillStyle = flag & FLAG_DELAYED ? "#d03b3b" : ink;
     ctx.fillText(live.roster.get(ids[i]!)?.flight ?? String(ids[i]), x + 6, y - 6);
   }
