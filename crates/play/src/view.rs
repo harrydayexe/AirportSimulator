@@ -81,6 +81,9 @@ pub struct Layout {
     pub fixes: Vec<FixLayout>,
     /// Westmost, southmost, eastmost and northmost edges.
     pub bounds: (i32, i32, i32, i32),
+    /// The ground alone, with a margin: runways, taxi lines and stands, as
+    /// `bounds` writes them. For a view that shows taxiing aircraft.
+    pub airfield_bounds: (i32, i32, i32, i32),
 }
 
 impl Layout {
@@ -142,6 +145,11 @@ impl Layout {
                 })
                 .collect(),
             bounds: (min_x, min_y, max_x, max_y),
+            airfield_bounds: (0, 0, 0, 0),
+        };
+        let layout = Self {
+            airfield_bounds: ground_bounds(&layout),
+            ..layout
         };
         assert_eq!(
             layout.taxi_offsets.last().map(|&n| n as usize * 2),
@@ -149,8 +157,52 @@ impl Layout {
             "layout: taxi offsets do not cover the points"
         );
         assert!(min_x < max_x && min_y < max_y, "layout: empty bounds");
+        let (a, b, c, d) = layout.airfield_bounds;
+        assert!(
+            min_x <= a && a < c && c <= max_x && min_y <= b && b < d && d <= max_y,
+            "layout: the airfield {:?} is not inside the scene",
+            layout.airfield_bounds
+        );
         layout
     }
+}
+
+/// How far the airfield view reaches past the outermost ground point, in
+/// decimetres: 300 m.
+const AIRFIELD_MARGIN_DM: i32 = 3_000;
+
+/// The box around every runway threshold, taxi point and stand of
+/// `layout`, widened by [`AIRFIELD_MARGIN_DM`] and kept inside its bounds.
+fn ground_bounds(layout: &Layout) -> (i32, i32, i32, i32) {
+    let stands = layout
+        .terminals
+        .iter()
+        .flat_map(|t| t.stands.iter())
+        .chain(&layout.remote_stands)
+        .map(|s| s.point);
+    let thresholds = layout
+        .runways
+        .iter()
+        .flat_map(|r| [r.low_threshold, r.high_threshold]);
+    let taxi = layout.taxi_points.chunks_exact(2).map(|p| (p[0], p[1]));
+    let mut points = stands.chain(thresholds).chain(taxi);
+    let first = points.next().expect("a layout has runways");
+    let (min_x, min_y, max_x, max_y) = points.fold(
+        (first.0, first.1, first.0, first.1),
+        |(a, b, c, d), (x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
+    );
+    let (sx, sy, ex, ey) = layout.bounds;
+    let ground = (
+        (min_x - AIRFIELD_MARGIN_DM).max(sx),
+        (min_y - AIRFIELD_MARGIN_DM).max(sy),
+        (max_x + AIRFIELD_MARGIN_DM).min(ex),
+        (max_y + AIRFIELD_MARGIN_DM).min(ey),
+    );
+    assert!(
+        ground.0 < ground.2 && ground.1 < ground.3,
+        "layout: empty airfield {ground:?}"
+    );
+    ground
 }
 
 /// One runway's state.

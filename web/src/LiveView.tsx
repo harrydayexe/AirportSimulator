@@ -113,7 +113,7 @@ interface Live {
 }
 
 /** Draws the layout and the aircraft of the frame now. */
-function draw(canvas: HTMLCanvasElement, live: Live, airfield: PlainAirfield | undefined) {
+function draw(canvas: HTMLCanvasElement, live: Live, airfield: PlainAirfield | undefined, ground: boolean) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const dpr = window.devicePixelRatio || 1;
@@ -125,18 +125,22 @@ function draw(canvas: HTMLCanvasElement, live: Live, airfield: PlainAirfield | u
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const style = getComputedStyle(canvas);
-  const ground = style.getPropertyValue("--surface-1") || "#fff";
+  const paper = style.getPropertyValue("--surface-1") || "#fff";
   const ink = style.getPropertyValue("--text-primary") || "#000";
   const muted = style.getPropertyValue("--text-muted") || "#888";
-  ctx.fillStyle = ground;
+  ctx.fillStyle = paper;
   ctx.fillRect(0, 0, w, h);
 
   const l = live.layout;
-  const scale = Math.min(w / (l.maxX - l.minX), h / (l.maxY - l.minY));
-  const offX = (w - (l.maxX - l.minX) * scale) / 2;
-  const offY = (h - (l.maxY - l.minY) * scale) / 2;
-  const px = (x: number) => offX + (x - l.minX) * scale;
-  const py = (y: number) => offY + (l.maxY - y) * scale;
+  // The box to fit: the whole scene, or the ground alone.
+  const [minX, minY, maxX, maxY] = ground
+    ? [l.groundMinX, l.groundMinY, l.groundMaxX, l.groundMaxY]
+    : [l.minX, l.minY, l.maxX, l.maxY];
+  const scale = Math.min(w / (maxX - minX), h / (maxY - minY));
+  const offX = (w - (maxX - minX) * scale) / 2;
+  const offY = (h - (maxY - minY) * scale) / 2;
+  const px = (x: number) => offX + (x - minX) * scale;
+  const py = (y: number) => offY + (maxY - y) * scale;
 
   // Taxi lines.
   ctx.strokeStyle = muted;
@@ -298,6 +302,8 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
   const [emergency, setEmergency] = useState<number>(Emergency.Mayday);
   const eventsRef = useRef<Event[]>([]);
   const stoppedRef = useRef(false);
+  const [ground, setGround] = useState(true);
+  const groundRef = useRef(true);
   const seed = parseSeed(seedText);
 
   const adopt = (session: Session, seedLabel: string) => {
@@ -361,7 +367,7 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
           airfieldRef.current = copyAirfield(live.session);
           setAirfield(airfieldRef.current);
         }
-        draw(canvas, live, airfieldRef.current);
+        draw(canvas, live, airfieldRef.current, groundRef.current);
         if (now - lastPanel > 250) {
           lastPanel = now;
           setClock(live.session.clockText());
@@ -504,6 +510,17 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              aria-pressed={ground}
+              title="Show the ground alone, or the whole airspace"
+              onClick={() => {
+                groundRef.current = !ground;
+                setGround(!ground);
+              }}
+            >
+              {ground ? "Ground" : "Airspace"}
+            </button>
           </div>
           <canvas ref={canvasRef} className="map" />
           <ul className="legend">

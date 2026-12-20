@@ -298,11 +298,24 @@ pub struct Layout {
     /// The scene's north edge.
     #[wasm_bindgen(js_name = maxY)]
     pub max_y: i32,
+    /// The ground's west edge, with a margin.
+    #[wasm_bindgen(js_name = groundMinX)]
+    pub ground_min_x: i32,
+    /// The ground's south edge, with a margin.
+    #[wasm_bindgen(js_name = groundMinY)]
+    pub ground_min_y: i32,
+    /// The ground's east edge, with a margin.
+    #[wasm_bindgen(js_name = groundMaxX)]
+    pub ground_max_x: i32,
+    /// The ground's north edge, with a margin.
+    #[wasm_bindgen(js_name = groundMaxY)]
+    pub ground_max_y: i32,
 }
 
 impl From<play::view::Layout> for Layout {
     fn from(l: play::view::Layout) -> Self {
         let (min_x, min_y, max_x, max_y) = l.bounds;
+        let (ground_min_x, ground_min_y, ground_max_x, ground_max_y) = l.airfield_bounds;
         Self {
             runways: l
                 .runways
@@ -346,6 +359,10 @@ impl From<play::view::Layout> for Layout {
             min_y,
             max_x,
             max_y,
+            ground_min_x,
+            ground_min_y,
+            ground_max_x,
+            ground_max_y,
         }
     }
 }

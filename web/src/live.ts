@@ -62,6 +62,10 @@ export interface PlainLayout {
   minY: number;
   maxX: number;
   maxY: number;
+  groundMinX: number;
+  groundMinY: number;
+  groundMaxX: number;
+  groundMaxY: number;
 }
 
 /** A plain copy of the airfield's state. */
@@ -118,6 +122,10 @@ export function copyLayout(session: Session): PlainLayout {
     minY: l.minY,
     maxX: l.maxX,
     maxY: l.maxY,
+    groundMinX: l.groundMinX,
+    groundMinY: l.groundMinY,
+    groundMaxX: l.groundMaxX,
+    groundMaxY: l.groundMaxY,
   };
   l.free();
   return plain;
