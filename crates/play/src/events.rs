@@ -122,7 +122,11 @@ fn text_of(output: &Output) -> Option<String> {
 pub fn line_for(output: &Output) -> Option<EventLine> {
     use EventKind as K;
     use Severity::{Alert, Info, Warning};
-    let at = output_time(output)?;
+    // An inspection is told when it starts, which may lie ahead.
+    let at = match output {
+        Output::RunwayInspection { from_ms, .. } => *from_ms,
+        _ => output_time(output)?,
+    };
     let text = text_of(output)?;
     let (kind, severity, flight, runway): (EventKind, Severity, Option<&str>, Option<&str>) =
         match output {
@@ -167,10 +171,37 @@ pub fn line_for(output: &Output) -> Option<EventLine> {
         at_s: seconds(at),
         kind,
         severity,
-        flight: flight.map(str::to_owned),
+        // A command from a record can name no flight; say none.
+        flight: flight.filter(|f| !f.is_empty()).map(str::to_owned),
         runway: runway.map(str::to_owned),
         text,
     };
-    assert!(line.flight.as_deref() != Some(""), "events: empty flight");
     Some(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inspection_is_an_alert_at_its_start_and_a_nameless_flight_is_none() {
+        let line = line_for(&Output::RunwayInspection {
+            runway: "09/27".to_owned(),
+            from_ms: 90_000,
+            until_ms: 990_000,
+        })
+        .expect("an inspection line");
+        assert_eq!(
+            (line.kind, line.severity, line.at_s),
+            (EventKind::Inspection, Severity::Alert, 90)
+        );
+        assert_eq!(line.runway.as_deref(), Some("09/27"));
+        let line = line_for(&Output::Rejected {
+            at_ms: 0,
+            subject: String::new(),
+            reason: airport::command::RejectReason::UnknownFlight,
+        })
+        .expect("a rejection line");
+        assert_eq!(line.flight, None);
+    }
 }

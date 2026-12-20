@@ -96,12 +96,17 @@ seeds count="300" levels="calm rough hostile":
         target/release/airport-sim seeds --level "$level" --seeds "0..{{ count }}"; \
     done
 
-# Play live sessions seed after seed, a day each, every one replayed from its
-# record, stopping at the first an assertion stops or that has a request refused
+# Play live sessions seed after seed, a day each, each replayed from its record; stops at the first failure
 [group("test")]
 play-seeds count="1000" hours="24":
     cargo build --release -p airport-sim --features paranoid
     target/release/airport-sim play --seeds "0..{{ count }}" --hours {{ hours }}
+
+# Check motion invariants M1 to M6 every 250 ms over many seeds, each on every preset, through a disrupted day
+[group("test")]
+play-motion seeds="0..1000" hours="24":
+    PLAY_MOTION_SEEDS="{{ seeds }}" PLAY_MOTION_HOURS={{ hours }} \
+        cargo test --release -p play --features paranoid --test motion_seeds
 
 # Play seeds under faults until one fails or you stop it (Ctrl-C), e.g. overnight
 [group("test")]

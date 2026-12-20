@@ -77,7 +77,9 @@ function RunwayPage({ ready }: { ready: boolean }) {
               max={max}
               required
               value={form[key]}
-              onChange={(e) => setForm({ ...form, [key]: Math.min(max, Math.max(min, Math.trunc(Number(e.target.value)))) })}
+              onChange={(e) =>
+                setForm({ ...form, [key]: Math.min(max, Math.max(min, Math.trunc(Number(e.target.value)))) })
+              }
             />
           </label>
         ))}
@@ -177,13 +179,18 @@ function pageOf(hash: string): Page {
 
 function App() {
   const [ready, setReady] = useState(false);
+  const [playReady, setPlayReady] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [page, setPage] = useState<Page>(() => pageOf(window.location.hash));
 
   useEffect(() => {
-    Promise.all([loadSim(), loadPlay()])
+    loadSim()
       .then(() => setReady(true))
       .catch((e: unknown) => setError(`Failed to load simulator: ${String(e)}`));
+    // The live page has its own wasm, so the other pages never wait on it.
+    loadPlay()
+      .then(() => setPlayReady(true))
+      .catch((e: unknown) => setError(`Failed to load the live session: ${String(e)}`));
     const onHash = () => setPage(pageOf(window.location.hash));
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -210,7 +217,7 @@ function App() {
         <ReplayPage ready={ready} active={page === "#replicas"} />
       </div>
       <div hidden={page !== "#live"}>
-        <LivePage ready={ready} active={page === "#live"} />
+        <LivePage ready={playReady} active={page === "#live"} />
       </div>
     </main>
   );

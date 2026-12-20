@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use airport::command::{Command, Emergency, Reason, StopScope, Surface, Visibility};
 use airport::state::Kind;
-use airport::{MS_PER_MINUTE, Ms, Snapshot};
+use airport::{MS_PER_MINUTE, Ms, Snapshot, Wind};
 use det::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +67,7 @@ pub const WEIGHTS: [(SurpriseKind, u64); 6] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Item {
     Next,
-    LiftStorm,
+    LiftStorm { previous: Wind, set: Wind },
     Dry { previous: Surface },
     ClearFog { previous: Visibility },
 }
@@ -189,19 +189,28 @@ impl Surprises {
                 }
                 fired
             }
-            Item::LiftStorm => {
+            Item::LiftStorm { previous, set } => {
                 let stopped = snapshot
                     .ground_stops
                     .iter()
                     .any(|s| s.reason == Reason::Storm);
+                let mut commands = Vec::new();
+                if stopped {
+                    commands.push(Command::LiftGroundStop {
+                        reason: Reason::Storm,
+                    });
+                }
+                // The storm's wind goes, unless someone has changed it since.
+                if snapshot.wind == set {
+                    commands.push(Command::SetWind {
+                        direction_deg: previous.direction_deg,
+                        speed_kt: previous.speed_kt,
+                        gust_kt: previous.gust_kt,
+                    });
+                }
+                assert!(commands.len() <= 2, "surprises: too much to lift");
                 Fired {
-                    commands: if stopped {
-                        vec![Command::LiftGroundStop {
-                            reason: Reason::Storm,
-                        }]
-                    } else {
-                        Vec::new()
-                    },
+                    commands,
                     alert: None,
                 }
             }
@@ -353,7 +362,18 @@ impl Surprises {
             },
         ];
         let lift = now + lasts * MS_PER_MINUTE;
-        self.add(lift, Item::LiftStorm);
+        let set = Wind {
+            direction_deg: direction,
+            speed_kt: speed,
+            gust_kt: Some(speed.saturating_add(15)),
+        };
+        self.add(
+            lift,
+            Item::LiftStorm {
+                previous: snapshot.wind,
+                set,
+            },
+        );
         if snapshot.surface == Surface::Dry {
             commands.push(Command::SetConditions {
                 visibility: snapshot.visibility,
@@ -444,5 +464,50 @@ mod tests {
         assert!((1_000 + 15 * MS_PER_MINUTE..=1_000 + 45 * MS_PER_MINUTE).contains(&due));
         surprises.set_level(SurpriseLevel::Off, 2_000);
         assert_eq!(surprises.next_due(), None);
+    }
+
+    #[test]
+    fn a_storm_puts_the_wind_back_unless_someone_changed_it() {
+        for user_changes_it in [false, true] {
+            let mut airport = Airport::new(Preset::SingleRunway.config()).unwrap();
+            let before = airport.snapshot().wind;
+            let mut surprises = Surprises::new(3, SurpriseLevel::Frequent);
+            let mut storm_wind = None;
+            let mut lifted = false;
+            while let Some(at) = surprises.next_due().filter(|_| !lifted) {
+                let _ = airport.apply(&Command::AdvanceTime { now_ms: at });
+                let fired = surprises.fire(at, &airport.snapshot());
+                let storm = matches!(fired.alert, Some((SurpriseKind::Thunderstorm, _)));
+                let lifts = fired
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, Command::LiftGroundStop { .. }));
+                if storm_wind.is_none() && !storm {
+                    continue;
+                }
+                for command in &fired.commands {
+                    let _ = airport.apply(command);
+                }
+                if storm {
+                    storm_wind = Some(airport.snapshot().wind);
+                    assert_ne!(storm_wind, Some(before));
+                    if user_changes_it {
+                        let _ = airport.apply(&Command::SetWind {
+                            direction_deg: 123,
+                            speed_kt: 4,
+                            gust_kt: None,
+                        });
+                    }
+                }
+                lifted = lifts;
+            }
+            assert!(lifted, "the storm never lifted");
+            let after = airport.snapshot().wind;
+            if user_changes_it {
+                assert_eq!((after.direction_deg, after.speed_kt), (123, 4));
+            } else {
+                assert_eq!(after, before);
+            }
+        }
     }
 }

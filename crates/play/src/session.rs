@@ -294,8 +294,8 @@ impl Session {
     /// A session that replays `record`, as [`Session::from_record`].
     ///
     /// # Errors
-    /// If the record is not of this format, or its commands are out of
-    /// order or past its end.
+    /// If the record is not of this format, its commands are out of order
+    /// or past its end, or one is not a command the user's methods give.
     pub fn replaying(record: Record) -> Result<Self, RecordError> {
         if record.format != RECORD_FORMAT {
             return Err(RecordError(format!(
@@ -316,6 +316,15 @@ impl Session {
             ));
         }
         let mut session = Self::new(record.options);
+        if let Some(reason) = record
+            .commands
+            .iter()
+            .find_map(|c| session.not_a_user_command(&c.command))
+        {
+            return Err(RecordError(format!(
+                "the record has a command no user can give: {reason}"
+            )));
+        }
         session.replay = record.commands.into();
         session.check = Some((record.end_ms, record.fingerprint));
         Ok(session)
@@ -438,7 +447,12 @@ impl Session {
                 Due::Surprise => self.fire_surprise(at),
                 Due::Replay => {
                     let entry = self.replay.pop_front().expect("replay item due");
-                    self.apply_logged(entry);
+                    // The live session refuses, and so never logs, an
+                    // emergency for a flight not waiting; a record that has
+                    // one was not made here, and it is skipped.
+                    if self.waiting_for(&entry.command) {
+                        self.apply_logged(entry);
+                    }
                 }
                 Due::Check => self.check_record(),
             }
@@ -600,7 +614,74 @@ impl Session {
         result
     }
 
+    /// Why `command` is not one the user's methods give, if it is not:
+    /// only those may come from a record.
+    fn not_a_user_command(&self, command: &UserCommand) -> Option<String> {
+        let UserCommand::Airport(command) = command else {
+            return None;
+        };
+        let refusal = match command {
+            Command::CloseRunway { reason, .. }
+            | Command::OpenRunway { reason, .. }
+            | Command::GroundStop { reason, .. }
+            | Command::LiftGroundStop { reason }
+                if *reason != Reason::Other =>
+            {
+                Some("only surprises close runways or stop traffic for that reason".to_owned())
+            }
+            Command::CloseRunway { .. }
+            | Command::OpenRunway { .. }
+            | Command::GroundStop { .. }
+            | Command::LiftGroundStop { .. }
+            | Command::SetWind { .. }
+            | Command::SetConditions { .. }
+            | Command::SetRunwayMode { .. }
+            | Command::DeclareEmergency { .. } => None,
+            Command::SetGates { terminal, gates } => {
+                let scene = self.planner.scene();
+                let drawn = scene
+                    .terminal_index(terminal)
+                    .map(|t| scene.terminals[t].stands.len());
+                match drawn {
+                    Some(n) if usize::from(*gates) <= n => None,
+                    Some(_) => Some("more gates than the terminal has stands".to_owned()),
+                    None => Some(format!("no terminal {terminal}")),
+                }
+            }
+            Command::AdvanceTime { .. }
+            | Command::RequestLanding { .. }
+            | Command::RequestDeparture { .. } => Some(format!("{command:?}")),
+        };
+        assert!(
+            refusal.as_ref().is_none_or(|r| !r.is_empty()),
+            "session: empty refusal"
+        );
+        refusal
+    }
+
+    /// Whether `command`, if it declares an emergency, names a flight
+    /// waiting in the queue, as [`Session::declare_emergency`] requires.
+    fn waiting_for(&self, command: &UserCommand) -> bool {
+        let UserCommand::Airport(Command::DeclareEmergency { flight, .. }) = command else {
+            return true;
+        };
+        let waiting = self
+            .airport
+            .snapshot()
+            .queue
+            .iter()
+            .any(|f| &f.flight == flight);
+        assert!(
+            !waiting || !flight.is_empty(),
+            "session: a flight with no name waits"
+        );
+        waiting
+    }
+
     fn user(&mut self, command: Command) -> CommandResult {
+        if self.replay_pending() {
+            return CommandResult::refused("a record is replaying; wait for it to end");
+        }
         self.apply_logged(Logged {
             at_ms: self.now,
             command: UserCommand::Airport(command),
@@ -806,6 +887,9 @@ impl Session {
 
     /// Changes how often surprises come, drawing the next one afresh.
     pub fn set_surprises(&mut self, level: SurpriseLevel) -> CommandResult {
+        if self.replay_pending() {
+            return CommandResult::refused("a record is replaying; wait for it to end");
+        }
         self.apply_logged(Logged {
             at_ms: self.now,
             command: UserCommand::Surprises {

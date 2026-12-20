@@ -309,7 +309,11 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
   const seed = parseSeed(seedText);
 
   const adopt = (session: Session, seedLabel: string) => {
-    liveRef.current?.session.free();
+    try {
+      liveRef.current?.session.free();
+    } catch {
+      // A trapped instance cannot free; the page reload starts afresh.
+    }
     const l = copyLayout(session);
     liveRef.current = { session, seed: seedLabel, layout: l, roster: new Map(), airfieldVersion: -1, logged: [] };
     eventsRef.current = [];
@@ -476,7 +480,7 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
           <input type="checkbox" checked={rush} onChange={(e) => setRush(e.target.checked)} />
         </label>
         <EnumSelect label="Surprises" e={SurpriseLevel} value={surprises} onChange={setSurprises} />
-        <button type="submit" disabled={!ready || seed === undefined}>
+        <button type="submit" disabled={!ready || seed === undefined || stopped !== undefined}>
           New session
         </button>
         <button type="button" onClick={exportRecord} disabled={!layout}>
@@ -499,7 +503,8 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
       {error && <p role="alert">{error}</p>}
       {stopped && (
         <p role="alert" className="stopped">
-          {stopped} <button onClick={copyLog}>Copy command log</button>
+          {stopped} The WebAssembly instance cannot run again: reload the page to start afresh.{" "}
+          <button onClick={copyLog}>Copy command log</button>
         </p>
       )}
 

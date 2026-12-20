@@ -6,7 +6,6 @@ use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
 use det::Rng;
 use play::Preset;
 use play::events::EventKind;
-use play::feed::TrafficLevel;
 use play::motion::FrameColumns;
 use play::session::{CommandResult, MAX_TICK_MS, Session, SessionOptions, Speed};
 use play::surprise::SurpriseLevel;
@@ -334,5 +333,56 @@ fn the_stats_count_what_happened() {
     assert_eq!(history.time_s.first(), Some(&0));
     assert_eq!(history.time_s.last(), Some(&10_800));
     assert_eq!(history.time_s.len(), 37);
-    let _ = TrafficLevel::Busy;
+}
+
+#[test]
+fn a_record_holds_only_what_a_user_can_do_and_replays_before_the_user_acts() {
+    use airport::command::{Command, Reason};
+    use play::session::{Logged, UserCommand};
+    let mut live = Session::new(options(12, Preset::SingleRunway, SurpriseLevel::Off));
+    live.advance_to(20 * MS_PER_MINUTE);
+    let good = live.record();
+    let at = |command| Logged {
+        at_ms: 10 * MS_PER_MINUTE,
+        command: UserCommand::Airport(command),
+    };
+    for bad in [
+        Command::AdvanceTime { now_ms: 0 },
+        Command::RequestLanding {
+            flight: String::new(),
+            aircraft: "A320".to_owned(),
+            earliest_ms: 0,
+            onward: None,
+            hold_ms: None,
+        },
+        Command::CloseRunway {
+            runway: "09/27".to_owned(),
+            reason: Reason::Storm,
+            reopens_ms: 20 * MS_PER_MINUTE,
+        },
+        Command::SetGates {
+            terminal: "T1".to_owned(),
+            gates: 999,
+        },
+    ] {
+        let mut record = good.clone();
+        record.commands.push(at(bad.clone()));
+        let json = serde_json::to_string(&record).unwrap();
+        assert!(Session::from_record(&json).is_err(), "{bad:?}");
+    }
+
+    // An emergency for a flight that is not waiting is skipped, as the
+    // live session would have refused it.
+    let mut record = good.clone();
+    record.commands.push(at(Command::DeclareEmergency {
+        flight: "NOBODY".to_owned(),
+        kind: Emergency::Mayday,
+    }));
+    let mut replay = Session::from_record(&serde_json::to_string(&record).unwrap()).unwrap();
+    assert!(!replay.close_runway("09/27", 10).accepted);
+    assert!(!replay.set_surprises(SurpriseLevel::Frequent).accepted);
+    replay.advance_to(20 * MS_PER_MINUTE);
+    assert!(!replay.replay_pending());
+    assert_eq!(replay.fingerprint(), live.fingerprint());
+    assert!(replay.close_runway("09/27", 10).accepted);
 }
