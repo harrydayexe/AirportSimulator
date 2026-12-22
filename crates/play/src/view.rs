@@ -2,6 +2,7 @@
 //! and the changing state of the airfield.
 
 use airport::command::{Reason, RunwayMode, StopScope, Surface, Visibility};
+use airport::state::RunwaySnapshot;
 use airport::{Ms, Snapshot};
 use serde::{Deserialize, Serialize};
 
@@ -253,6 +254,9 @@ pub struct RunwayState {
     pub inspection_until_s: Option<u32>,
     /// Planes on final approach to it.
     pub approaches: u32,
+    /// What its label says while nothing can use it, such as "09L/27R
+    /// closed until 10:15"; otherwise empty.
+    pub notice: String,
 }
 
 /// One terminal's gates.
@@ -331,6 +335,7 @@ impl Airfield {
                         .flatten(),
                     inspection_until_s: r.inspection_until_ms.filter(|&t| t > now).map(seconds),
                     approaches: u32::try_from(r.approaches.len()).unwrap_or(u32::MAX),
+                    notice: runway_notice(r, now).unwrap_or_default(),
                 })
                 .collect(),
             gates: snapshot.ground.as_ref().map_or_else(Vec::new, |g| {
@@ -383,23 +388,38 @@ fn until(ms: Option<Ms>) -> String {
     ms.map_or_else(String::new, |ms| format!(" until {}", hour_and_minute(ms)))
 }
 
+/// Why nothing can use `runway` at `now` and until when, in words, if
+/// nothing can.
+fn runway_notice(runway: &RunwaySnapshot, now: Ms) -> Option<String> {
+    assert!(!runway.name.is_empty(), "runway_notice: no name");
+    if !runway.closures.is_empty() {
+        return Some(format!(
+            "{} closed{}",
+            runway.name,
+            until(runway.reopens_ms)
+        ));
+    }
+    let ends = runway.inspection_until_ms.filter(|&t| t > now)?;
+    Some(format!(
+        "{} being inspected{}",
+        runway.name,
+        until(Some(ends))
+    ))
+}
+
 /// The most important thing happening now, in words: a storm, a ground
 /// stop, no runway to use, closed runways, inspections, fog, or nothing.
 fn headline(snapshot: &Snapshot, storm: Option<Ms>, fog: Option<Ms>) -> String {
     let now = snapshot.now_ms;
     let runways = &snapshot.runways;
-    let closed: Vec<String> = runways
+    let (closed, inspected): (Vec<_>, Vec<_>) = runways
         .iter()
-        .filter(|r| !r.closures.is_empty())
-        .map(|r| format!("{} closed{}", r.name, until(r.reopens_ms)))
-        .collect();
-    let inspected: Vec<String> = runways
-        .iter()
-        .filter_map(|r| {
-            let ends = r.inspection_until_ms.filter(|&t| t > now)?;
-            Some(format!("{} being inspected{}", r.name, until(Some(ends))))
-        })
-        .collect();
+        .filter_map(|r| Some((!r.closures.is_empty(), runway_notice(r, now)?)))
+        .partition(|(closed, _)| *closed);
+    let words = |notices: &[(bool, String)]| {
+        let texts: Vec<&str> = notices.iter().map(|(_, text)| text.as_str()).collect();
+        texts.join(", ")
+    };
     assert!(
         closed.len() <= runways.len() && inspected.len() <= runways.len(),
         "headline: more runways than there are"
@@ -419,9 +439,9 @@ fn headline(snapshot: &Snapshot, storm: Option<Ms>, fog: Option<Ms>) -> String {
     } else if runways.iter().all(|r| r.active_end.is_none()) {
         "No runway can be used in this wind".to_owned()
     } else if !closed.is_empty() {
-        closed.join(", ")
+        words(&closed)
     } else if !inspected.is_empty() {
-        inspected.join(", ")
+        words(&inspected)
     } else if snapshot.visibility == Visibility::Low {
         format!("Fog{}: planes land further apart", until(fog))
     } else {

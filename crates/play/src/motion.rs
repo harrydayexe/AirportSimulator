@@ -20,6 +20,7 @@ use airport::data::{START_UP_MS, WET_LENGTH_PERCENT, WakeClass, aircraft, aircra
 use airport::{MS_PER_MINUTE, Ms, Snapshot};
 use det::{Fnv1a, Rng, mix};
 
+use crate::describe::emergency_name;
 use crate::geom::{self, DM_PER_M, Point, Point3, distance, distance3, heading_dd, step};
 use crate::looks::{Shape, livery_of, look_of};
 use crate::scene::{HOLD_LEVEL_DM, HOLD_PERIOD_MS, HOLD_RADIUS_DM, Scene, Stand};
@@ -146,6 +147,9 @@ pub struct RosterEntry {
     pub arriving: bool,
     /// The emergency it has declared, if any.
     pub emergency: Option<Emergency>,
+    /// What its label says while it has an emergency, such as
+    /// "Mayday BAW12"; otherwise empty.
+    pub notice: String,
     /// The model it is drawn with.
     pub shape: Shape,
     /// Its tail colour, below [`crate::looks::LIVERIES`].
@@ -647,6 +651,9 @@ impl Planner {
             wake: kind.wake,
             arriving: track.arriving,
             emergency: track.emergency,
+            notice: track.emergency.map_or_else(String::new, |kind| {
+                format!("{} {}", emergency_name(kind), track.flight)
+            }),
             shape: look_of(kind.icao).shape,
             livery: livery_of(&track.flight),
             removed: false,

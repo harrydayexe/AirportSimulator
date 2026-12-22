@@ -10,6 +10,8 @@ use airport::{MS_PER_MINUTE, Ms, Snapshot, Wind};
 use det::Rng;
 use serde::{Deserialize, Serialize};
 
+use crate::describe::emergency_name;
+
 /// How often surprises come.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -471,11 +473,12 @@ impl Surprises {
         match kind {
             SurpriseKind::Mayday | SurpriseKind::PanPan => {
                 let flight = self.one_of(source, &targets(kind, snapshot));
-                let (emergency, name) = if kind == SurpriseKind::Mayday {
-                    (Emergency::Mayday, "Mayday")
+                let emergency = if kind == SurpriseKind::Mayday {
+                    Emergency::Mayday
                 } else {
-                    (Emergency::PanPan, "Pan-pan")
+                    Emergency::PanPan
                 };
+                let name = emergency_name(emergency);
                 Fired {
                     alert: Some(Alert {
                         flight: Some(flight.clone()),

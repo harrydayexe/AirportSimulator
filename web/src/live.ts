@@ -15,6 +15,7 @@ import init, {
   EventKind,
   Phase,
   Severity,
+  Shape,
   WakeClass,
 } from "./wasm/airport_play_wasm.js";
 import wasmUrl from "./wasm/airport_play_wasm_bg.wasm" with { type: "file" };
@@ -30,6 +31,37 @@ export interface Aircraft {
   wake: WakeClass;
   arriving: boolean;
   emergency: Emergency | undefined;
+  notice: string;
+  shape: Shape;
+  livery: number;
+}
+
+/** Every aircraft at one moment: a row each, in the same order in every column. */
+export interface Frame {
+  ids: Uint32Array;
+  x: Int32Array;
+  y: Int32Array;
+  z: Int32Array;
+  heading: Uint16Array;
+  phase: Uint8Array;
+  flags: Uint8Array;
+}
+
+/** The bits of `Frame.flags`. */
+export const FLAG_PAN_PAN = 1;
+export const FLAG_MAYDAY = 2;
+export const FLAG_DELAYED = 4;
+
+export function copyFrame(session: Session): Frame {
+  return {
+    ids: session.aircraftIds(),
+    x: session.aircraftX(),
+    y: session.aircraftY(),
+    z: session.aircraftZ(),
+    heading: session.aircraftHeading(),
+    phase: session.aircraftPhase(),
+    flags: session.aircraftFlags(),
+  };
 }
 
 /** A plain copy of an event line. */
@@ -88,6 +120,7 @@ export interface PlainAirfield {
     closedUntilS: number | undefined;
     inspectionUntilS: number | undefined;
     approaches: number;
+    notice: string;
   }[];
   gates: { name: string; open: number; occupied: number[] }[];
   windDirectionDeg: number;
@@ -96,6 +129,10 @@ export interface PlainAirfield {
   visibility: number;
   surface: number;
   groundStops: { reason: number; scope: number }[];
+  headline: string;
+  runwayUse: string;
+  stormUntilS: number | undefined;
+  fogUntilS: number | undefined;
 }
 
 /** A plain copy of the stats. */
@@ -159,6 +196,7 @@ export function copyAirfield(session: Session): PlainAirfield {
       closedUntilS: r.closedUntilS,
       inspectionUntilS: r.inspectionUntilS,
       approaches: r.approaches,
+      notice: r.notice,
     })),
     gates: each(a.gates, (g) => ({ name: g.name, open: g.open, occupied: Array.from(g.occupied) })),
     windDirectionDeg: a.windDirectionDeg,
@@ -167,6 +205,10 @@ export function copyAirfield(session: Session): PlainAirfield {
     visibility: a.visibility,
     surface: a.surface,
     groundStops: each(a.groundStops, (s) => ({ reason: s.reason, scope: s.scope })),
+    headline: a.headline,
+    runwayUse: a.runwayUse,
+    stormUntilS: a.stormUntilS,
+    fogUntilS: a.fogUntilS,
   };
   a.free();
   return plain;
@@ -198,6 +240,8 @@ export interface PlainHistory {
   waiting: Uint32Array;
   movements: Uint32Array;
   diversions: Uint32Array;
+  markS: Uint32Array;
+  markText: string[];
 }
 
 export function copyHistory(session: Session): PlainHistory {
@@ -208,8 +252,33 @@ export function copyHistory(session: Session): PlainHistory {
     waiting: Uint32Array.from(h.waiting),
     movements: Uint32Array.from(h.movements),
     diversions: Uint32Array.from(h.diversions),
+    markS: Uint32Array.from(h.markS),
+    markText: Array.from(h.markText),
   };
   h.free();
+  return plain;
+}
+
+/** A plain copy of one aircraft's card. */
+export interface PlainCard {
+  flight: string;
+  aircraft: string;
+  doing: string;
+  delay: string;
+  canDeclare: boolean;
+}
+
+export function copyCard(session: Session, id: number): PlainCard | undefined {
+  const c = session.card(id);
+  if (c === undefined) return undefined;
+  const plain: PlainCard = {
+    flight: c.flight,
+    aircraft: c.aircraft,
+    doing: c.doing,
+    delay: c.delay,
+    canDeclare: c.canDeclare,
+  };
+  c.free();
   return plain;
 }
 
@@ -224,6 +293,9 @@ export function applyRoster(session: Session, roster: Map<number, Aircraft>): vo
         wake: e.wake,
         arriving: e.arriving,
         emergency: e.emergency,
+        notice: e.notice,
+        shape: e.shape,
+        livery: e.livery,
       });
   });
 }

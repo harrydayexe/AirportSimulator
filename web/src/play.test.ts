@@ -1,5 +1,13 @@
 import { beforeAll, expect, test } from "bun:test";
-import init, { Preset, RunwayMode, Session, SessionOptions, Speed, StopScope } from "./wasm/airport_play_wasm.js";
+import init, {
+  Preset,
+  RunwayMode,
+  Session,
+  SessionOptions,
+  Speed,
+  StopScope,
+  SurpriseKind,
+} from "./wasm/airport_play_wasm.js";
 
 beforeAll(async () => {
   const bytes = await Bun.file(new URL("./wasm/airport_play_wasm_bg.wasm", import.meta.url)).arrayBuffer();
@@ -141,3 +149,52 @@ test("a record from the browser replays natively and in the browser", () => {
   again.free();
   expect(() => Session.fromRecord("not a record")).toThrow();
 });
+
+// Disruptions the user triggers after skipping ahead are in the record, and
+// replay natively and in the browser.
+test("a record with a skip and triggered disruptions replays natively", () => {
+  const options = new SessionOptions();
+  options.preset = Preset.MidfieldTerminal;
+  const session = new Session(options);
+  options.free();
+  session.skip(75);
+  for (const kind of [SurpriseKind.Thunderstorm, SurpriseKind.Fog]) {
+    const result = session.trigger(kind);
+    expect(result.accepted).toBe(true);
+    expect(result.logged).not.toBe("");
+  }
+  const refused = session.trigger(SurpriseKind.Thunderstorm);
+  expect(refused.accepted).toBe(false);
+  expect(refused.message).toBe("There is already a thunderstorm");
+  expect(refused.logged).toBe("");
+  const times = [7_200, 9_000];
+  const frames = playTo(session, 9_000, times);
+  expect(frames.length).toBe(times.length);
+  const record = session.record();
+  const fingerprint = session.fingerprint();
+  session.free();
+
+  const replayed = JSON.parse(native(["play", "--record", "-"], record)) as Summary;
+  expect(replayed.matched).toBe(true);
+  expect(replayed.fingerprint).toBe(fingerprint);
+  expect(replayed.frames.filter((f) => times.includes(f.at_s))).toEqual(frames);
+}, 300_000);
+
+// Skipping ahead reaches the same airport as playing there.
+test("a skip in WebAssembly agrees with a native run", () => {
+  const summary = JSON.parse(
+    native(["play", "--seed", "9", "--hours", "2", "--preset", "midfield_terminal"]),
+  ) as Summary;
+
+  const options = new SessionOptions();
+  options.seed = 9n;
+  options.preset = Preset.MidfieldTerminal;
+  const session = new Session(options);
+  options.free();
+  session.skip(75);
+  const end = summary.end_ms / 1000;
+  const frames = playTo(session, end, [end]);
+  expect(frames).toEqual(summary.frames.slice(-1));
+  expect(session.fingerprint()).toBe(summary.fingerprint);
+  session.free();
+}, 300_000);

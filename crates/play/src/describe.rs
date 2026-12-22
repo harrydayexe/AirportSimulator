@@ -1,6 +1,6 @@
 //! One-line text for each airport output, shared by the CLI and the live session.
 
-use airport::command::{DivertReason, RejectReason};
+use airport::command::{DivertReason, Emergency, GoAroundReason, Reason, RejectReason};
 use airport::{Output, RunwayMode, StopScope, Surface, Visibility};
 
 /// `hh:mm:ss` for a simulated time.
@@ -37,6 +37,27 @@ pub fn hour_and_minute(ms: u64) -> String {
         "hour_and_minute: {full}"
     );
     text.to_owned()
+}
+
+/// The name of an emergency, as a sentence starts with it.
+#[must_use]
+pub fn emergency_name(kind: Emergency) -> &'static str {
+    match kind {
+        Emergency::Mayday => "Mayday",
+        Emergency::PanPan => "Pan-pan",
+    }
+}
+
+/// Why a runway closed or movements stopped, in words, if there is more to
+/// say than that someone asked.
+fn reason_name(reason: Reason) -> Option<&'static str> {
+    match reason {
+        Reason::Maintenance => Some("maintenance"),
+        Reason::Storm => Some("storm"),
+        Reason::Curfew => Some("curfew"),
+        Reason::Incident => Some("incident"),
+        Reason::Other => None,
+    }
 }
 
 /// Why the airport refused a command, in words.
@@ -224,8 +245,16 @@ pub fn describe_with(output: &Output, clock: &dyn Fn(u64) -> String) -> Option<S
             at_ms,
             reason,
         } => format!(
-            "{} {flight} went around from {runway}: {reason:?}",
-            clock(*at_ms)
+            "{} {flight} went around from {runway}: {}",
+            clock(*at_ms),
+            match reason {
+                GoAroundReason::RunwayClosed => "the runway closed",
+                GoAroundReason::RunwayChanged => "the runways in use changed",
+                GoAroundReason::Stopped => "landings stopped",
+                GoAroundReason::Emergency => "an emergency came first",
+                GoAroundReason::Inspection => "the runway needs inspecting",
+                GoAroundReason::Conditions => "the weather got worse",
+            }
         ),
         Output::Diverted {
             flight,
@@ -245,16 +274,21 @@ pub fn describe_with(output: &Output, clock: &dyn Fn(u64) -> String) -> Option<S
             flight,
             at_ms,
             kind,
-        } => format!("{} {flight} declared {kind:?}", clock(*at_ms)),
+        } => format!(
+            "{} {flight} declared a {}",
+            clock(*at_ms),
+            emergency_name(*kind).to_lowercase()
+        ),
         Output::RunwayClosed {
             runway,
             at_ms,
             reason,
             reopens_ms,
         } => format!(
-            "{} runway {runway} closed until {}: {reason:?}",
+            "{} runway {runway} closed until {}{}",
             clock(*at_ms),
-            clock(*reopens_ms)
+            clock(*reopens_ms),
+            reason_name(*reason).map_or_else(String::new, |why| format!(": {why}"))
         ),
         Output::RunwayOpened {
             runway,
@@ -262,9 +296,10 @@ pub fn describe_with(output: &Output, clock: &dyn Fn(u64) -> String) -> Option<S
             reason,
             open,
         } => format!(
-            "{} runway {runway} {}: {reason:?} over",
+            "{} runway {runway} {}{}",
             clock(*at_ms),
-            if *open { "open" } else { "still closed" }
+            if *open { "open" } else { "still closed" },
+            reason_name(*reason).map_or_else(String::new, |why| format!(": {why} over"))
         ),
         Output::RunwayInspection {
             runway,
@@ -309,21 +344,23 @@ pub fn describe_with(output: &Output, clock: &dyn Fn(u64) -> String) -> Option<S
             reason,
             scope,
         } => format!(
-            "{} ground stop{}: {reason:?}",
+            "{} ground stop{}{}",
             clock(*at_ms),
             match scope {
                 StopScope::All => "",
                 StopScope::Arrivals => " for arrivals",
                 StopScope::Departures => " for departures",
-            }
+            },
+            reason_name(*reason).map_or_else(String::new, |why| format!(": {why}"))
         ),
         Output::GroundStopLifted {
             at_ms,
             reason,
             clear,
         } => format!(
-            "{} ground stop for {reason:?} lifted{}",
+            "{} ground stop{} lifted{}",
             clock(*at_ms),
+            reason_name(*reason).map_or_else(String::new, |why| format!(" for {why}")),
             if *clear { "" } else { ", another remains" }
         ),
     })

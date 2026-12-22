@@ -87,6 +87,8 @@ mirror! {
         X60 = 4,
         /// 120 times real time.
         X120 = 5,
+        /// Ten times real time.
+        X10 = 6,
     }
 }
 
@@ -301,5 +303,39 @@ mirror! {
         Warning = 1,
         /// Emergencies, inspections and surprises.
         Alert = 2,
+    }
+}
+
+mirror! {
+    /// A disruption the user can start.
+    SurpriseKind = play::surprise::SurpriseKind {
+        /// A waiting arrival declares a mayday.
+        Mayday = 0,
+        /// A waiting flight declares a pan-pan.
+        PanPan = 1,
+        /// An open runway closes for a while.
+        Incident = 2,
+        /// Everything stops while a storm passes over.
+        Thunderstorm = 3,
+        /// Visibility drops for a while.
+        Fog = 4,
+        /// The wind turns.
+        WindShift = 5,
+    }
+}
+
+mirror! {
+    /// The size of model an aircraft is drawn with.
+    Shape = play::looks::Shape {
+        /// A small single-engined plane.
+        Light = 0,
+        /// A regional plane with propellers.
+        Turboprop = 1,
+        /// A jet with one aisle.
+        Narrow = 2,
+        /// A jet with two aisles.
+        Wide = 3,
+        /// A jet with two decks.
+        Jumbo = 4,
     }
 }

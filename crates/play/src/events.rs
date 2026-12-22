@@ -4,7 +4,7 @@
 use airport::{Ms, Output};
 use serde::{Deserialize, Serialize};
 
-use crate::describe::{describe_with, time_of_day};
+use crate::describe::{describe_with, refusal_text, time_of_day};
 use crate::motion::output_time;
 
 /// What an event line is about. The numbers are part of the browser API:
@@ -104,8 +104,11 @@ pub fn seconds(ms: Ms) -> u32 {
 }
 
 /// The text of [`describe_with`] without its leading clock, other times
-/// written as times of day.
+/// written as times of day, and a refusal with its reason in words.
 fn text_of(output: &Output) -> Option<String> {
+    if let Output::Rejected { reason, .. } = output {
+        return Some(format!("Refused: {}", refusal_text(*reason)));
+    }
     let line = describe_with(output, &time_of_day)?;
     let text = match line.split_once(' ') {
         Some((_, rest)) => rest.to_owned(),

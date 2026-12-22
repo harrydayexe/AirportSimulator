@@ -5,7 +5,7 @@
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::{
-    BuildingKind, Emergency, EventKind, Reason, RunwayMode, Severity, StopScope, Surface,
+    BuildingKind, Emergency, EventKind, Reason, RunwayMode, Severity, Shape, StopScope, Surface,
     Visibility, WakeClass,
 };
 
@@ -30,6 +30,12 @@ pub struct RosterEntry {
     pub arriving: bool,
     /// The emergency it has declared, if any.
     pub emergency: Option<Emergency>,
+    /// What its label says while it has an emergency; otherwise empty.
+    pub notice: String,
+    /// The model it is drawn with.
+    pub shape: Shape,
+    /// Its tail colour.
+    pub livery: u8,
     /// Whether it has left the scene.
     pub removed: bool,
 }
@@ -43,7 +49,39 @@ impl From<play::motion::RosterEntry> for RosterEntry {
             wake: e.wake.into(),
             arriving: e.arriving,
             emergency: e.emergency.map(Emergency::from),
+            notice: e.notice,
+            shape: e.shape.into(),
+            livery: e.livery,
             removed: e.removed,
+        }
+    }
+}
+
+/// What the card of one aircraft says.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    /// The flight it is now.
+    pub flight: String,
+    /// Its type in words.
+    pub aircraft: String,
+    /// What it is doing, in words.
+    pub doing: String,
+    /// How late it is, in words.
+    pub delay: String,
+    /// Whether it can declare an emergency, or a worse one.
+    #[wasm_bindgen(js_name = canDeclare)]
+    pub can_declare: bool,
+}
+
+impl From<play::card::Card> for Card {
+    fn from(c: play::card::Card) -> Self {
+        Self {
+            flight: c.flight,
+            aircraft: c.aircraft,
+            doing: c.doing,
+            delay: c.delay,
+            can_declare: c.can_declare,
         }
     }
 }
@@ -172,6 +210,12 @@ pub struct History {
     pub movements: Vec<u32>,
     /// Diversions over the hour before.
     pub diversions: Vec<u32>,
+    /// Sim seconds when each disruption began, in order.
+    #[wasm_bindgen(js_name = markS)]
+    pub mark_s: Vec<u32>,
+    /// What each of those disruptions is, in words.
+    #[wasm_bindgen(js_name = markText)]
+    pub mark_text: Vec<String>,
 }
 
 impl From<play::stats::History> for History {
@@ -182,6 +226,8 @@ impl From<play::stats::History> for History {
             waiting: h.waiting,
             movements: h.movements,
             diversions: h.diversions,
+            mark_s: h.mark_s,
+            mark_text: h.mark_text,
         }
     }
 }
@@ -443,6 +489,8 @@ pub struct RunwayState {
     pub inspection_until_s: Option<u32>,
     /// Arrivals on final approach to it.
     pub approaches: u32,
+    /// What its label says while nothing can use it; otherwise empty.
+    pub notice: String,
 }
 
 /// One terminal's gates.
@@ -491,6 +539,17 @@ pub struct Airfield {
     /// Ground stops in force.
     #[wasm_bindgen(js_name = groundStops)]
     pub ground_stops: Vec<StopState>,
+    /// The most important thing happening now, in words.
+    pub headline: String,
+    /// The runway ends in use, in words.
+    #[wasm_bindgen(js_name = runwayUse)]
+    pub runway_use: String,
+    /// Sim seconds when the storm ends, if there is one.
+    #[wasm_bindgen(js_name = stormUntilS)]
+    pub storm_until_s: Option<u32>,
+    /// Sim seconds when the fog is due to clear, if it is.
+    #[wasm_bindgen(js_name = fogUntilS)]
+    pub fog_until_s: Option<u32>,
 }
 
 impl From<play::view::Airfield> for Airfield {
@@ -506,6 +565,7 @@ impl From<play::view::Airfield> for Airfield {
                     closed_until_s: r.closed_until_s,
                     inspection_until_s: r.inspection_until_s,
                     approaches: r.approaches,
+                    notice: r.notice,
                 })
                 .collect(),
             gates: a
@@ -530,6 +590,10 @@ impl From<play::view::Airfield> for Airfield {
                     scope: s.scope.into(),
                 })
                 .collect(),
+            headline: a.headline,
+            runway_use: a.runway_use,
+            storm_until_s: a.storm_until_s,
+            fog_until_s: a.fog_until_s,
         }
     }
 }

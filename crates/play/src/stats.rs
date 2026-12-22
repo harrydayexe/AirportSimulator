@@ -3,11 +3,12 @@
 
 use std::collections::VecDeque;
 
-use airport::command::{Emergency, Reason, Visibility};
+use airport::command::{Reason, Visibility};
 use airport::state::Kind;
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms, Output, Snapshot};
 use serde::{Deserialize, Serialize};
 
+use crate::describe::emergency_name;
 use crate::events::seconds;
 
 /// How often the history takes a sample.
@@ -83,13 +84,6 @@ pub struct Tally {
     foggy: bool,
 }
 
-fn kind_text(kind: Emergency) -> &'static str {
-    match kind {
-        Emergency::Mayday => "Mayday",
-        Emergency::PanPan => "Pan-pan",
-    }
-}
-
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -136,7 +130,7 @@ impl Tally {
                 flight,
                 at_ms,
                 kind,
-            } => (*at_ms, format!("{} {flight}", kind_text(*kind))),
+            } => (*at_ms, format!("{} {flight}", emergency_name(*kind))),
             Output::ConditionsChanged {
                 at_ms, visibility, ..
             } => {

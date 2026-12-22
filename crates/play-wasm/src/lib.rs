@@ -1,6 +1,6 @@
-//! WebAssembly bindings for the live session (`design/phase-3-2-play-crate-and-live-session.md`
-//! section 4). Keep this layer thin: it converts types and forwards calls to
-//! `play`, and holds no logic of its own.
+//! WebAssembly bindings for the live session (`design/phase-3-3-isometric-front-end.md`).
+//! Keep this layer thin: it converts types and forwards calls to `play`, and
+//! holds no logic of its own.
 //!
 //! Per-frame data goes out as typed arrays, which are plain JS copies.
 //! Objects are returned only when they change or are asked for, and the
@@ -13,13 +13,13 @@ mod enums;
 mod values;
 
 pub use enums::{
-    BuildingKind, Emergency, EventKind, Phase, Preset, Reason, RunwayMode, Severity, Speed,
-    StopScope, Surface, SurpriseLevel, TrafficLevel, Visibility, WakeClass,
+    BuildingKind, Emergency, EventKind, Phase, Preset, Reason, RunwayMode, Severity, Shape, Speed,
+    StopScope, Surface, SurpriseKind, SurpriseLevel, TrafficLevel, Visibility, WakeClass,
 };
 
 pub use values::{
-    Airfield, BuildingLayout, CommandResult, EventLine, FixLayout, GatesState, History, Layout,
-    RectLayout, RosterEntry, RunwayLayout, RunwayState, StandLayout, Stats, StopState,
+    Airfield, BuildingLayout, Card, CommandResult, EventLine, FixLayout, GatesState, History,
+    Layout, RectLayout, RosterEntry, RunwayLayout, RunwayState, StandLayout, Stats, StopState,
     TerminalLayout,
 };
 
@@ -29,6 +29,13 @@ pub use values::{
 #[must_use]
 pub fn clock_at(at_s: u32) -> String {
     play::session::clock_text_at(u64::from(at_s) * 1_000)
+}
+
+/// Whole sim seconds as a time of day, such as "09:40".
+#[wasm_bindgen(js_name = timeAt)]
+#[must_use]
+pub fn time_at(at_s: u32) -> String {
+    play::describe::hour_and_minute(u64::from(at_s) * 1_000)
 }
 
 /// How a session starts. The constructor gives the defaults: seed 1,
@@ -128,6 +135,11 @@ impl Session {
     /// Moves sim time on by `real_elapsed_ms` (capped at 250) times the speed.
     pub fn tick(&mut self, real_elapsed_ms: u32) {
         self.inner.tick(real_elapsed_ms);
+    }
+
+    /// Runs forward at once by `minutes` of sim time.
+    pub fn skip(&mut self, minutes: u16) {
+        self.inner.skip(minutes);
     }
 
     /// Changes how fast time runs.
@@ -242,7 +254,13 @@ impl Session {
     /// The airfield's state now.
     #[must_use]
     pub fn airfield(&self) -> Airfield {
-        self.inner.airfield().into()
+        self.inner.airfield().clone().into()
+    }
+
+    /// What is known about one aircraft, in words; nothing once it has gone.
+    #[must_use]
+    pub fn card(&self, aircraft_id: u32) -> Option<Card> {
+        self.inner.card(aircraft_id).map(Card::from)
     }
 
     /// The airport at a glance.
@@ -337,6 +355,11 @@ impl Session {
     #[wasm_bindgen(js_name = setSurprises)]
     pub fn set_surprises(&mut self, level: SurpriseLevel) -> CommandResult {
         self.inner.set_surprises(level.into()).into()
+    }
+
+    /// Starts a disruption now, which ends by itself.
+    pub fn trigger(&mut self, kind: SurpriseKind) -> CommandResult {
+        self.inner.trigger(kind.into()).into()
     }
 
     /// How often surprises come.
