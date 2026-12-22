@@ -318,3 +318,92 @@ fn an_onward_flight_keeps_its_aircraft_and_takes_a_new_name_at_pushback() {
     );
     assert!(rig.planner.tracks().is_empty());
 }
+
+/// How far apart, by `x` plus `y`, aircraft `id` is at the end of each leg
+/// and at the start of the next.
+fn gaps(planner: &Planner, id: u32) -> Vec<i64> {
+    let legs = &planner.tracks()[&id].legs;
+    legs.windows(2)
+        .map(|w| {
+            let at = w[1].start_ms;
+            let ((ax, ay, _), _) = w[0].at(at);
+            let ((bx, by, _), _) = w[1].at(at);
+            (ax - bx).abs() + (ay - by).abs()
+        })
+        .collect()
+}
+
+#[test]
+fn a_reroute_while_about_to_move_up_the_line_is_continuous() {
+    // Step until a departure still taxiing to one place in its line is
+    // already planned to move up to another once there.
+    let moving_up = |rig: &Rig| {
+        rig.planner.tracks().values().find_map(|track| {
+            track.legs.windows(2).find_map(|w| {
+                let taxiing = w[0].phase == Phase::TaxiOut
+                    && w[0].start_ms < rig.clock
+                    && w[0].end_ms.is_some_and(|e| e > rig.clock + 1_000);
+                let moves_up = w[1].phase == Phase::HoldingShort && w[1].slot.is_none();
+                (taxiing && moves_up).then_some((track.id, w[1].start_ms))
+            })
+        })
+    };
+    let (mut rig, id, old_ready) = (20..120)
+        .find_map(|spacing_s| {
+            let mut rig = Rig::new(Preset::ParallelsAndCrossing);
+            for k in 0..12 {
+                rig.send(
+                    0,
+                    &Command::RequestDeparture {
+                        flight: format!("EZY{k}"),
+                        aircraft: "A320".into(),
+                        earliest_ms: 60_000 + k * spacing_s * 1_000,
+                    },
+                );
+            }
+            (61..1_200)
+                .find_map(|s| {
+                    rig.to(s * 1_000);
+                    moving_up(&rig)
+                })
+                .map(|(id, ready)| (rig, id, ready))
+        })
+        .expect("a departure moves up while taxiing");
+    let runway = rig
+        .outputs
+        .iter()
+        .rev()
+        .find_map(|o| match o {
+            Output::PushedBack { flight, runway, .. }
+                if rig.planner.flight_of(id) == Some(flight) =>
+            {
+                Some(runway.clone())
+            }
+            _ => None,
+        })
+        .expect("it was pushed back");
+    let (x, y, _) = rig.planner.tracks()[&id].at(old_ready).0;
+    let at = rig.clock;
+    rig.send(
+        at,
+        &Command::CloseRunway {
+            runway,
+            reason: Reason::Incident,
+            reopens_ms: 7_200_000,
+        },
+    );
+    let flight = rig.planner.flight_of(id).unwrap().to_owned();
+    assert!(
+        rig.outputs
+            .iter()
+            .any(|o| matches!(o, Output::Rerouted { flight: f, .. } if *f == flight)),
+        "{flight} was not rerouted"
+    );
+    assert_eq!(rig.planner.tracks()[&id].at(old_ready).0, (x, y, 0));
+    while rig.clock < old_ready + 1_200_000 && rig.planner.tracks().contains_key(&id) {
+        for gap in gaps(&rig.planner, id) {
+            assert!(gap <= 2, "{flight} jumps {gap} dm between legs");
+        }
+        rig.to(rig.clock + 1_000);
+    }
+}

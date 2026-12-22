@@ -1191,9 +1191,8 @@ impl Planner {
             return;
         }
         self.lines[old].retain(|v| *v != id);
-        let old_place = self.tracks[&id].line_place.unwrap_or(0);
         let old_ready = self.taxi_end(id, at);
-        let old_point = self.scene.line_place(old, old_place);
+        let old_point = flat(self.position(id, old_ready).0);
         self.relay_line(old, at);
         let (p0, _) = self.position(id, at);
         let last_place = self.scene.line_place(e, self.lines[e].len());
