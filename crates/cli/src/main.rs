@@ -1189,7 +1189,7 @@ mod tests {
                 at_ms: 60_000,
                 reason: GoAroundReason::RunwayClosed
             }),
-            "00:01:00 A went around from 27L: RunwayClosed"
+            "00:01:00 A went around from 27L: the runway closed"
         );
         assert_eq!(
             line(Output::Diverted {
@@ -1207,7 +1207,7 @@ mod tests {
                 reason: Reason::Storm,
                 reopens_ms: 3_600_000
             }),
-            "00:01:00 runway 09/27 closed until 01:00:00: Storm"
+            "00:01:00 runway 09/27 closed until 01:00:00: storm"
         );
         assert_eq!(
             line(Output::GateAssigned {
