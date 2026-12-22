@@ -1147,7 +1147,7 @@ mod tests {
                 reason: Reason::Curfew,
                 scope: StopScope::Departures,
             }),
-            "00:00:00 ground stop for departures: Curfew"
+            "00:00:00 ground stop for departures: curfew"
         );
         assert!(
             line(Output::GroundStopLifted {
