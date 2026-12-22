@@ -29,7 +29,7 @@ export function DisruptionBar({
       <p className="refusal" role="status">
         {message}
       </p>
-      <div className="card bar" role="group" aria-label="Disruptions">
+      <div className="card bar" data-covers="bottom" role="group" aria-label="Disruptions">
         {closed.length < runways.length && (
           <Popover side="above" label="Close a runway">
             {(close) => (

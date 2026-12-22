@@ -736,6 +736,11 @@ th {
 .overlay .bottom {
   z-index: 1;
   grid-area: 3 / 1;
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-items: end;
+  justify-content: space-between;
+  gap: 12px;
 }
 .top-strip {
   display: flex;
@@ -822,6 +827,7 @@ th {
   width: 100%;
 }
 .disruptions {
+  flex: 1 1 420px;
   display: grid;
   justify-items: start;
   gap: 8px;
@@ -897,4 +903,75 @@ th {
 .plane-card .plane-title button {
   margin-left: auto;
   padding: 0 7px;
+}
+.airspace {
+  position: relative;
+  width: 312px;
+  height: 126px;
+  margin: 0 0 0 auto;
+  padding: 6px;
+}
+.airspace canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+.airspace figcaption {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.haze {
+  position: absolute;
+  inset: 0;
+  background: #e9eeef;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 1s;
+}
+.haze.on {
+  opacity: 0.55;
+}
+.labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 2px 8px;
+  border: 2px solid;
+  border-radius: 6px;
+  background: #fff;
+  color: #1a1a19;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.label.closed,
+.label.mayday {
+  border-color: #b8201f;
+}
+.label.inspected,
+.label.pan-pan {
+  border-color: #c97a00;
+}
+.label.mayday {
+  background: #b8201f;
+  color: #fff;
+}
+.label.pan-pan {
+  background: #f0a020;
+}
+@media (prefers-reduced-motion: reduce) {
+  .haze {
+    transition: none;
+  }
 }

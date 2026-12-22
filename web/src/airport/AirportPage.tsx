@@ -13,7 +13,9 @@ import {
 import { type PlainCard, copyCard } from "../live";
 import { DEFAULT_START, type Live, type Start, useSession } from "../useSession";
 import type { View } from "./camera";
+import { AirspaceMap, type AirspaceHandle } from "./AirspaceMap";
 import { DisruptionBar } from "./DisruptionBar";
+import { type Label, Labels, labelsFor } from "./labels";
 import { Options } from "./Options";
 import { PlaneCard } from "./PlaneCard";
 import { nearest } from "./pick";
@@ -42,6 +44,10 @@ const CLICK_PIXELS = 5;
 const PAN_PIXELS = 80;
 const ZOOM_STEP = 1.25;
 const CARD_GAP = 18;
+/** How far the card starts above its plane, clear of the plane's own label. */
+const CARD_RISE = 14;
+/** How far a label floats above what it names. */
+const LABEL_LIFT = 20;
 const WIDE_ENOUGH = "(min-width: 1024px)";
 
 export function AirportPage({
@@ -55,6 +61,8 @@ export function AirportPage({
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const labelsRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<AirspaceHandle>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<AirportScene | undefined>(undefined);
   const selectedRef = useRef<number | undefined>(undefined);
@@ -64,6 +72,7 @@ export function AirportPage({
   const [start, setStart] = useState(START);
   const [selected, setSelected] = useState<number | undefined>();
   const [card, setCard] = useState<PlainCard | undefined>();
+  const [labels, setLabels] = useState<Label[]>([]);
   const [message, setMessage] = useState<string | undefined>();
   const [panelOpen, setPanelOpen] = useState(() => window.matchMedia(WIDE_ENOUGH).matches);
 
@@ -76,13 +85,13 @@ export function AirportPage({
     sceneRef.current?.select(selectedRef.current);
   }, []);
 
-  /** Selects the plane whose mayday the user asked for, once its event is in. */
+  /** Selects the plane whose mayday the user asked for, once it is in the scene. */
   const followMayday = (live: Live) => {
     const since = maydaySinceRef.current;
     if (since === undefined) return;
     const flight = live.events.find((e) => e.kind === EventKind.Emergency && e.atS >= since)?.flight;
     const id = Array.from(live.roster).find(([, a]) => a.flight === flight)?.[0];
-    if (flight === undefined || id === undefined) return;
+    if (id === undefined || !live.frame.ids.includes(id)) return;
     maydaySinceRef.current = undefined;
     select(id, live);
   };
@@ -98,9 +107,21 @@ export function AirportPage({
     const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(high, v));
     const at = {
       x: clamp(beside, left + 12, canvas.clientWidth - right - w - 12),
-      y: clamp(y - h / 2, top + 12, canvas.clientHeight - bottom - h - 12),
+      y: clamp(y - CARD_RISE, top + 12, canvas.clientHeight - bottom - h - 12),
     };
     element.style.transform = `translate(${at.x}px, ${at.y}px)`;
+  };
+
+  const placeLabels = (scene: AirportScene, { frame }: Live) => {
+    labels.forEach((label, i) => {
+      const element = labelsRef.current?.children[i] as HTMLElement | undefined;
+      if (!element) return;
+      const row = label.aircraft === undefined ? -1 : frame.ids.indexOf(label.aircraft);
+      const at =
+        label.runway !== undefined ? scene.pixelOfRunway(label.runway) : row >= 0 ? scene.pixelOf(frame, row) : undefined;
+      element.hidden = at === undefined;
+      if (at) element.style.transform = `translate(${at.x}px, ${at.y - LABEL_LIFT}px) translate(-50%, -100%)`;
+    });
   };
 
   const session = useSession({
@@ -108,12 +129,15 @@ export function AirportPage({
     active,
     defaults: START,
     onFrame: (live) => {
+      mapRef.current?.update(live, selectedRef.current);
       const scene = sceneRef.current;
       if (!scene) return;
       scene.update(live.frame, live.roster);
       placeCard(scene, live);
+      placeLabels(scene, live);
     },
     onPanel: (live) => {
+      setLabels(labelsFor(live.airfield, live.roster));
       followMayday(live);
       if (selectedRef.current !== undefined) select(selectedRef.current, live);
     },
@@ -230,6 +254,8 @@ export function AirportPage({
         }}
         onPointerUp={release}
       />
+      <div className={airfield && AirportScene.foggy(airfield) ? "haze on" : "haze"} />
+      <Labels labels={labels} ref={labelsRef} />
       {selected !== undefined && card && (
         <PlaneCard ref={cardRef} id={selected} card={card} command={command} onClose={() => select(undefined, undefined)} />
       )}
@@ -291,8 +317,9 @@ export function AirportPage({
             />
           )}
         </div>
-        <div className="bottom" data-covers="bottom">
+        <div className="bottom" >
           <DisruptionBar airfield={airfield} message={message} command={command} onMayday={mayday} />
+          <AirspaceMap ref={mapRef} onPick={(id) => select(id, live.current)} />
         </div>
       </div>
       <p className="visually-hidden" role="log" aria-live="assertive">
