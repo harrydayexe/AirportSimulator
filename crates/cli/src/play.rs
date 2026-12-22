@@ -117,7 +117,8 @@ pub fn run(seed: u64, options: &PlayOptions) -> Result<Printed, String> {
 
 /// Plays the seeds of `seeds` in turn, each on its preset (taking turns
 /// unless one is given), stopping at the first that an assertion stops,
-/// that has a request refused, or that a second run does not repeat.
+/// that has a request refused, or that ends elsewhere when
+/// its time passes in one stride instead of by the minute.
 pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
     let hours = options.hours.unwrap_or(DEFAULT_HOURS).clamp(1, MAX_HOURS);
     let SeedRange { first, end } = seeds;
@@ -128,17 +129,17 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
         let session_options = session_options(seed, options, fallback);
         let outcome = unless_stopped(|| {
             let mut session = Session::new(session_options);
-            let _ = run_to(&mut session, hours * 3_600_000);
+            session.run_hours(hours);
             let rejected = session.airport().stats().rejected;
             if rejected > 0 {
                 return Err(format!("{rejected} commands refused"));
             }
-            let mut again = Session::new(session_options);
-            let _ = run_to(&mut again, session.now_ms());
-            if again.fingerprint() == session.fingerprint() {
+            let mut stride = Session::new(session_options);
+            stride.advance_to(session.now_ms());
+            if stride.fingerprint() == session.fingerprint() {
                 Ok(())
             } else {
-                Err("a second run reached another fingerprint".to_owned())
+                Err("one stride reached another fingerprint than steps of a minute".to_owned())
             }
         });
         let failure = match outcome {

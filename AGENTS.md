@@ -127,7 +127,7 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just wasm-mistakes` | Rebuild only the wasm bindings, with E4's switches; `just wasm` puts the normal ones back |
 | `just run ARGS` | Run the CLI, e.g. `just run demo --seed 7` (`just run` alone prints usage) |
 | `just seeds` | Play 300 seeds under faults at each level in a release build with the `paranoid` scans on (`just seeds 1000 hostile` for others); stops at the first failure and prints the command that replays it |
-| `just play-seeds` | Play 1,000 live sessions of 24 sim hours each (`just play-seeds 300 6` for others) in a release build with the `paranoid` scans on, presets in turn; each must have no request refused and must reach the same fingerprint when played again. `airport-sim play --seed S` prints one session's summary |
+| `just play-seeds` | Play 1,000 live sessions of 24 sim hours each (`just play-seeds 300 6` for others) in a release build with the `paranoid` scans on, presets in turn; each must have no request refused and must reach the same fingerprint by the minute and in one stride. `airport-sim play --seed S` prints one session's summary |
 | `just play-motion` | Check the motion invariants M1 to M6 every 250 ms over 1,000 seeds on each preset (`just play-motion 0..50 6` for fewer) |
 | `just play-buttons` | Press the airport page's buttons at random over 500 seeds on each preset, 10 sim hours each (`just play-buttons 0..50 6` for fewer), to see that nothing a person does stops the session |
 | `just seeds-overnight` | Play hostile seeds until one fails or you press Ctrl-C |

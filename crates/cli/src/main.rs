@@ -69,9 +69,9 @@ options for play:
   --hours N       sim hours to run (default 24)
   --surprises L   off, occasional (default) or frequent
   --traffic L     quiet, normal (default) or busy
-  --seeds A..B    sweep: play each seed twice, and stop at the first stopped by
-                  an assertion, with a request refused, or whose two runs
-                  reach different fingerprints
+  --seeds A..B    sweep: play each seed by the minute and again in one stride,
+                  and stop at the first stopped by an assertion, with a
+                  request refused, or whose fingerprints differ
   --quiet         in a sweep, do not report progress every 100 seeds
 
 options for replay:

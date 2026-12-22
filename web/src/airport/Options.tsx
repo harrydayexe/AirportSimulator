@@ -3,11 +3,11 @@ import { type CommandResult, type Session, SurpriseLevel, TrafficLevel } from ".
 import type { PlainAirfield, PlainLayout } from "../live";
 import { EnumSelect } from "../parts";
 import { parseSeed } from "../sim";
-import type { SessionHandle, Start } from "../useSession";
+import type { Start } from "../useSession";
 
 /** What a person changes now and then: surprises, gates and the seed. */
 export function Options({
-  session,
+  stopped,
   layout,
   airfield,
   start,
@@ -15,7 +15,8 @@ export function Options({
   command,
   onStart,
 }: {
-  session: SessionHandle;
+  /** Whether the simulation has stopped, so that no session can start. */
+  stopped: boolean;
   layout: PlainLayout;
   airfield: PlainAirfield;
   /** What a new session starts from. */
@@ -73,7 +74,7 @@ export function Options({
             onChange={(e) => setSeedText(e.target.value.trim())}
           />
         </label>
-        <button type="submit" disabled={seed === undefined || session.stopped !== undefined}>
+        <button type="submit" disabled={seed === undefined || stopped}>
           New session
         </button>
       </form>

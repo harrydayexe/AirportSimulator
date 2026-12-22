@@ -332,7 +332,7 @@ export function AirportPage({
               <Popover side="below" align="end" label="Options">
                 {(close) => (
                   <Options
-                    session={session}
+                    stopped={stopped !== undefined}
                     layout={layout}
                     airfield={airfield}
                     start={start}

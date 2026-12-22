@@ -84,7 +84,7 @@ export interface Panel {
   surprises: SurpriseLevel;
 }
 
-export interface SessionHandle {
+interface SessionHandle {
   live: RefObject<Live | undefined>;
   layout: PlainLayout | undefined;
   airfield: PlainAirfield | undefined;
@@ -179,19 +179,6 @@ export function useSession({
     setStopped(`Simulation stopped (seed ${seed}): ${String(e)}`);
   }, []);
 
-  const adopt = useCallback((session: Session, seed: string) => {
-    const old = liveRef.current;
-    const live = open(session, seed);
-    liveRef.current = live;
-    old?.session.free();
-    setLayout(live.layout);
-    setAirfield(live.airfield);
-    setPanel(panelOf(live));
-    setHistory(copyHistory(session));
-    setSpeedState(session.speed());
-    setError(undefined);
-  }, []);
-
   const start = useCallback(
     (from: Start) => {
       if (stoppedRef.current) return;
@@ -205,14 +192,23 @@ export function useSession({
       try {
         const session = new Session(options);
         if (from.skipMinutes > 0) session.skip(from.skipMinutes);
-        adopt(session, String(from.seed));
         options.free();
+        const old = liveRef.current;
+        const live = open(session, String(from.seed));
+        liveRef.current = live;
+        old?.session.free();
+        setLayout(live.layout);
+        setAirfield(live.airfield);
+        setPanel(panelOf(live));
+        setHistory(copyHistory(session));
+        setSpeedState(session.speed());
+        setError(undefined);
       } catch (e: unknown) {
         if (isTrap(e)) stop(e, String(from.seed));
         else setError(String(e));
       }
     },
-    [adopt, stop],
+    [stop],
   );
 
   useEffect(() => {

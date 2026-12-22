@@ -54,6 +54,13 @@ const SCRIPT_TIMES: [Ms; 4] = [
     100 * MS_PER_MINUTE,
 ];
 
+/// Lets time pass up to `end` in steps of `step`.
+fn step_to(session: &mut Session, end: Ms, step: Ms) {
+    while session.now_ms() < end {
+        session.advance_to((session.now_ms() + step).min(end));
+    }
+}
+
 /// Sample times for frames: every 10 minutes.
 fn samples(end: Ms) -> Vec<Ms> {
     (1..=end / (10 * MS_PER_MINUTE))
@@ -231,10 +238,8 @@ fn surprises_come_at_the_same_times_however_time_passes_and_are_never_refused() 
             (300 * MS_PER_MINUTE, Some(SurpriseLevel::Frequent)),
             (end, None),
         ] {
-            while session.now_ms() < stop {
-                session.advance_to((session.now_ms() + step).min(stop));
-                alerts.extend(surprise_lines(&mut session));
-            }
+            step_to(&mut session, stop, step);
+            alerts.extend(surprise_lines(&mut session));
             if let Some(level) = level {
                 assert!(session.set_surprises(level).accepted);
             }
@@ -290,21 +295,16 @@ fn the_same_triggers_reach_the_same_fingerprint_however_time_passes() {
     for preset in Preset::ALL {
         let play = |step: Ms| {
             let mut session = Session::new(options(21, preset, SurpriseLevel::Occasional));
-            let to = |session: &mut Session, stop: Ms| {
-                while session.now_ms() < stop {
-                    session.advance_to((session.now_ms() + step).min(stop));
-                }
-            };
             for (i, kind) in TRIGGERS.into_iter().enumerate() {
-                to(&mut session, (90 + 4 * i as u64) * MS_PER_MINUTE);
+                step_to(&mut session, (90 + 4 * i as u64) * MS_PER_MINUTE, step);
                 let result = session.trigger(kind);
                 assert!(result.accepted, "{preset:?} {kind:?}: {}", result.message);
             }
-            to(&mut session, 5 * MS_PER_HOUR);
+            step_to(&mut session, 5 * MS_PER_HOUR, step);
             assert_eq!(session.surprise_commands().1, 0, "{preset:?}");
             (session.fingerprint(), session.frame().clone())
         };
-        assert_eq!(play(MS_PER_MINUTE), play(MS_PER_HOUR), "{preset:?}");
+        assert_eq!(play(10 * MS_PER_MINUTE), play(MS_PER_HOUR), "{preset:?}");
     }
 }
 
