@@ -53,6 +53,22 @@ mirror! {
         SingleRunway = 1,
         /// Two parallels close enough to be tied by wake.
         CloseParallels = 2,
+        /// Two parallels with one terminal of three piers between them.
+        MidfieldTerminal = 3,
+    }
+}
+
+mirror! {
+    /// What a building is, which says how it is drawn.
+    BuildingKind = play::scene::BuildingKind {
+        /// A pier, with gates along both sides.
+        Pier = 0,
+        /// The link that joins the piers.
+        Link = 1,
+        /// The passenger hall.
+        Hall = 2,
+        /// The control tower.
+        Tower = 3,
     }
 }
 

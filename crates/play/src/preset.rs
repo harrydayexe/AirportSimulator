@@ -3,6 +3,13 @@
 use airport::{AirportConfig, GroundConfig, RunwayConfig};
 use serde::{Deserialize, Serialize};
 
+use crate::midfield::GATES;
+
+/// The point of the midfield terminal the engine times taxiing to and from.
+/// It is off-centre because from (0, 0) arrivals would have far too little
+/// time for the way round to their gates.
+const MIDFIELD_TAXI_POINT_M: (i32, i32) = (600, 0);
+
 /// An airport laid out on the ground, with gates, ready to play.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -18,14 +25,18 @@ pub enum Preset {
     /// Two parallels 230 m apart, close enough that their landings are tied
     /// by wake.
     CloseParallels,
+    /// Two parallels 1 400 m apart with one terminal of 60 gates between
+    /// them: the airport of the front page.
+    MidfieldTerminal,
 }
 
 impl Preset {
     /// Every preset, in the order of the browser's enum.
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::ParallelsAndCrossing,
         Self::SingleRunway,
         Self::CloseParallels,
+        Self::MidfieldTerminal,
     ];
 
     /// The airport's configuration.
@@ -56,6 +67,17 @@ impl Preset {
                 config.ground = Some(GroundConfig::new(&[(0, -1_000)], 40));
                 config
             }
+            Self::MidfieldTerminal => {
+                let mut config = AirportConfig::new(
+                    "Midfield",
+                    vec![
+                        RunwayConfig::new("09L", "27R", 90, 3_900).at(0, 700),
+                        RunwayConfig::new("09R", "27L", 90, 3_660).at(0, -700),
+                    ],
+                );
+                config.ground = Some(GroundConfig::new(&[MIDFIELD_TAXI_POINT_M], GATES));
+                config
+            }
         };
         assert!(
             config.ground.is_some() && config.runways.iter().all(|r| r.centre_m.is_some()),
@@ -79,6 +101,7 @@ impl Preset {
             Self::ParallelsAndCrossing => 30,
             Self::SingleRunway => 36,
             Self::CloseParallels => 60,
+            Self::MidfieldTerminal => GATES,
         };
         assert!(cap > 0, "stand_cap: no stands");
         assert!(

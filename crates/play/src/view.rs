@@ -6,13 +6,21 @@ use airport::{Ms, Snapshot};
 use serde::{Deserialize, Serialize};
 
 use crate::events::seconds;
-use crate::scene::Scene;
+use crate::scene::{Bounds, BuildingKind, Scene};
 
 /// A point in decimetres east and north of the origin.
 fn xy(p: (i64, i64)) -> (i32, i32) {
     let x = i32::try_from(p.0).expect("scene points fit an i32");
     let y = i32::try_from(p.1).expect("scene points fit an i32");
     (x, y)
+}
+
+/// The west, south, east and north edges of `b`.
+fn edges(b: &Bounds) -> (i32, i32, i32, i32) {
+    let (west, south) = xy((b.min_x, b.min_y));
+    let (east, north) = xy((b.max_x, b.max_y));
+    assert!(west < east && south < north, "layout: an empty area {b:?}");
+    (west, south, east, north)
 }
 
 /// One runway as drawn.
@@ -63,6 +71,17 @@ pub struct FixLayout {
     pub hold_centre: (i32, i32),
 }
 
+/// One building as drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildingLayout {
+    /// What it is.
+    pub kind: BuildingKind,
+    /// Its west, south, east and north walls.
+    pub footprint: (i32, i32, i32, i32),
+    /// Its height in decimetres.
+    pub height_dm: i32,
+}
+
 /// Everything fixed about the scene.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layout {
@@ -79,6 +98,10 @@ pub struct Layout {
     pub taxi_offsets: Vec<u32>,
     /// One holding fix per runway end.
     pub fixes: Vec<FixLayout>,
+    /// Every building; none where the scene has only taxi lines.
+    pub buildings: Vec<BuildingLayout>,
+    /// Paved areas, each by its west, south, east and north edges.
+    pub aprons: Vec<(i32, i32, i32, i32)>,
     /// Westmost, southmost, eastmost and northmost edges.
     pub bounds: (i32, i32, i32, i32),
     /// The ground alone, with a margin: runways, taxi lines and stands, as
@@ -107,9 +130,7 @@ impl Layout {
             }
             taxi_offsets.push(u32::try_from(taxi_points.len() / 2).expect("few points"));
         }
-        let b = scene.bounds;
-        let (min_x, min_y) = xy((b.min_x, b.min_y));
-        let (max_x, max_y) = xy((b.max_x, b.max_y));
+        let (min_x, min_y, max_x, max_y) = edges(&scene.bounds);
         let layout = Self {
             runways: scene
                 .runways
@@ -144,6 +165,16 @@ impl Layout {
                     hold_centre: xy(e.hold_centre),
                 })
                 .collect(),
+            buildings: scene
+                .buildings
+                .iter()
+                .map(|b| BuildingLayout {
+                    kind: b.kind,
+                    footprint: edges(&b.footprint),
+                    height_dm: i32::try_from(b.height_dm).expect("a building's height"),
+                })
+                .collect(),
+            aprons: scene.aprons.iter().map(edges).collect(),
             bounds: (min_x, min_y, max_x, max_y),
             airfield_bounds: (0, 0, 0, 0),
         };

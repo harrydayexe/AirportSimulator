@@ -209,6 +209,24 @@ pub fn turn(dd: u16, by: i32) -> u16 {
     u16::try_from(turned).expect("below 3 600")
 }
 
+/// How far to turn from heading `from` to face `to`, the shorter way round:
+/// clockwise positive, -1 799 to 1 800.
+///
+/// # Panics
+/// Never, unless a check on its own state fails, which would be a bug here.
+#[must_use]
+pub fn turn_between(from: u16, to: u16) -> i32 {
+    let clockwise = (i32::from(to) - i32::from(from)).rem_euclid(3_600);
+    let by = if clockwise > 1_800 {
+        clockwise - 3_600
+    } else {
+        clockwise
+    };
+    assert!((-1_799..=1_800).contains(&by), "turn_between: {by}");
+    assert_eq!(turn(from, by), to % 3_600, "turn_between: misses");
+    by
+}
+
 /// `a + (b - a) * f`, with `f` in parts per million.
 ///
 /// # Panics
@@ -312,6 +330,9 @@ mod tests {
         assert_eq!(lerp(10, 20, 500_000), 15);
         assert_eq!(lerp(20, 10, 250_000), 18);
         assert_eq!(turn(100, -200), 3_500);
+        assert_eq!(turn_between(3_500, 100), 200);
+        assert_eq!(turn_between(100, 3_500), -200);
+        assert_eq!(turn_between(900, 2_700), 1_800);
         assert_eq!(distance3((0, 0, 0), (30, 0, 40)), 50);
     }
 }

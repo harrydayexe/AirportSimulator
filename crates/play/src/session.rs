@@ -245,7 +245,7 @@ impl Session {
     #[must_use]
     pub fn new(options: SessionOptions) -> Self {
         let config = options.preset.config();
-        let scene = Scene::new(&config, options.preset.stand_cap());
+        let scene = Scene::of(options.preset);
         let modes = config.runways.iter().map(|r| r.mode).collect();
         let airport = Airport::new(config).expect("presets are valid");
         let planner = Planner::new(

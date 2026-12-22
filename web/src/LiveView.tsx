@@ -179,6 +179,12 @@ function draw(canvas: HTMLCanvasElement, live: Live, airfield: PlainAirfield | u
     }
   });
 
+  // Buildings.
+  ctx.strokeStyle = muted;
+  for (const { footprint: b } of l.buildings) {
+    ctx.strokeRect(px(b.minX), py(b.maxY), px(b.maxX) - px(b.minX), py(b.minY) - py(b.maxY));
+  }
+
   // Stands and terminals.
   ctx.fillStyle = muted;
   for (const t of l.terminals) {

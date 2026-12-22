@@ -51,6 +51,8 @@ const RETURN_DM_S: i64 = 800;
 const APPROACH_JOIN_DM_S: i64 = 1_500;
 /// Speed of moving up the line or to a remote spot: 10 m/s.
 const SHUFFLE_DM_S: i64 = 100;
+/// Speed of backing out of a spot on an apron: 6 m/s.
+const BACK_OUT_DM_S: i64 = 60;
 /// How long being pushed back takes; the rest of start-up is spent still.
 const PUSHBACK_MOVE_MS: Ms = 60_000;
 /// Speed of the climb out: 90 m/s across the ground.
@@ -270,8 +272,25 @@ impl Track {
         );
     }
 
-    /// Adds `leg` after the last one, which must end when it starts.
+    /// Adds `leg` after the last one, which must end when it starts, turning
+    /// to its course from the heading the last one ends on.
     fn push(&mut self, leg: Leg) {
+        if leg.end_ms == Some(leg.start_ms) {
+            return;
+        }
+        let leg = match self.legs.last() {
+            Some(last) => {
+                let (_, heading) = last.at(leg.start_ms);
+                leg.turning_from(heading)
+            }
+            None => leg,
+        };
+        self.push_on_course(leg);
+    }
+
+    /// Adds `leg` after the last one, which must end when it starts, on its
+    /// own course from the first: a landing or an unforced take-off.
+    fn push_on_course(&mut self, leg: Leg) {
         if leg.end_ms == Some(leg.start_ms) {
             return;
         }
@@ -333,6 +352,38 @@ fn ground(p: Point) -> Point3 {
 
 fn flat(p: Point3) -> Point {
     (p.0, p.1)
+}
+
+/// The length of a way along the ground.
+fn length_of(route: &[Point]) -> i64 {
+    route.windows(2).map(|w| distance(w[0], w[1])).sum()
+}
+
+fn path(route: Vec<Point>) -> Motion {
+    let points = dedup(route.into_iter().map(ground).collect());
+    Motion::path(points, Profile::Even, false)
+}
+
+/// Moving along `route` to a place in a line that points to `heading`:
+/// backwards if the route goes straight back along the line.
+fn along_line(route: Vec<Point>, heading: u16) -> Motion {
+    let Motion::Path {
+        points,
+        heading_dd: course,
+        ..
+    } = path(route)
+    else {
+        unreachable!("a route is a path");
+    };
+    assert!(heading < 3_600, "along_line: heading {heading}");
+    match points[..] {
+        [at] => Motion::Still {
+            at,
+            heading_dd: heading,
+        },
+        [_, _] if geom::turn(course, 1_800) == heading => Motion::path(points, Profile::Even, true),
+        _ => Motion::path(points, Profile::Even, false),
+    }
 }
 
 /// The time to cover `length` decimetres at `dm_s`, at least `least_ms`.
@@ -992,7 +1043,7 @@ impl Planner {
         track.runway = Some(r);
         track.end = None;
         track.landing_delay_ms = Some(delay);
-        track.push(Leg::new(
+        track.push_on_course(Leg::new(
             Phase::Rollout,
             at,
             Some(vacated),
@@ -1020,10 +1071,10 @@ impl Planner {
             .find(|i| !self.spots[r].contains(i))
             .expect("a free spot");
         self.spots[r].insert(i);
-        let spot = ground(self.scene.spot(r, i));
+        let spot = self.scene.spot(r, i);
         let (p0, _) = self.position(id, at);
-        let there = at + time_for(distance3(p0, spot), SHUFFLE_DM_S, 1_000);
-        let heading = self.scene.runways[r].heading_dd;
+        let route = self.scene.route_to_spot(flat(p0), r, i);
+        let there = at + time_for(length_of(&route), SHUFFLE_DM_S, 1_000);
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(at);
         track.spot = Some(i);
@@ -1031,7 +1082,7 @@ impl Planner {
             Phase::WaitingForGate,
             at,
             Some(there),
-            Motion::path(dedup(vec![p0, spot]), Profile::Even, false),
+            path(route),
         ));
         track.push(
             Leg::new(
@@ -1039,8 +1090,8 @@ impl Planner {
                 there,
                 None,
                 Motion::Still {
-                    at: spot,
-                    heading_dd: heading,
+                    at: ground(spot.point),
+                    heading_dd: spot.heading_dd,
                 },
             )
             .holding(Slot::Spot(r, i)),
@@ -1057,25 +1108,34 @@ impl Planner {
         let Some(r) = self.tracks[&id].runway else {
             return;
         };
-        let (p0, _) = self.position(id, at);
+        let p0 = flat(self.position(id, at).0);
         let stand = self.scene.gate_stand(t, gate);
-        let mut route = self
-            .scene
-            .route_leaving(r, flat(p0), self.scene.terminals[t].point);
-        route.extend([stand.access, stand.point]);
-        let points: Vec<Point3> = dedup(route.into_iter().map(ground).collect());
-        if let Some(i) = self.tracks[&id].spot {
+        let spot = self.tracks[&id].spot;
+        if let Some(i) = spot {
             self.spots[r].remove(&i);
         }
+        let lane = spot.and_then(|i| self.scene.backs_out_to(p0, &self.scene.spot(r, i)));
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(at);
         track.spot = None;
         track.stand = Some(StandRef::Gate(t, gate));
+        let mut from = (at, p0);
+        if let Some(lane) = lane {
+            let backing = time_for(distance(p0, lane), BACK_OUT_DM_S, 1_000);
+            let out = at + backing.min(parks.saturating_sub(at) / 4);
+            track.push(Leg::new(
+                Phase::TaxiIn,
+                at,
+                Some(out),
+                Motion::path(vec![ground(p0), ground(lane)], Profile::Even, true),
+            ));
+            from = (out, lane);
+        }
         track.push(Leg::new(
             Phase::TaxiIn,
-            at,
+            from.0,
             Some(parks),
-            Motion::path(points, Profile::Even, false),
+            path(self.scene.route_to_gate(from.1, r, t, gate)),
         ));
         track.push(
             Leg::new(
@@ -1120,7 +1180,7 @@ impl Planner {
                 (self.remote_stand(i), 0)
             }
         };
-        let terminal_point = self.scene.terminals[terminal].point;
+        let via = self.scene.way_out(&stand, terminal);
         let key = (priority(self.tracks[&id].emergency), ready, self.counter);
         self.counter += 1;
         let track = self.tracks.get_mut(&id).expect("a track");
@@ -1156,7 +1216,7 @@ impl Planner {
                 heading_dd: stand.heading_dd,
             },
         ));
-        track.taxi_via = dedup2(vec![stand.pushed, stand.access, terminal_point]);
+        track.taxi_via = via;
         track.taxi_start_ms = at + START_UP_MS;
         track.ready_ms = ready;
         track.queue_ready_ms = ready;
@@ -1195,7 +1255,7 @@ impl Planner {
         let old_point = flat(self.position(id, old_ready).0);
         self.relay_line(old, at);
         let (p0, _) = self.position(id, at);
-        let last_place = self.scene.line_place(e, self.lines[e].len());
+        let last_place = self.lines[e].len();
         let track = self.tracks.get_mut(&id).expect("a track");
         if at < old_ready {
             track.cut(old_ready);
@@ -1210,8 +1270,7 @@ impl Planner {
         let mut ready = ready;
         if ready <= track.taxi_start_ms {
             let from = *track.taxi_via.last().expect("a taxi starts somewhere");
-            let route = self.scene.route_to_end(from, e, last_place);
-            let length: i64 = route.windows(2).map(|w| distance(w[0], w[1])).sum();
+            let length = length_of(&self.scene.route_to_line(from, e, last_place));
             let track = self.tracks.get_mut(&id).expect("a track");
             ready = track.taxi_start_ms + time_for(length, FORCED_TAXI_DM_S, 1_000);
             if length > 0 {
@@ -1274,8 +1333,6 @@ impl Planner {
     }
 
     fn retarget(&mut self, id: u32, e: usize, place: usize, now: Ms) {
-        let target = self.scene.line_place(e, place);
-        let heading = self.scene.line_heading(e);
         let (p_now, _) = self.position(id, now);
         let track = self.tracks.get(&id).expect("a track");
         let (via, start) = if now < track.taxi_start_ms {
@@ -1283,37 +1340,15 @@ impl Planner {
         } else if now < track.ready_ms {
             (vec![flat(p_now)], now)
         } else {
-            let there = now + time_for(distance(flat(p_now), target), SHUFFLE_DM_S, 1_000);
-            let track = self.tracks.get_mut(&id).expect("a track");
-            track.cut(now);
-            track.line_place = Some(place);
-            track.push(Leg::new(
-                Phase::HoldingShort,
-                now,
-                Some(there),
-                Motion::path(dedup(vec![p_now, ground(target)]), Profile::Even, false),
-            ));
-            track.push(
-                Leg::new(
-                    Phase::HoldingShort,
-                    there,
-                    None,
-                    Motion::Still {
-                        at: ground(target),
-                        heading_dd: heading,
-                    },
-                )
-                .holding(Slot::Line(e, place)),
-            );
+            self.move_up(id, e, place, now);
             return;
         };
         let from = *via.last().expect("a taxi starts somewhere");
         let mut route = via.clone();
-        route.extend(self.scene.route_to_end(from, e, target).into_iter().skip(1));
+        route.extend(self.scene.route_to_line(from, e, place).into_iter().skip(1));
         let ready = self.taxi_end(id, now);
         let track = &self.tracks[&id];
-        let route: Vec<Point3> = dedup(route.into_iter().map(ground).collect());
-        let length = route.windows(2).map(|w| distance3(w[0], w[1])).sum::<i64>();
+        let length = length_of(&route);
         let old_speed = track.leg_at(now).map_or(0, Leg::top_speed);
         let span = i64::try_from(ready - start).unwrap_or(i64::MAX).max(1);
         let taxiing = start == now && track.line_place.is_some_and(|old| old != place);
@@ -1330,28 +1365,51 @@ impl Planner {
         } else {
             ready
         };
+        let line_heading = self.scene.line_heading(e, place);
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(start);
         track.taxi_via = via;
         track.taxi_start_ms = start;
         track.line_place = Some(place);
-        track.push(Leg::new(
-            Phase::TaxiOut,
-            start,
-            Some(ready),
-            Motion::path(route, Profile::Even, false),
-        ));
         track.push(
-            Leg::new(
-                Phase::HoldingShort,
-                ready,
-                None,
-                Motion::Still {
-                    at: ground(target),
-                    heading_dd: heading,
-                },
-            )
-            .holding(Slot::Line(e, place)),
+            Leg::new(Phase::TaxiOut, start, Some(ready), path(route)).ending_on(line_heading),
+        );
+        self.hold_short(id, e, place, ready);
+    }
+
+    /// Moves departure `id`, in the line behind end `e`, along it to `place`
+    /// from `from_ms`.
+    fn move_up(&mut self, id: u32, e: usize, place: usize, from_ms: Ms) {
+        let from = flat(self.position(id, from_ms).0);
+        let route = self.scene.route_along_line(from, e, place);
+        let there = from_ms + time_for(length_of(&route), SHUFFLE_DM_S, 1_000);
+        let line_heading = self.scene.line_heading(e, place);
+        let motion = along_line(route, line_heading);
+        let track = self.tracks.get_mut(&id).expect("a track");
+        track.cut(from_ms);
+        track.line_place = Some(place);
+        track.push(
+            Leg::new(Phase::HoldingShort, from_ms, Some(there), motion).ending_on(line_heading),
+        );
+        self.hold_short(id, e, place, there);
+    }
+
+    /// Keeps departure `id` at `place` in the line behind end `e` from
+    /// `from_ms`, when its last leg brings it there.
+    fn hold_short(&mut self, id: u32, e: usize, place: usize, from_ms: Ms) {
+        let still = Motion::Still {
+            at: ground(self.scene.line_place(e, place)),
+            heading_dd: self.scene.line_heading(e, place),
+        };
+        let track = self.tracks.get_mut(&id).expect("a track");
+        track.push(
+            Leg::new(Phase::HoldingShort, from_ms, None, still).holding(Slot::Line(e, place)),
+        );
+        assert_eq!(
+            track.line_place,
+            Some(place),
+            "hold_short: {} holds elsewhere",
+            track.flight
         );
     }
 
@@ -1377,39 +1435,19 @@ impl Planner {
     /// shuffles it up to `place` once it is there at `ready`: too little
     /// time is left to change course.
     fn shuffle_after(&mut self, id: u32, e: usize, place: usize, ready: Ms) {
-        let target = ground(self.scene.line_place(e, place));
-        let heading = self.scene.line_heading(e);
-        let track = self.tracks.get_mut(&id).expect("a track");
+        let track = &self.tracks[&id];
         let Some(old) = track.line_place else { return };
-        let (old_point, _) = track.at(ready);
         assert!(
             old != place,
             "shuffle_after: {} already at place {place}",
             track.flight
         );
-        let there = ready + time_for(distance3(old_point, target), SHUFFLE_DM_S, 1_000);
-        track.cut(ready);
-        track.line_place = Some(place);
-        track.push(Leg::new(
-            Phase::HoldingShort,
-            ready,
-            Some(there),
-            Motion::path(dedup(vec![old_point, target]), Profile::Even, false),
-        ));
-        track.push(
-            Leg::new(
-                Phase::HoldingShort,
-                there,
-                None,
-                Motion::Still {
-                    at: target,
-                    heading_dd: heading,
-                },
-            )
-            .holding(Slot::Line(e, place)),
-        );
+        self.move_up(id, e, place, ready);
         assert!(
-            track.legs.last().is_some_and(|l| l.end_ms.is_none()),
+            self.tracks[&id]
+                .legs
+                .last()
+                .is_some_and(|l| l.end_ms.is_none()),
             "shuffle_after: no end"
         );
     }
@@ -1486,7 +1524,11 @@ impl Planner {
         track.runway = Some(end.runway);
         track.line_key = None;
         track.line_place = None;
-        track.push(leg);
+        if forced {
+            track.push(leg);
+        } else {
+            track.push_on_course(leg);
+        }
         track.push(Leg::new(
             Phase::Climb,
             vacated,
@@ -1826,17 +1868,6 @@ fn dedup(points: Vec<Point3>) -> Vec<Point3> {
         }
     }
     assert!(!out.is_empty(), "dedup: no points");
-    out
-}
-
-fn dedup2(points: Vec<Point>) -> Vec<Point> {
-    let mut out: Vec<Point> = Vec::with_capacity(points.len());
-    for p in points {
-        if out.last() != Some(&p) {
-            out.push(p);
-        }
-    }
-    assert!(!out.is_empty(), "dedup2: no points");
     out
 }
 

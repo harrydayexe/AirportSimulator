@@ -20,7 +20,7 @@ struct Rig {
 impl Rig {
     fn new(preset: Preset) -> Self {
         let config = preset.config();
-        let scene = Scene::new(&config, preset.stand_cap());
+        let scene = Scene::of(preset);
         let airport = Airport::new(config.clone()).unwrap();
         let modes = config.runways.iter().map(|r| r.mode).collect();
         let planner = Planner::new(scene, 7, &airport.active_runways(), modes);
@@ -238,7 +238,7 @@ fn a_reroute_mid_taxi_meets_both_ready_times() {
         } => Some((runway.clone(), *ready_ms)),
         _ => None,
     });
-    let scene = Scene::new(&Preset::ParallelsAndCrossing.config(), 30);
+    let scene = Scene::of(Preset::ParallelsAndCrossing);
     let old_end = scene.end_index(&runway).unwrap();
     let mid = (60_000 + 240_000 + ready) / 2;
     assert_eq!(rig.at(id, mid).3, Phase::TaxiOut);

@@ -2,8 +2,9 @@
 //! each preset, sampled every 250 ms of sim time, and forced blends kept
 //! rare. `PLAY_MOTION_SEEDS` (a range such as `0..1000`) and
 //! `PLAY_MOTION_HOURS` (24 for whole days) run more, best with
-//! `--release`; `PLAY_MOTION_VERBOSE` prints each run's count. The
-//! default, six hours of one seed, is small enough for a debug build.
+//! `--release`; `PLAY_MOTION_PRESET` keeps to one preset, by its serde
+//! name; `PLAY_MOTION_VERBOSE` prints each run's count. The default, six
+//! hours of one seed, is small enough for a debug build.
 //!
 //! Forced blends are held to 2% of movements, not the plan's 1%: on a
 //! runway shared by landings and take-offs the airport sends whichever
@@ -15,11 +16,11 @@ use std::collections::BTreeSet;
 
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
 use play::Preset;
-use play::geom::distance3;
+use play::geom::{distance3, turn_between};
 use play::motion::FrameColumns;
 use play::session::{Session, SessionOptions};
 use play::surprise::SurpriseLevel;
-use play::track::{MAX_SPEED_DM_S, Phase};
+use play::track::{Leg, MAX_SPEED_DM_S, Phase};
 
 /// A test setting from the environment, if set.
 #[expect(
@@ -45,9 +46,35 @@ fn hours() -> u64 {
         .unwrap_or(6)
 }
 
+fn presets() -> Vec<Preset> {
+    let only = setting("PLAY_MOTION_PRESET");
+    let chosen: Vec<Preset> = Preset::ALL
+        .into_iter()
+        .filter(|p| {
+            only.as_ref()
+                .is_none_or(|name| serde_json::to_string(p).unwrap().trim_matches('"') == name)
+        })
+        .collect();
+    assert!(!chosen.is_empty(), "no preset called {only:?}");
+    chosen
+}
+
 const STEP_MS: Ms = 250;
 
-/// Positions one second apart are at most 200 m apart (M3), nothing is
+/// The legs of aircraft `id` in use about `t`.
+fn recent_legs(session: &Session, id: u32, t: Ms) -> Vec<&Leg> {
+    session.planner().tracks()[&id]
+        .legs
+        .iter()
+        .filter(|l| l.end_ms.is_none_or(|e| e + 5_000 >= t) && l.start_ms <= t + 1_000)
+        .collect()
+}
+
+/// The most an aircraft on the ground may turn in a second: 45 degrees.
+const MAX_TURN_DD: i32 = 450;
+
+/// Positions one second apart are at most 200 m apart (M3), nothing on the
+/// ground turns more than [`MAX_TURN_DD`] in that second, nothing is
 /// below ground or outside the scene, rows are in order, and no two
 /// aircraft share a point while standing (M4).
 fn check_frame(session: &Session, now: &FrameColumns, second_ago: Option<&FrameColumns>, t: Ms) {
@@ -105,17 +132,20 @@ fn check_frame(session: &Session, now: &FrameColumns, second_ago: Option<&FrameC
                 i64::from(before.y[j]),
                 i64::from(before.z[j]),
             );
+            let turned = turn_between(before.heading[j], now.heading[i]);
+            assert!(
+                then.2 > 0 || z > 0 || turned.abs() <= MAX_TURN_DD,
+                "{} {phase:?} turned {turned} tenths of a degree in the second to {t}, at ({x}, {y}): {:#?}",
+                now.ids[i],
+                recent_legs(session, now.ids[i], t)
+            );
             let moved = distance3(then, (x, y, z));
             assert!(
                 moved <= MAX_SPEED_DM_S + 1,
                 "M3: {} {phase:?} moved {moved} dm in the second to {t}, from {then:?} to {:?}: {:#?}",
                 now.ids[i],
                 (x, y, z),
-                session.planner().tracks().get(&now.ids[i]).map(|tr| tr
-                    .legs
-                    .iter()
-                    .filter(|l| l.end_ms.is_none_or(|e| e + 5_000 >= t) && l.start_ms <= t + 1_000)
-                    .collect::<Vec<_>>())
+                recent_legs(session, now.ids[i], t)
             );
         }
     }
@@ -126,7 +156,7 @@ fn the_planner_invariants_hold_over_disrupted_days() {
     let mut movements = 0;
     let mut forced = 0;
     for seed in seeds() {
-        for preset in Preset::ALL {
+        for preset in presets() {
             let mut session = Session::new(SessionOptions {
                 seed,
                 preset,

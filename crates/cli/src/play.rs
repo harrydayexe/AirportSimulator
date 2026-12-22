@@ -150,7 +150,8 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
     let SeedRange { first, end } = seeds;
     let mut seed = first;
     loop {
-        let fallback = Preset::ALL[usize::try_from(seed % 3).expect("small")];
+        let turn = seed % u64::try_from(Preset::ALL.len()).expect("a few presets");
+        let fallback = Preset::ALL[usize::try_from(turn).expect("a few presets")];
         let session_options = session_options(seed, options, fallback);
         let outcome = unless_stopped(|| {
             let mut session = Session::new(session_options);

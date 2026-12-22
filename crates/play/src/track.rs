@@ -3,11 +3,29 @@
 
 use airport::Ms;
 
-use crate::geom::{self, PPM, Point, Point3, distance3, ease, fraction, lerp};
+use crate::geom::{self, PPM, Point, Point3, distance3, ease, fraction, lerp, turn, turn_between};
 
 /// The fastest any aircraft may move in the scene, in decimetres a second:
 /// 200 m/s, about 390 kt (M3). **Check.**
 pub const MAX_SPEED_DM_S: i64 = 2_000;
+/// How far behind and ahead of an aircraft the direction of its path is
+/// taken from at least, so that it rounds a corner instead of snapping:
+/// 30 m.
+pub const LOOK_DM: i64 = 300;
+/// How far behind and ahead in time that direction is taken from, where the
+/// aircraft is fast enough for that to be further. **Check.**
+pub const LOOK_MS: i64 = 2_500;
+/// A corner sharper than this has no direction from behind it to ahead of
+/// it: the path doubles back there.
+pub const DOUBLING_BACK_DD: i32 = 1_350;
+/// How long an aircraft takes over a quarter turn from the end of one leg
+/// to the course of the next, or from its course to the heading it is to
+/// stop on; other turns take in proportion. **Check.**
+pub const QUARTER_TURN_MS: Ms = 7_000;
+
+/// How much faster than unhurried a leg's turns may be to fit in it, as a
+/// percentage. **Check.**
+pub const MOST_HASTE_PERCENT: Ms = 150;
 
 /// What an aircraft is doing, as the browser colours it. The numbers are
 /// part of the browser's API: add phases at the end and never reorder them.
@@ -203,7 +221,8 @@ impl Motion {
                     Profile::Speeding => f * f / PPM,
                 };
                 assert!((0..=PPM).contains(&g), "Motion::at: progress {g}");
-                along_path(points, along, g, *reverse, *heading_dd)
+                let look = self.look(end_ms.saturating_sub(start_ms));
+                along_path(points, along, g, look, *reverse, *heading_dd)
             }
             Self::Orbit {
                 centre,
@@ -224,6 +243,19 @@ impl Motion {
                 ((p.0, p.1, *height), heading)
             }
         }
+    }
+
+    /// How far behind and ahead the direction of a path flown or taxied in
+    /// `ms` is taken from.
+    fn look(&self, ms: Ms) -> i64 {
+        let Self::Path { along, .. } = self else {
+            return LOOK_DM;
+        };
+        let total = *along.last().expect("a path has points");
+        let ms = i64::try_from(ms).unwrap_or(i64::MAX).max(1);
+        let look = LOOK_DM.max(total.saturating_mul(LOOK_MS) / ms);
+        assert!(look >= LOOK_DM, "Motion::look: {look}");
+        look
     }
 
     /// The fastest it moves, in decimetres a second, between `start_ms` and
@@ -258,11 +290,104 @@ impl Motion {
     }
 }
 
+/// Which segment of a path `reached` decimetres along it is on, by the
+/// position of the point it ends at.
+fn segment(along: &[i64], reached: i64) -> usize {
+    let i = along
+        .partition_point(|&a| a <= reached)
+        .clamp(1, along.len() - 1);
+    assert!(along[i - 1] <= reached, "segment: {reached} is before it");
+    i
+}
+
+/// The point `reached` decimetres along a path.
+fn point_at(points: &[Point3], along: &[i64], reached: i64) -> Point3 {
+    let i = segment(along, reached);
+    let (a, b) = (points[i - 1], points[i]);
+    let seg = along[i] - along[i - 1];
+    let part = if seg == 0 {
+        PPM
+    } else {
+        ((reached - along[i - 1]) * PPM / seg).clamp(0, PPM)
+    };
+    (
+        lerp(a.0, b.0, part),
+        lerp(a.1, b.1, part),
+        lerp(a.2, b.2, part),
+    )
+}
+
+/// The heading from `a` to `b` over the ground, if they are apart.
+fn course(a: Point3, b: Point3) -> Option<u16> {
+    let (a, b) = ((a.0, a.1), (b.0, b.1));
+    (a != b).then(|| geom::heading_dd(a, b))
+}
+
+/// Whether a path has a corner sharper than [`DOUBLING_BACK_DD`].
+fn doubles_back(points: &[Point3]) -> bool {
+    let courses: Vec<u16> = points
+        .windows(2)
+        .filter_map(|w| course(w[0], w[1]))
+        .collect();
+    assert!(
+        courses.len() < points.len().max(1),
+        "doubles_back: more courses than segments"
+    );
+    courses
+        .windows(2)
+        .any(|w| turn_between(w[0], w[1]).abs() > DOUBLING_BACK_DD)
+}
+
+/// The average course of a path from `look` decimetres before `reached` to
+/// `look` after it, going on straight past its ends: how an aircraft turns
+/// round where its path doubles back.
+fn average_course(points: &[Point3], along: &[i64], reached: i64, look: i64) -> Option<u16> {
+    let (from, to) = (reached - look, reached + look);
+    assert!(from < to, "average_course: nothing to look at");
+    let mut first = None;
+    let (mut last, mut turned_by, mut sum) = (0, 0, 0);
+    for (w, ends) in points.windows(2).zip(along.windows(2)) {
+        let Some(course) = course(w[0], w[1]) else {
+            continue;
+        };
+        let turn = if first.is_none() {
+            0
+        } else {
+            turn_between(last, course)
+        };
+        first.get_or_insert(course);
+        turned_by += i64::from(turn);
+        last = course;
+        sum += i64::from(turn) * (to - ends[0].clamp(from, to));
+    }
+    let average = i32::try_from(sum / (to - from)).expect("a few turns");
+    assert!(
+        i64::from(average.abs()) <= turned_by.abs().max(3_600 * 4),
+        "average_course: {average} of {turned_by}"
+    );
+    first.map(|first| turn(first, average))
+}
+
+/// How long an unhurried turn of `by` takes.
+fn turn_time(by: i32) -> Ms {
+    let time = QUARTER_TURN_MS * Ms::from(by.unsigned_abs()) / 900;
+    assert!(by.abs() <= 1_800, "turn_time: a turn of {by}");
+    time.max(1)
+}
+
+/// `heading` turned by the part of `by` that is `f` parts per million of
+/// it.
+fn turned(heading: u16, by: i32, f: i64) -> u16 {
+    let part = lerp(0, i64::from(by), f);
+    turn(heading, i32::try_from(part).expect("within a turn"))
+}
+
 /// The point `fraction_ppm` parts per million of the way along a path.
 fn along_path(
     points: &[Point3],
     along: &[i64],
     fraction_ppm: i64,
+    look: i64,
     reverse: bool,
     heading: u16,
 ) -> (Point3, u16) {
@@ -275,29 +400,21 @@ fn along_path(
     }
     let reached = i64::try_from(i128::from(total) * i128::from(fraction_ppm) / i128::from(PPM))
         .expect("within the path");
-    let i = along
-        .partition_point(|&a| a <= reached)
-        .clamp(1, points.len() - 1);
+    let point = point_at(points, along, reached);
+    let i = segment(along, reached);
     let (a, b) = (points[i - 1], points[i]);
-    let seg = along[i] - along[i - 1];
-    let part = if seg == 0 {
-        PPM
+    let behind = point_at(points, along, (reached - look).max(0));
+    let ahead = point_at(points, along, (reached + look).min(total));
+    let course = if doubles_back(points) {
+        average_course(points, along, reached, 2 * look)
     } else {
-        ((reached - along[i - 1]) * PPM / seg).clamp(0, PPM)
+        course(behind, ahead).or_else(|| course(a, b))
     };
-    let point = (
-        lerp(a.0, b.0, part),
-        lerp(a.1, b.1, part),
-        lerp(a.2, b.2, part),
-    );
-    let mut h = if (a.0, a.1) == (b.0, b.1) {
-        heading
-    } else {
-        geom::heading_dd((a.0, a.1), (b.0, b.1))
+    let h = match course {
+        Some(course) if reverse => turn(course, 1_800),
+        Some(course) => course,
+        None => heading,
     };
-    if reverse && (a.0, a.1) != (b.0, b.1) {
-        h = geom::turn(h, 1_800);
-    }
     assert!(reached <= total, "along_path: {reached} past {total}");
     (point, h)
 }
@@ -329,6 +446,12 @@ pub struct Leg {
     pub planned_end_ms: Option<Ms>,
     /// A slide from an earlier plan, if any.
     pub blend: Option<Box<Blend>>,
+    /// How far the nose is from the leg's own course as it starts, which
+    /// wears off at [`QUARTER_TURN_MS`] a quarter turn.
+    pub turn_in: i32,
+    /// The heading it turns to at the end of the leg, as fast, if not its
+    /// course.
+    pub ends_on: Option<u16>,
     /// The place it holds while the leg lasts, if any.
     pub slot: Option<Slot>,
 }
@@ -356,8 +479,84 @@ impl Leg {
             motion,
             planned_end_ms: end_ms,
             blend: None,
+            turn_in: 0,
+            ends_on: None,
             slot: None,
         }
+    }
+
+    /// The same leg, starting with the nose on `heading`, where the last
+    /// one left it.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own state fails, which would be a bug here.
+    #[must_use]
+    pub fn turning_from(mut self, heading: u16) -> Self {
+        self.turn_in = 0;
+        self.turn_in = turn_between(self.at(self.start_ms).1, heading);
+        assert_eq!(
+            self.at(self.start_ms).1,
+            heading,
+            "Leg::turning_from: {:?} starts on another heading",
+            self.phase
+        );
+        self
+    }
+
+    /// The same leg, with the nose on `heading` by its planned end.
+    ///
+    /// # Panics
+    /// If the leg has no planned end.
+    #[must_use]
+    pub fn ending_on(mut self, heading: u16) -> Self {
+        assert!(
+            self.planned_end_ms.is_some(),
+            "Leg::ending_on: {:?} never ends",
+            self.phase
+        );
+        assert!(heading < 3_600, "Leg::ending_on: {heading}");
+        self.ends_on = Some(heading);
+        self
+    }
+
+    /// The leg's own heading at `t`, with the turns at its start and end.
+    /// If there is too little time for both it turns from the one heading
+    /// to the other and never takes up its course.
+    fn nose(&self, t: Ms, course: u16) -> u16 {
+        let start = self.start_ms;
+        let turn_ms = turn_time(self.turn_in);
+        let Some(end) = self.planned_end_ms else {
+            let part = ease(fraction(t, start, start + turn_ms));
+            return turned(course, self.turn_in, PPM - part);
+        };
+        let (_, last) = self.motion.at(end, start, Some(end));
+        let by = self
+            .ends_on
+            .map_or(0, |heading| turn_between(last, heading));
+        let (span, wanted) = (end - start, turn_ms + turn_time(by));
+        if wanted > span * MOST_HASTE_PERCENT / 100
+            && let Some(heading) = self.ends_on
+        {
+            let (_, first) = self.motion.at(start, start, Some(end));
+            let from = turned(first, self.turn_in, PPM);
+            let part = ease(fraction(t, start, end));
+            return turned(from, turn_between(from, heading), part);
+        }
+        let hurried = |ms: Ms| {
+            if wanted > span {
+                ms * span / wanted
+            } else {
+                ms
+            }
+        };
+        let turned_in = ease(fraction(t, start, start + hurried(turn_ms)));
+        let lined_up = ease(fraction(t, end - hurried(turn_time(by)), end));
+        assert!(
+            self.ends_on.is_some() || by == 0,
+            "Leg::nose: {:?} turns to no heading",
+            self.phase
+        );
+        turned(turned(course, self.turn_in, PPM - turned_in), by, lined_up)
     }
 
     /// The same leg, holding `slot`.
@@ -381,14 +580,15 @@ impl Leg {
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn at(&self, t: Ms) -> (Point3, u16) {
-        let (new, heading) = self.motion.at(t, self.start_ms, self.planned_end_ms);
+        let (new, course) = self.motion.at(t, self.start_ms, self.planned_end_ms);
+        let heading = self.nose(t, course);
         let Some(blend) = &self.blend else {
             return (new, heading);
         };
         if t >= blend.until_ms {
             return (new, heading);
         }
-        let (old, old_heading) = blend.from.at(t);
+        let (old, _) = blend.from.at(t);
         let f = ease(fraction(t, self.start_ms, blend.until_ms));
         let p = (
             lerp(old.0, new.0, f),
@@ -399,7 +599,15 @@ impl Leg {
             blend.until_ms > self.start_ms,
             "Leg::at: a blend that ends before it starts"
         );
-        (p, if f < PPM / 2 { old_heading } else { heading })
+        (p, turned(heading, self.blend_turn(blend), PPM - f))
+    }
+
+    /// How far the old plan's heading is from the leg's own as a blend
+    /// starts: it wears off across the blend.
+    fn blend_turn(&self, blend: &Blend) -> i32 {
+        let start = self.start_ms;
+        let (_, course) = self.motion.at(start, start, self.planned_end_ms);
+        turn_between(self.nose(start, course), blend.from.at(start).1)
     }
 
     /// The fastest the leg can move, in decimetres a second, blends
@@ -446,8 +654,8 @@ mod tests {
     fn a_path_goes_evenly_slowing_or_speeding() {
         let points = vec![(0, 0, 0), (1_000, 0, 0), (1_000, 1_000, 0)];
         let even = Motion::path(points.clone(), Profile::Even, false);
-        assert_eq!(even.at(25, 0, Some(100)), ((500, 0, 0), 900));
-        assert_eq!(even.at(75, 0, Some(100)), ((1_000, 500, 0), 0));
+        assert_eq!(even.at(25, 0, Some(100)), ((500, 0, 0), 450));
+        assert_eq!(even.at(75, 0, Some(100)), ((1_000, 500, 0), 450));
         assert_eq!(even.at(200, 0, Some(100)).0, (1_000, 1_000, 0));
         let slowing = Motion::path(points.clone(), Profile::Slowing, false);
         // Halfway through the time, three quarters of the way.
@@ -458,6 +666,50 @@ mod tests {
         let climb = Motion::path(vec![(0, 0, 0), (300, 0, 400)], Profile::Even, false);
         assert_eq!(climb.at(50, 0, Some(100)).0, (150, 0, 200));
         assert_eq!(climb.top_speed(0, Some(1_000)), 501);
+    }
+
+    #[test]
+    fn a_corner_is_rounded_from_30_m_before_it_to_30_m_after() {
+        let points = vec![(0, 0, 0), (1_000, 0, 0), (1_000, 1_000, 0)];
+        let slow = Motion::path(points, Profile::Even, false);
+        let heading_at = |t| slow.at(t, 0, Some(200_000)).1;
+        assert_eq!(heading_at(69_000), 900);
+        assert_eq!(heading_at(100_000), 450);
+        assert_eq!(heading_at(131_000), 0);
+    }
+
+    #[test]
+    fn an_aircraft_turns_round_where_its_path_doubles_back() {
+        let points = vec![(0, 0, 0), (2_000, 0, 0), (0, 0, 0)];
+        let there_and_back = Motion::path(points, Profile::Even, false);
+        let heading_at = |t| there_and_back.at(t, 0, Some(400_000)).1;
+        assert_eq!(heading_at(130_000), 900);
+        assert_eq!(heading_at(200_000), 1_800);
+        assert_eq!(heading_at(270_000), 2_700);
+    }
+
+    #[test]
+    fn a_leg_turns_from_the_last_heading_and_to_the_one_it_ends_on() {
+        let east = Motion::path(vec![(0, 0, 0), (6_000, 0, 0)], Profile::Even, false);
+        let leg = Leg::new(Phase::TaxiOut, 0, Some(60_000), east)
+            .ending_on(1_800)
+            .turning_from(0);
+        assert_eq!(leg.at(0).1, 0);
+        assert_eq!(leg.at(QUARTER_TURN_MS / 2).1, 450);
+        assert_eq!(leg.at(30_000).1, 900);
+        assert_eq!(leg.at(60_000 - QUARTER_TURN_MS / 2).1, 1_350);
+        assert_eq!(leg.at(60_000).1, 1_800);
+    }
+
+    #[test]
+    fn a_leg_too_short_for_both_turns_goes_straight_to_the_last_heading() {
+        let east = Motion::path(vec![(0, 0, 0), (100, 0, 0)], Profile::Even, false);
+        let leg = Leg::new(Phase::HoldingShort, 0, Some(1_000), east)
+            .ending_on(2_700)
+            .turning_from(2_700);
+        for t in [0, 250, 500, 1_000] {
+            assert_eq!(leg.at(t).1, 2_700);
+        }
     }
 
     #[test]

@@ -5,7 +5,8 @@
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::{
-    Emergency, EventKind, Reason, RunwayMode, Severity, StopScope, Surface, Visibility, WakeClass,
+    BuildingKind, Emergency, EventKind, Reason, RunwayMode, Severity, StopScope, Surface,
+    Visibility, WakeClass,
 };
 
 /// A count as a `u32`, saturating.
@@ -266,6 +267,48 @@ pub struct FixLayout {
     pub hold_y: i32,
 }
 
+/// A rectangle on the ground, square to the compass.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RectLayout {
+    /// Its west edge, decimetres east.
+    #[wasm_bindgen(js_name = minX)]
+    pub min_x: i32,
+    /// Its south edge, decimetres north.
+    #[wasm_bindgen(js_name = minY)]
+    pub min_y: i32,
+    /// Its east edge, decimetres east.
+    #[wasm_bindgen(js_name = maxX)]
+    pub max_x: i32,
+    /// Its north edge, decimetres north.
+    #[wasm_bindgen(js_name = maxY)]
+    pub max_y: i32,
+}
+
+impl From<(i32, i32, i32, i32)> for RectLayout {
+    fn from((min_x, min_y, max_x, max_y): (i32, i32, i32, i32)) -> Self {
+        Self {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        }
+    }
+}
+
+/// A building, as a block on the ground.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildingLayout {
+    /// What it is.
+    pub kind: BuildingKind,
+    /// The ground it covers.
+    pub footprint: RectLayout,
+    /// Its height in decimetres.
+    #[wasm_bindgen(js_name = heightDm)]
+    pub height_dm: i32,
+}
+
 /// The fixed layout of the scene.
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,6 +327,10 @@ pub struct Layout {
     /// one past the last.
     #[wasm_bindgen(js_name = taxiOffsets)]
     pub taxi_offsets: Vec<u32>,
+    /// The buildings, if the airport has any.
+    pub buildings: Vec<BuildingLayout>,
+    /// The paved aprons, if the airport has any.
+    pub aprons: Vec<RectLayout>,
     /// The holding fixes.
     pub fixes: Vec<FixLayout>,
     /// The scene's west edge.
@@ -344,6 +391,16 @@ impl From<play::view::Layout> for Layout {
             remote_stands: l.remote_stands.into_iter().map(StandLayout::from).collect(),
             taxi_points: l.taxi_points,
             taxi_offsets: l.taxi_offsets,
+            buildings: l
+                .buildings
+                .into_iter()
+                .map(|b| BuildingLayout {
+                    kind: b.kind.into(),
+                    footprint: b.footprint.into(),
+                    height_dm: b.height_dm,
+                })
+                .collect(),
+            aprons: l.aprons.into_iter().map(RectLayout::from).collect(),
             fixes: l
                 .fixes
                 .into_iter()

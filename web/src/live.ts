@@ -10,6 +10,7 @@ import init, {
   type RosterEntry,
   type Session,
   type Stats,
+  BuildingKind,
   Emergency,
   EventKind,
   Phase,
@@ -41,6 +42,14 @@ export interface Event {
   text: string;
 }
 
+/** A rectangle on the ground, in decimetres. */
+export interface Rect {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
 /** A plain copy of the layout, drawn once per session. */
 export interface PlainLayout {
   runways: {
@@ -57,6 +66,8 @@ export interface PlainLayout {
   remoteStands: { x: number; y: number; heading: number }[];
   taxiPoints: Int32Array;
   taxiOffsets: Uint32Array;
+  buildings: { kind: BuildingKind; footprint: Rect; heightDm: number }[];
+  aprons: Rect[];
   fixes: { end: string; x: number; y: number; holdX: number; holdY: number }[];
   minX: number;
   minY: number;
@@ -102,6 +113,7 @@ function each<T extends { free(): void }, U>(items: T[], read: (item: T) => U): 
 export function copyLayout(session: Session): PlainLayout {
   const l: Layout = session.layout();
   const stand = (s: { x: number; y: number; heading: number }) => ({ x: s.x, y: s.y, heading: s.heading });
+  const rect = (r: Rect): Rect => ({ minX: r.minX, minY: r.minY, maxX: r.maxX, maxY: r.maxY });
   const plain: PlainLayout = {
     runways: each(l.runways, (r) => ({
       name: r.name,
@@ -117,6 +129,12 @@ export function copyLayout(session: Session): PlainLayout {
     remoteStands: each(l.remoteStands, stand),
     taxiPoints: Int32Array.from(l.taxiPoints),
     taxiOffsets: Uint32Array.from(l.taxiOffsets),
+    buildings: each(l.buildings, (b) => {
+      const footprint = rect(b.footprint);
+      b.footprint.free();
+      return { kind: b.kind, footprint, heightDm: b.heightDm };
+    }),
+    aprons: each(l.aprons, rect),
     fixes: each(l.fixes, (f) => ({ end: f.end, x: f.x, y: f.y, holdX: f.holdX, holdY: f.holdY })),
     minX: l.minX,
     minY: l.minY,

@@ -7,10 +7,14 @@
 use airport::config::{AirportConfig, RunwayConfig};
 use airport::data::METRES_PER_NM;
 use airport::layout;
+use serde::{Deserialize, Serialize};
 
 use crate::geom::{
     self, DM_PER_M, Point, distance, from_metres, heading_dd, manhattan, step, turn,
 };
+use crate::midfield;
+use crate::preset::Preset;
+use crate::taxi::TaxiGraph;
 
 /// How wide every runway is drawn: 45 m.
 pub const RUNWAY_WIDTH_DM: i64 = 450;
@@ -101,7 +105,8 @@ pub struct EndGeom {
     pub hold_fix_dd: u16,
 }
 
-/// A place where a plane stands still: a gate or a remote stand.
+/// A place where a plane stands still: a gate, a remote stand or a spot
+/// where it waits for a gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stand {
     /// Where the plane stands.
@@ -110,8 +115,44 @@ pub struct Stand {
     pub heading_dd: u16,
     /// Where it is when pushed back.
     pub pushed: Point,
-    /// The point on the pier's centreline beside it.
+    /// Where its taxi line is: the point on the pier's centreline beside it
+    /// or, on a taxi graph, the lane behind it.
     pub access: Point,
+}
+
+/// What a building is, for drawing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildingKind {
+    /// A pier with gates along both sides.
+    Pier,
+    /// The passage joining the piers.
+    Link,
+    /// The terminal's main hall.
+    Hall,
+    /// The control tower.
+    Tower,
+}
+
+/// A solid building.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Building {
+    /// What it is.
+    pub kind: BuildingKind,
+    /// The ground it covers.
+    pub footprint: Bounds,
+    /// Its height.
+    pub height_dm: i64,
+}
+
+/// How planes get about on the ground.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ground {
+    /// Straight lines between runways and the terminals' points, and along
+    /// each terminal's pier.
+    Direct,
+    /// Along a taxi graph, between places of its own: [`crate::midfield`].
+    Midfield(TaxiGraph),
 }
 
 /// A terminal and its pier.
@@ -168,6 +209,11 @@ pub struct Scene {
     pub remote_stands: Vec<Stand>,
     /// The rectangle everything lies in.
     pub bounds: Bounds,
+    /// Buildings to keep clear of, if this scene has any.
+    pub buildings: Vec<Building>,
+    /// Paved areas, if this scene has any.
+    pub aprons: Vec<Bounds>,
+    ground: Ground,
 }
 
 /// How far `toward` lies to the right of a line through `centre` on
@@ -388,18 +434,27 @@ fn terminal_geoms(
 }
 
 impl Scene {
+    /// The scene of `preset`.
+    #[must_use]
+    pub fn of(preset: Preset) -> Self {
+        let scene = Self::direct(&preset.config(), preset.stand_cap());
+        match preset {
+            Preset::ParallelsAndCrossing | Preset::SingleRunway | Preset::CloseParallels => scene,
+            Preset::MidfieldTerminal => scene.into_midfield(),
+        }
+    }
+
     /// The scene of a laid-out airport with `stand_cap` stands at each
-    /// terminal, or its configured gates if more.
+    /// terminal, or its configured gates if more, and straight taxi lines.
     ///
     /// # Panics
     /// If the airport has no ground or an unplaced runway: every preset has
     /// both.
-    #[must_use]
-    pub fn new(config: &AirportConfig, stand_cap: u16) -> Self {
+    fn direct(config: &AirportConfig, stand_cap: u16) -> Self {
         let ground = config
             .ground
             .as_ref()
-            .expect("Scene::new: an airport with gates");
+            .expect("Scene::direct: an airport with gates");
         let count = i64::try_from(ground.terminals.len()).expect("few terminals");
         let points: Vec<Point> = ground
             .terminals
@@ -465,28 +520,50 @@ impl Scene {
                 max_x: 0,
                 max_y: 0,
             },
+            buildings: Vec::new(),
+            aprons: Vec::new(),
+            ground: Ground::Direct,
         };
         scene.bounds = scene.work_out_bounds();
         assert_eq!(
             scene.ends.len(),
             2 * scene.runways.len(),
-            "Scene::new: ends"
+            "Scene::direct: ends"
         );
         assert!(
             scene
                 .terminals
                 .iter()
                 .all(|t| t.stands.len() >= usize::from(stand_cap)),
-            "Scene::new: a terminal has too few stands"
+            "Scene::direct: a terminal has too few stands"
         );
         scene
     }
 
+    /// The same runways and terminal with the ground of [`crate::midfield`].
+    fn into_midfield(mut self) -> Self {
+        assert_eq!(self.terminals.len(), 1, "into_midfield: terminals");
+        let terminal = &mut self.terminals[0];
+        terminal.pier_dd = 0;
+        terminal.stands = (1..=midfield::GATES).map(midfield::gate_stand).collect();
+        self.remote_stands = (0..REMOTE_STANDS).map(midfield::remote_stand).collect();
+        self.buildings = midfield::buildings();
+        self.aprons = midfield::aprons();
+        let taxi = midfield::taxi_graph();
+        assert!(
+            self.ends.iter().all(|end| taxi.contains(end.threshold)),
+            "into_midfield: a runway end the taxiways do not reach"
+        );
+        self.ground = Ground::Midfield(taxi);
+        self.bounds = self.work_out_bounds();
+        self
+    }
+
     fn work_out_bounds(&self) -> Bounds {
         let mut points: Vec<Point> = Vec::new();
-        for r in &self.runways {
-            points.extend([r.low_threshold, r.high_threshold, r.centre]);
-            points.extend((0..2 * SPOTS_PER_ROW).map(|i| Self::spot_of(r, i)));
+        for (r, g) in self.runways.iter().enumerate() {
+            points.extend([g.low_threshold, g.high_threshold, g.centre]);
+            points.extend((0..2 * SPOTS_PER_ROW).map(|i| self.spot(r, i).point));
         }
         for (e, end) in self.ends.iter().enumerate() {
             points.extend([end.fix, end.threshold]);
@@ -551,20 +628,34 @@ impl Scene {
         spot
     }
 
-    /// Remote spot `i` beside runway `r`'s centre, where planes wait for a
-    /// gate: rows of [`SPOTS_PER_ROW`], each further out than the last.
+    /// Where plane `i` off runway `r` waits for a gate: beside the runway's
+    /// centre, in rows of [`SPOTS_PER_ROW`], each further out than the last;
+    /// or on the waiting apron.
     ///
     /// # Panics
     /// If `r` names no runway.
     #[must_use]
-    pub fn spot(&self, r: usize, i: usize) -> Point {
+    pub fn spot(&self, r: usize, i: usize) -> Stand {
         assert!(r < self.runways.len(), "spot: runway {r}");
-        Self::spot_of(&self.runways[r], i)
+        let runway = &self.runways[r];
+        match &self.ground {
+            Ground::Direct => {
+                let point = Self::spot_of(runway, i);
+                Stand {
+                    point,
+                    heading_dd: runway.heading_dd,
+                    pushed: point,
+                    access: point,
+                }
+            }
+            Ground::Midfield(_) => midfield::spot(runway.centre.1 > 0, i),
+        }
     }
 
     /// Place `k` in the line behind end `e`'s take-off point. Place 0 is the
     /// take-off point; place 1 is beside it, on the terminals' side; the
-    /// rest go back from there, beyond the runway's end.
+    /// rest go back from there, beyond the runway's end or, on a taxi
+    /// graph, along the taxiway.
     ///
     /// # Panics
     /// If `e` names no end.
@@ -574,6 +665,9 @@ impl Scene {
         let end = &self.ends[e];
         if k == 0 {
             return end.threshold;
+        }
+        if matches!(self.ground, Ground::Midfield(_)) {
+            return midfield::line_place(end, k);
         }
         let toward_terminals = self.runways[end.runway].terminal_dd;
         let beside = step(end.threshold, u32::from(toward_terminals), LINE_LATERAL_DM);
@@ -586,14 +680,22 @@ impl Scene {
         place
     }
 
-    /// The heading a plane holding in line behind end `e` faces.
+    /// The heading a plane at place `k` in the line behind end `e` faces.
     ///
     /// # Panics
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
-    pub fn line_heading(&self, e: usize) -> u16 {
+    pub fn line_heading(&self, e: usize, k: usize) -> u16 {
         assert!(e < self.ends.len(), "line_heading: end {e}");
-        self.ends[e].heading_dd
+        let heading = match &self.ground {
+            Ground::Direct => self.ends[e].heading_dd,
+            Ground::Midfield(_) => midfield::line_heading(&self.ends[e], k),
+        };
+        assert!(
+            k > 0 || heading == self.ends[e].heading_dd,
+            "line_heading: lined up across the runway"
+        );
+        heading
     }
 
     /// Whether runway `r` meets the ground at an angle nearer east-west than
@@ -648,7 +750,10 @@ impl Scene {
             .remote_stands
             .get(i)
             .copied()
-            .unwrap_or_else(|| remote_stand_of(&self.terminals[0], i));
+            .unwrap_or_else(|| match &self.ground {
+                Ground::Direct => remote_stand_of(&self.terminals[0], i),
+                Ground::Midfield(_) => midfield::remote_stand(i),
+            });
         assert!(
             geom::within(stand.point),
             "remote_stand: {i} outside any scene"
@@ -672,6 +777,9 @@ impl Scene {
             .get(usize::from(i))
             .copied()
             .unwrap_or_else(|| {
+                if matches!(self.ground, Ground::Midfield(_)) {
+                    return midfield::gate_stand(gate);
+                }
                 let along = PIER_START_DM + i64::from(i / 2) * STAND_SPACING_DM;
                 let lateral = if i.is_multiple_of(2) {
                     STAND_LATERAL_DM
@@ -698,13 +806,128 @@ impl Scene {
         staircase(from, corner, to)
     }
 
-    /// Every taxi line drawn: from each runway's centre to each terminal,
-    /// from each terminal to each take-off point, and each pier.
+    /// The way from `from`, on runway `r` or its exit, to where plane `i`
+    /// waits for a gate.
+    ///
+    /// # Panics
+    /// If `r` names no runway.
+    #[must_use]
+    pub fn route_to_spot(&self, from: Point, r: usize, i: usize) -> Vec<Point> {
+        let spot = self.spot(r, i);
+        let mut route = match &self.ground {
+            Ground::Direct => vec![from],
+            Ground::Midfield(taxi) => taxi.route(from, spot.access),
+        };
+        route.push(spot.point);
+        assert_eq!(route[0], from, "route_to_spot: starts elsewhere");
+        route
+    }
+
+    /// Where a plane at `from`, on its way into or standing at `spot`, backs
+    /// out to before it can taxi on; `None` if it can go straight from here.
+    ///
+    /// # Panics
+    /// If `from` is neither, which would be a bug in the planner.
+    #[must_use]
+    pub fn backs_out_to(&self, from: Point, spot: &Stand) -> Option<Point> {
+        match &self.ground {
+            Ground::Direct => None,
+            Ground::Midfield(taxi) => {
+                assert!(
+                    taxi.contains(from) || from.0 == spot.point.0,
+                    "backs_out_to: {from:?} is neither on a taxi line nor in its spot"
+                );
+                (!taxi.contains(from)).then_some(spot.access)
+            }
+        }
+    }
+
+    /// The way from `from`, on runway `r` or where planes off it wait, to
+    /// the stand of `gate` at terminal `t`.
+    ///
+    /// # Panics
+    /// If `r` names no runway, `t` no terminal, or `gate` is 0.
+    #[must_use]
+    pub fn route_to_gate(&self, from: Point, r: usize, t: usize, gate: u16) -> Vec<Point> {
+        let stand = self.gate_stand(t, gate);
+        let mut route = match &self.ground {
+            Ground::Direct => {
+                let mut route = self.route_leaving(r, from, self.terminals[t].point);
+                route.push(stand.access);
+                route
+            }
+            Ground::Midfield(taxi) => taxi.route(from, stand.access),
+        };
+        route.push(stand.point);
+        assert_eq!(route[0], from, "route_to_gate: starts elsewhere");
+        route
+    }
+
+    /// The points a departure pushed back from `stand`, near terminal `t`,
+    /// passes before it turns for its runway: the last is where the way to
+    /// the line starts.
+    ///
+    /// # Panics
+    /// If `t` names no terminal.
+    #[must_use]
+    pub fn way_out(&self, stand: &Stand, t: usize) -> Vec<Point> {
+        assert!(t < self.terminals.len(), "way_out: terminal {t}");
+        let mut via = vec![stand.pushed];
+        if matches!(self.ground, Ground::Direct) {
+            via.extend([stand.access, self.terminals[t].point]);
+        }
+        via.dedup();
+        assert_eq!(via[0], stand.pushed, "way_out: starts elsewhere");
+        via
+    }
+
+    /// The way from `from` to place `k` in the line behind end `e`.
+    ///
+    /// # Panics
+    /// If `e` names no end.
+    #[must_use]
+    pub fn route_to_line(&self, from: Point, e: usize, k: usize) -> Vec<Point> {
+        let place = self.line_place(e, k);
+        match &self.ground {
+            Ground::Direct => self.route_to_end(from, e, place),
+            Ground::Midfield(taxi) => taxi.route(from, place),
+        }
+    }
+
+    /// The way from `from`, in the line behind end `e` or close to it, to
+    /// place `k` there.
+    ///
+    /// # Panics
+    /// If `e` names no end.
+    #[must_use]
+    pub fn route_along_line(&self, from: Point, e: usize, k: usize) -> Vec<Point> {
+        let place = self.line_place(e, k);
+        match &self.ground {
+            Ground::Direct => vec![from, place],
+            Ground::Midfield(taxi) => taxi.route(from, place),
+        }
+    }
+
+    /// The taxi graph planes keep to, if this scene has one.
+    #[must_use]
+    pub fn taxi_graph(&self) -> Option<&TaxiGraph> {
+        match &self.ground {
+            Ground::Direct => None,
+            Ground::Midfield(taxi) => Some(taxi),
+        }
+    }
+
+    /// Every taxi line drawn: each edge of the taxi graph once; or, without
+    /// one, from each runway's centre to each terminal, from each terminal
+    /// to each take-off point, and each pier.
     ///
     /// # Panics
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn taxi_lines(&self) -> Vec<Vec<Point>> {
+        if let Ground::Midfield(taxi) = &self.ground {
+            return taxi.edges().map(|(a, b)| vec![a, b]).collect();
+        }
         let mut lines = Vec::new();
         for r in 0..self.runways.len() {
             for t in &self.terminals {
@@ -857,15 +1080,10 @@ fn staircase(from: Point, corner: Point, to: Point) -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preset::Preset;
-
-    fn scene(preset: Preset) -> Scene {
-        Scene::new(&preset.config(), preset.stand_cap())
-    }
 
     #[test]
     fn the_engine_points_are_kept_exactly() {
-        let s = scene(Preset::SingleRunway);
+        let s = Scene::of(Preset::SingleRunway);
         assert_eq!(s.runways[0].low_threshold, (-16_000, 0));
         assert_eq!(s.runways[0].high_threshold, (16_000, 0));
         assert_eq!(s.terminals[0].point, (0, -9_000));
@@ -882,7 +1100,7 @@ mod tests {
 
     #[test]
     fn gates_line_both_sides_of_the_pier() {
-        let s = scene(Preset::SingleRunway);
+        let s = Scene::of(Preset::SingleRunway);
         let stands = &s.terminals[0].stands;
         assert_eq!(stands.len(), 36);
         // Pier south from (0, -900 m): gate 1 60 m down on one side, gate 2

@@ -1,14 +1,11 @@
 //! P3: each preset's scene is inside its bounds, no two stands overlap,
 //! nothing that stands still is on a runway, and every taxi line is as long
-//! by `x` plus `y` as the engine's taxi time assumes.
+//! by `x` plus `y` as the engine's taxi time assumes; or, at the midfield
+//! airport, keeps to the taxi graph, clear of buildings and runways.
 
 use airport::layout::taxi_ms;
 use play::geom::{Point, manhattan};
 use play::{Preset, Scene};
-
-fn scene(preset: Preset) -> Scene {
-    Scene::new(&preset.config(), preset.stand_cap())
-}
 
 /// Every place a plane stands still or holds in line.
 fn still_places(s: &Scene) -> Vec<(String, Point)> {
@@ -23,7 +20,10 @@ fn still_places(s: &Scene) -> Vec<(String, Point)> {
     }
     for r in 0..s.runways.len() {
         for i in 0..64 {
-            places.push((format!("spot {i} of {}", s.runways[r].name), s.spot(r, i)));
+            places.push((
+                format!("spot {i} of {}", s.runways[r].name),
+                s.spot(r, i).point,
+            ));
         }
     }
     for e in 0..s.ends.len() {
@@ -40,7 +40,7 @@ fn still_places(s: &Scene) -> Vec<(String, Point)> {
 #[test]
 fn everything_lies_inside_the_bounds() {
     for preset in Preset::ALL {
-        let s = scene(preset);
+        let s = Scene::of(preset);
         for r in &s.runways {
             assert!(s.bounds.contains(r.low_threshold) && s.bounds.contains(r.high_threshold));
         }
@@ -61,10 +61,22 @@ fn everything_lies_inside_the_bounds() {
     }
 }
 
+/// Whether two places are in the lines for opposite ends of one runway of
+/// the midfield airport: only one end is in use at a time, so they may be
+/// the same.
+fn may_share(s: &Scene, a: &str, b: &str) -> bool {
+    let end = |place: &str| {
+        let (_, name) = place.split_once(" behind ")?;
+        s.end_index(name)
+    };
+    let opposite = |a: usize, b: usize| a != b && s.ends[a].runway == s.ends[b].runway;
+    s.taxi_graph().is_some() && end(a).zip(end(b)).is_some_and(|(a, b)| opposite(a, b))
+}
+
 #[test]
 fn no_two_places_overlap_and_none_is_on_a_runway() {
     for preset in Preset::ALL {
-        let s = scene(preset);
+        let s = Scene::of(preset);
         let places = still_places(&s);
         for (i, (a, pa)) in places.iter().enumerate() {
             assert_eq!(
@@ -74,7 +86,7 @@ fn no_two_places_overlap_and_none_is_on_a_runway() {
             );
             for (b, pb) in &places[i + 1..] {
                 assert!(
-                    manhattan(*pa, *pb) >= 400,
+                    may_share(&s, a, b) || manhattan(*pa, *pb) >= 400,
                     "{preset:?}: {a} and {b} overlap"
                 );
             }
@@ -85,7 +97,10 @@ fn no_two_places_overlap_and_none_is_on_a_runway() {
 #[test]
 fn taxi_lines_are_as_long_as_the_engine_assumes() {
     for preset in Preset::ALL {
-        let s = scene(preset);
+        let s = Scene::of(preset);
+        if s.taxi_graph().is_some() {
+            continue;
+        }
         for r in 0..s.runways.len() {
             for t in &s.terminals {
                 let line = s.route_from_runway(r, t.point);
@@ -117,7 +132,7 @@ fn check_line(line: &[Point], from: Point, to: Point) {
 
 #[test]
 fn taxi_lines_leave_and_join_runways_at_right_angles() {
-    let s = scene(Preset::ParallelsAndCrossing);
+    let s = Scene::of(Preset::ParallelsAndCrossing);
     // From 09L/27R's centre (0, 700 m) to T1 (-1 000 m, 0): south first.
     assert_eq!(
         s.route_from_runway(0, s.terminals[0].point),
@@ -133,5 +148,171 @@ fn taxi_lines_leave_and_join_runways_at_right_angles() {
     assert_eq!(
         s.route_from_runway(2, s.terminals[1].point),
         vec![(5_000, 0), (15_000, 0)]
+    );
+}
+
+/// Every kind of way a plane takes on the ground of the midfield airport,
+/// with the runway ends and centres it may touch.
+fn midfield_routes(s: &Scene) -> Vec<(String, Vec<Point>, Vec<Point>)> {
+    let mut routes = Vec::new();
+    let gates = u16::try_from(s.terminals[0].stands.len()).unwrap();
+    let spots = 24;
+    let places = 18;
+    for (r, runway) in s.runways.iter().enumerate() {
+        let exit = runway.centre;
+        for i in 0..spots {
+            let to_spot = s.route_to_spot(exit, r, i);
+            routes.push((format!("{} to spot {i}", runway.name), to_spot, vec![exit]));
+        }
+        for gate in 1..=gates {
+            let to_gate = s.route_to_gate(exit, r, 0, gate);
+            routes.push((
+                format!("{} to gate {gate}", runway.name),
+                to_gate,
+                vec![exit],
+            ));
+            for i in 0..spots {
+                let lane = s.spot(r, i).access;
+                let to_gate = s.route_to_gate(lane, r, 0, gate);
+                routes.push((format!("spot {i} to gate {gate}"), to_gate, vec![]));
+            }
+        }
+    }
+    let stands = (1..=gates).map(|g| (format!("gate {g}"), s.gate_stand(0, g)));
+    let remote = (0..s.remote_stands.len()).map(|i| (format!("stand {i}"), s.remote_stand(i)));
+    let mut starts: Vec<(String, Point)> = stands
+        .chain(remote)
+        .map(|(name, stand)| (name, *s.way_out(&stand, 0).last().unwrap()))
+        .collect();
+    for (e, end) in s.ends.iter().enumerate() {
+        starts.extend((0..places).map(|k| (format!("{} place {k}", end.name), s.line_place(e, k))));
+    }
+    for (e, end) in s.ends.iter().enumerate() {
+        for k in 0..places {
+            for (name, from) in &starts {
+                routes.push((
+                    format!("{name} to {} place {k}", end.name),
+                    s.route_to_line(*from, e, k),
+                    vec![*from, end.threshold],
+                ));
+            }
+        }
+        for k in 1..places {
+            let up = s.route_along_line(s.line_place(e, k), e, k - 1);
+            routes.push((
+                format!("up {} to {}", end.name, k - 1),
+                up,
+                vec![end.threshold],
+            ));
+        }
+    }
+    routes
+}
+
+/// Points along `route` at most 5 m apart, its ends included.
+fn walk(route: &[Point]) -> Vec<Point> {
+    let mut points = vec![route[0]];
+    for w in route.windows(2) {
+        let steps = manhattan(w[0], w[1]) / 50 + 1;
+        points.extend((1..=steps).map(|i| {
+            (
+                w[0].0 + (w[1].0 - w[0].0) * i / steps,
+                w[0].1 + (w[1].1 - w[0].1) * i / steps,
+            )
+        }));
+    }
+    points
+}
+
+#[test]
+fn midfield_routes_keep_to_the_graph_and_off_the_runways() {
+    let s = Scene::of(Preset::MidfieldTerminal);
+    let taxi = s.taxi_graph().unwrap();
+    let stands: Vec<Point> = (0..s.terminals[0].stands.len())
+        .map(|i| s.terminals[0].stands[i].point)
+        .chain(
+            (0..s.runways.len())
+                .flat_map(|r| (0..24).map(move |i| (r, i)))
+                .map(|(r, i)| s.spot(r, i).point),
+        )
+        .collect();
+    for (name, route, allowed) in midfield_routes(&s) {
+        // Only the last few metres into a stand or a spot leave the graph.
+        let on_graph = if stands.contains(route.last().unwrap()) {
+            &route[..route.len() - 1]
+        } else {
+            &route[..]
+        };
+        for leg in on_graph.windows(2) {
+            assert!(
+                leg[0].0 == leg[1].0 || leg[0].1 == leg[1].1,
+                "{name}: {leg:?}"
+            );
+        }
+        for p in walk(on_graph) {
+            assert!(taxi.contains(p), "{name} leaves the graph at {p:?}");
+        }
+        for p in walk(&route) {
+            if s.runways_under(p).next().is_some() {
+                assert!(
+                    allowed.iter().any(|a| manhattan(*a, p) <= 225),
+                    "{name} is on a runway at {p:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn no_taxi_line_passes_close_to_a_building() {
+    let s = Scene::of(Preset::MidfieldTerminal);
+    assert_eq!(s.buildings.len(), 6);
+    for line in s.taxi_lines() {
+        assert_eq!(line.len(), 2, "each edge once");
+        for p in walk(&line) {
+            for b in &s.buildings {
+                let f = b.footprint;
+                let near = (p.0.clamp(f.min_x, f.max_x), p.1.clamp(f.min_y, f.max_y));
+                assert!(
+                    play::geom::distance(p, near) >= 450,
+                    "{p:?} is close to the {:?}",
+                    b.kind
+                );
+            }
+        }
+    }
+    for stand in &s.terminals[0].stands {
+        for b in &s.buildings {
+            let f = b.footprint;
+            let p = stand.point;
+            let near = (p.0.clamp(f.min_x, f.max_x), p.1.clamp(f.min_y, f.max_y));
+            assert!(play::geom::distance(p, near) >= 450, "{p:?} is too close");
+        }
+    }
+}
+
+#[test]
+fn the_midfield_layout_matches_the_plan() {
+    let s = Scene::of(Preset::MidfieldTerminal);
+    let place = |end: &str, k| {
+        let e = s.end_index(end).unwrap();
+        (s.line_place(e, k), s.line_heading(e, k))
+    };
+    assert_eq!(place("27R", 0), ((19_500, 7_000), 2_700));
+    assert_eq!(place("27R", 1), ((19_500, 5_900), 900));
+    assert_eq!(place("27R", 4), ((16_500, 5_900), 900));
+    assert_eq!(place("09R", 1), ((-18_300, -5_900), 2_700));
+    // Off 09L/27R at (0, 700 m) to gate 1, 75 m west of the middle pier at
+    // y = 95 m: down the exit, west to the lane at x = -170 m, down it and
+    // in.
+    assert_eq!(
+        s.route_to_gate(s.runways[0].centre, 0, 0, 1),
+        vec![
+            (0, 7_000),
+            (0, 5_900),
+            (-1_700, 5_900),
+            (-1_700, 950),
+            (-750, 950)
+        ]
     );
 }

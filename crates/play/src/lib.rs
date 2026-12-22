@@ -10,12 +10,14 @@ pub mod describe;
 pub mod events;
 pub mod feed;
 pub mod geom;
+pub mod midfield;
 pub mod motion;
 pub mod preset;
 pub mod scene;
 pub mod session;
 pub mod stats;
 pub mod surprise;
+pub mod taxi;
 pub mod track;
 pub mod view;
 
