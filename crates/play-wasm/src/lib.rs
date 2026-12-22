@@ -120,18 +120,6 @@ impl Session {
         })
     }
 
-    /// Replays a record exported by [`Session::record`] or by
-    /// `airport-sim play --record`.
-    ///
-    /// # Errors
-    /// Throws if the JSON is not a record this version can replay.
-    #[wasm_bindgen(js_name = fromRecord)]
-    pub fn from_record(json: &str) -> Result<Session, JsError> {
-        play::Session::from_record(json)
-            .map(|inner| Self { inner })
-            .map_err(|e| JsError::new(&e.0))
-    }
-
     /// Moves sim time on by `real_elapsed_ms` (capped at 250) times the speed.
     pub fn tick(&mut self, real_elapsed_ms: u32) {
         self.inner.tick(real_elapsed_ms);
@@ -273,12 +261,6 @@ impl Session {
     #[must_use]
     pub fn history(&self) -> History {
         self.inner.history().into()
-    }
-
-    /// The record of this session so far, as JSON.
-    #[must_use]
-    pub fn record(&self) -> String {
-        self.inner.record_json()
     }
 
     /// The airport's fingerprint now, in hex.

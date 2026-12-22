@@ -38,8 +38,7 @@ impl SurpriseLevel {
 }
 
 /// Which surprise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SurpriseKind {
     /// A waiting arrival declares a mayday.
     Mayday,
@@ -73,17 +72,6 @@ enum Item {
     LiftStorm { previous: Wind, set: Wind },
     Dry { previous: Surface },
     ClearFog { previous: Visibility },
-}
-
-/// Where a scheduled surprise draws its details from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Draws {
-    /// A stream of its own, so that what it draws, which depends on the
-    /// airport, changes nothing about the surprises after it.
-    Apart,
-    /// The stream that schedules the surprises, as in the first record
-    /// format.
-    Together,
 }
 
 /// The alert for a surprise that started.
@@ -190,7 +178,6 @@ pub fn storming(snapshot: &Snapshot) -> bool {
 pub struct Surprises {
     rng: Rng,
     trigger_rng: Rng,
-    draws: Draws,
     level: SurpriseLevel,
     items: BTreeMap<(Ms, u64), Item>,
     added: u64,
@@ -200,14 +187,12 @@ pub struct Surprises {
 
 impl Surprises {
     /// A schedule at `level`, its first surprise drawn from time 0, with
-    /// the user's triggers drawn from `trigger_seed` and the details of
-    /// scheduled surprises as `draws` says.
+    /// the user's triggers drawn from `trigger_seed`.
     #[must_use]
-    pub fn new(seed: u64, trigger_seed: u64, level: SurpriseLevel, draws: Draws) -> Self {
+    pub fn new(seed: u64, trigger_seed: u64, level: SurpriseLevel) -> Self {
         let mut surprises = Self {
             rng: Rng::new(seed),
             trigger_rng: Rng::new(trigger_seed),
-            draws,
             level: SurpriseLevel::Off,
             items: BTreeMap::new(),
             added: 0,
@@ -341,17 +326,14 @@ impl Surprises {
                     })
                     .map(|(k, _)| *k)
                     .expect("a kind within the weights");
-                let mut rng = match self.draws {
-                    Draws::Apart => Rng::new(self.rng.next_u64()),
-                    Draws::Together => self.rng.clone(),
-                };
+                // The details come from a stream of their own, so that what
+                // they draw, which depends on the airport, changes nothing
+                // about the surprises after this one.
+                let mut rng = Rng::new(self.rng.next_u64());
                 if refusal(kind, snapshot).is_some() {
                     return Fired::default();
                 }
                 let fired = self.start(kind, &mut rng, now, snapshot);
-                if self.draws == Draws::Together {
-                    self.rng = rng;
-                }
                 if fired.alert.is_some() {
                     self.started += 1;
                 }
@@ -594,7 +576,7 @@ mod tests {
             (SurpriseLevel::Occasional, 90),
             (SurpriseLevel::Frequent, 30),
         ] {
-            let mut surprises = Surprises::new(det::mix(7, 2), 0, level, Draws::Apart);
+            let mut surprises = Surprises::new(det::mix(7, 2), 0, level);
             let end = 1_000 * MS_PER_DAY;
             let mut kinds = BTreeMap::new();
             while let Some(at) = surprises.next_due().filter(|&at| at < end) {
@@ -618,7 +600,7 @@ mod tests {
 
     #[test]
     fn off_never_surprises_and_a_new_level_draws_afresh() {
-        let mut surprises = Surprises::new(1, 0, SurpriseLevel::Off, Draws::Apart);
+        let mut surprises = Surprises::new(1, 0, SurpriseLevel::Off);
         assert_eq!(surprises.next_due(), None);
         surprises.set_level(SurpriseLevel::Frequent, 1_000);
         let due = surprises.next_due().unwrap();
@@ -636,7 +618,7 @@ mod tests {
         let mut foggy = stocked.clone();
         foggy.visibility = Visibility::Low;
         let drawn = |seed, base: &Snapshot| {
-            let mut surprises = Surprises::new(seed, 0, SurpriseLevel::Frequent, Draws::Apart);
+            let mut surprises = Surprises::new(seed, 0, SurpriseLevel::Frequent);
             let mut kinds = BTreeMap::new();
             while let Some(at) = surprises.next_due().filter(|&at| at < 5 * MS_PER_DAY) {
                 let mut snapshot = base.clone();
@@ -668,7 +650,7 @@ mod tests {
         for user_changes_it in [false, true] {
             let mut airport = Airport::new(Preset::SingleRunway.config()).unwrap();
             let before = airport.snapshot().wind;
-            let mut surprises = Surprises::new(3, 0, SurpriseLevel::Frequent, Draws::Apart);
+            let mut surprises = Surprises::new(3, 0, SurpriseLevel::Frequent);
             let mut storm_wind = None;
             let mut lifted = false;
             while let Some(at) = surprises.next_due().filter(|_| !lifted) {

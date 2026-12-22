@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use play::Preset;
 use play::feed::TrafficLevel;
-use play::session::{Record, Session, SessionOptions};
+use play::session::{Session, SessionOptions};
 use play::surprise::SurpriseLevel;
 use serde::Serialize;
 use serde_json::json;
@@ -30,8 +30,6 @@ pub struct PlayOptions {
     pub surprises: Option<SurpriseLevel>,
     /// Hours to run, if given.
     pub hours: Option<u64>,
-    /// A record to replay.
-    pub record: Option<String>,
 }
 
 /// One of `play`'s enumerated values, by its serde name.
@@ -103,39 +101,14 @@ fn session_options(seed: u64, options: &PlayOptions, fallback: Preset) -> Sessio
     }
 }
 
-/// Runs one session, or replays a record, and prints its summary.
+/// Runs one session and prints its summary.
 ///
 /// # Errors
-/// If the record cannot be read or is not one, or the hours are too many.
+/// If the hours are none or too many.
 pub fn run(seed: u64, options: &PlayOptions) -> Result<Printed, String> {
     let hours = options.hours.unwrap_or(DEFAULT_HOURS);
     if hours == 0 || hours > MAX_HOURS {
         return Err(format!("--hours needs 1 to {MAX_HOURS} for play"));
-    }
-    if let Some(path) = &options.record {
-        let text = if path == "-" {
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
-                .map_err(|e| format!("cannot read standard input: {e}"))?;
-            text
-        } else {
-            std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?
-        };
-        let record: Record =
-            serde_json::from_str(&text).map_err(|e| format!("{path} is not a record: {e}"))?;
-        let end = record.end_ms;
-        let mut session = Session::replaying(record).map_err(|e| e.to_string())?;
-        let frames = run_to(&mut session, end);
-        let mismatch = session
-            .events()
-            .iter()
-            .any(|e| e.kind == play::events::EventKind::RecordMismatch);
-        let mut value = summary(&session, &frames);
-        value["matched"] = json!(!mismatch);
-        return Ok(Printed {
-            text: to_text(&value),
-            passed: !mismatch,
-        });
     }
     let mut session = Session::new(session_options(seed, options, Preset::default()));
     let frames = run_to(&mut session, hours * 3_600_000);
@@ -144,7 +117,7 @@ pub fn run(seed: u64, options: &PlayOptions) -> Result<Printed, String> {
 
 /// Plays the seeds of `seeds` in turn, each on its preset (taking turns
 /// unless one is given), stopping at the first that an assertion stops,
-/// that has a request refused, or whose record does not replay.
+/// that has a request refused, or that a second run does not repeat.
 pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
     let hours = options.hours.unwrap_or(DEFAULT_HOURS).clamp(1, MAX_HOURS);
     let SeedRange { first, end } = seeds;
@@ -160,13 +133,12 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
             if rejected > 0 {
                 return Err(format!("{rejected} commands refused"));
             }
-            let mut replay =
-                Session::from_record(&session.record_json()).map_err(|e| e.to_string())?;
-            let _ = run_to(&mut replay, session.now_ms());
-            if replay.fingerprint() == session.fingerprint() {
+            let mut again = Session::new(session_options);
+            let _ = run_to(&mut again, session.now_ms());
+            if again.fingerprint() == session.fingerprint() {
                 Ok(())
             } else {
-                Err("its record did not replay to the same fingerprint".to_owned())
+                Err("a second run reached another fingerprint".to_owned())
             }
         });
         let failure = match outcome {

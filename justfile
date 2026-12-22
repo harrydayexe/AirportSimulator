@@ -96,7 +96,7 @@ seeds count="300" levels="calm rough hostile":
         target/release/airport-sim seeds --level "$level" --seeds "0..{{ count }}"; \
     done
 
-# Play live sessions seed after seed, a day each, each replayed from its record; stops at the first failure
+# Play live sessions seed after seed, a day each, each played twice to the same fingerprint; stops at the first failure
 [group("test")]
 play-seeds count="1000" hours="24":
     cargo build --release -p airport-sim --features paranoid

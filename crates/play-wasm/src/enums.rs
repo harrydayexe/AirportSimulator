@@ -1,7 +1,6 @@
 //! The C-style enums JS sees, each mirroring a Rust enum one for one, with
 //! `From` both ways. Their numbers are part of the browser API: add
-//! variants at the end and never reorder them. Records use serde names,
-//! never these numbers.
+//! variants at the end and never reorder them.
 //!
 //! wasm-bindgen's generated `TryFrom<JsValue>` for each enum compares the
 //! JS number, a float, with each variant's number. That is glue at the
@@ -289,8 +288,6 @@ mirror! {
         Gates = 23,
         /// A seeded surprise started.
         Surprise = 24,
-        /// A replayed record did not reach its fingerprint.
-        RecordMismatch = 25,
     }
 }
 

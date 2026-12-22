@@ -5,7 +5,7 @@ import { EnumSelect } from "../parts";
 import { parseSeed } from "../sim";
 import type { SessionHandle, Start } from "../useSession";
 
-/** What a person changes now and then: surprises, gates, the seed and records. */
+/** What a person changes now and then: surprises, gates and the seed. */
 export function Options({
   session,
   layout,
@@ -77,22 +77,6 @@ export function Options({
           New session
         </button>
       </form>
-      <button type="button" disabled={session.stopped !== undefined} onClick={session.exportRecord}>
-        Export record
-      </button>
-      <label>
-        Import record
-        <input
-          type="file"
-          disabled={session.stopped !== undefined}
-          accept="application/json,.json"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) void session.importRecord(file);
-            e.target.value = "";
-          }}
-        />
-      </label>
     </div>
   );
 }

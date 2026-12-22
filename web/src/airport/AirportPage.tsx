@@ -358,15 +358,7 @@ export function AirportPage({
           {problem && (
             <p className="card notice" role="alert">
               {problem}
-              {stopped && (
-                <>
-                  {" "}
-                  Reload the page to start afresh.{" "}
-                  <button type="button" onClick={session.copyLog}>
-                    Copy command log
-                  </button>
-                </>
-              )}
+              {stopped && " Reload the page to start afresh."}
             </p>
           )}
         </div>

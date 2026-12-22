@@ -125,28 +125,12 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
         <button type="submit" disabled={!ready || seed === undefined || stopped !== undefined}>
           New session
         </button>
-        <button type="button" onClick={session.exportRecord} disabled={!layout || session.stopped !== undefined}>
-          Export record
-        </button>
-        <label>
-          Import record
-          <input
-            type="file"
-            accept="application/json,.json"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void session.importRecord(file);
-              e.target.value = "";
-            }}
-          />
-        </label>
       </form>
 
       {error && <p role="alert">{error}</p>}
       {stopped && (
         <p role="alert" className="stopped">
-          {stopped} The WebAssembly instance cannot run again: reload the page to start afresh.{" "}
-          <button onClick={session.copyLog}>Copy command log</button>
+          {stopped} The WebAssembly instance cannot run again: reload the page to start afresh.
         </p>
       )}
 

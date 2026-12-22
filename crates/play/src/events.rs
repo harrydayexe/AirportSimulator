@@ -63,8 +63,6 @@ pub enum EventKind {
     Gates,
     /// A seeded surprise started.
     Surprise,
-    /// A replayed record did not reach its fingerprint.
-    RecordMismatch,
 }
 
 /// How much an event matters.
@@ -174,7 +172,7 @@ pub fn line_for(output: &Output) -> Option<EventLine> {
         at_s: seconds(at),
         kind,
         severity,
-        // A command from a record can name no flight; say none.
+        // A refused command can name no flight; say none.
         flight: flight.filter(|f| !f.is_empty()).map(str::to_owned),
         runway: runway.map(str::to_owned),
         text,

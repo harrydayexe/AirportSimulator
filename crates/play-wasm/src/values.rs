@@ -130,8 +130,6 @@ pub struct CommandResult {
     pub accepted: bool,
     /// Why not, if it was refused; otherwise empty.
     pub message: String,
-    /// The log entry as JSON, or empty if nothing was logged.
-    pub logged: String,
 }
 
 impl From<play::session::CommandResult> for CommandResult {
@@ -139,7 +137,6 @@ impl From<play::session::CommandResult> for CommandResult {
         Self {
             accepted: r.accepted,
             message: r.message,
-            logged: r.logged,
         }
     }
 }

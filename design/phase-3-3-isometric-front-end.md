@@ -243,7 +243,7 @@ Names in code are suggestions unless a rule depends on them.
 **Why.** This is the airport the page draws. It needs geometry that keeps planes out of buildings and off active runways.
 
 **Build.**
-- `Preset::MidfieldTerminal` as in section 3, in `play`, in `play-wasm` (number 3) and in the CLI's `--preset`. Leave `SessionOptions::default()` alone, so existing seeds and records keep their meaning.
+- `Preset::MidfieldTerminal` as in section 3, in `play`, in `play-wasm` (number 3) and in the CLI's `--preset`. Leave `SessionOptions::default()` alone, so existing seeds keep their meaning.
 - **`play::taxi::TaxiGraph`**: a list of east-west and north-south edges, and `route(from, to) -> Vec<Point>`.
   - Edges join wherever they touch or cross.
   - `from` and `to` first snap to the nearest point on any edge, by east-west plus north-south distance. Ties go to the lowest point.
@@ -286,7 +286,6 @@ Names in code are suggestions unless a rule depends on them.
 **Build.**
 - `Session::trigger(kind: SurpriseKind) -> CommandResult`, exported to JS with a mirror enum.
 - It uses the same code as surprises. Its random draws come from a stream of its own, `TAG_TRIGGERS = 4`, so pressing a button never changes which surprises come later.
-- Log it as a new `UserCommand` variant, `{ "trigger": "fog" }`. The commands it causes are not logged, because replaying the trigger causes them again. Old records still replay.
 - When it can't happen, refuse it and say why:
 
 | Case | Message |
@@ -300,9 +299,9 @@ Names in code are suggestions unless a rule depends on them.
 - **Overlapping storms.** A storm that starts before the runways have dried from the last one must cancel the pending `Dry` and schedule its own. Today the old one would dry the runways mid-storm. Surprises get the same fix.
 - The alert's `EventLine` names its flight or runway, so the page can point to it.
 
-**Tests.** A trigger and its replay reach the same fingerprint. Later surprises are the same with and without a trigger in between. Each refusal. Two storms 20 minutes apart keep the runways wet until the second has dried.
+**Tests.** The same triggers reach the same fingerprint however time is sliced. Later surprises are the same with and without a trigger in between. Each refusal. Two storms 20 minutes apart keep the runways wet until the second has dried.
 
-**Done when.** The tests pass, and `just play-seeds` still replays every record.
+**Done when.** The tests pass, and `just play-seeds` passes.
 
 ### F5. The rest of the API
 *Needs: F2, F4 · Medium*
@@ -314,7 +313,7 @@ Names in code are suggestions unless a rule depends on them.
 | Addition | What it is |
 |---|---|
 | `Speed::X10` | Number 6, at the end. The page starts at 10×: a landing takes about 3 s on screen and a storm 1 to 3 minutes. **Check.** |
-| `Session::skip(minutes)` | Runs the session forward at once, at most 24 hours. The day starts at 06:00 with empty gates, so the page skips 75 minutes and opens on a busy airport. Not logged, because time never is. |
+| `Session::skip(minutes)` | Runs the session forward at once, at most 24 hours. The day starts at 06:00 with empty gates, so the page skips 75 minutes and opens on a busy airport. |
 | `RosterEntry.shape` | Light, Turboprop, Narrow, Wide or Jumbo, from a table beside the aircraft types in `play`. A test checks that every type has one. |
 | `RosterEntry.livery` | 0 to 7, from the flight's airline letters. TS has eight invented tail colours. No real airline's colours or logos. |
 | `Airfield.headline` | The most important thing now, in words, such as "Thunderstorm: all movements stopped until 09:40", "09L/27R closed until 10:15" or "Normal operations". Priority: storm, ground stop, no runway open, runway closed, inspection, fog, normal. |
@@ -397,7 +396,7 @@ rotation.y = Math.PI / 2 - (heading / 10) * (Math.PI / 180);
 
 - A refused command shows its message by the bar for a few seconds. Never hide the reason.
 - **Panel:** the recovery chart, stats and event log, sharing components with the debug page where they fit. In the chart, mark when each disruption began. Read the `dataviz` guidance if it is available to you.
-- **More options:** traffic level, surprise level, gates open, seed and new session, and record export and import. These sit behind one button.
+- **More options:** traffic level, surprise level, gates open, and seed and new session. These sit behind one button.
 - **Selection:** a click picks the plane nearest the pointer on screen, within 24 pixels. It shows `card(id)` beside the plane, refreshed four times a second. If `canDeclare`, the card offers Pan-pan and Mayday. Escape or a click on nothing clears it.
 
 **Done when.** Someone who has never seen the project can close a runway, watch the queue build and see the delay fall again, without instructions.

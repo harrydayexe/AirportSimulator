@@ -1,12 +1,12 @@
 //! The live session: one airport with endless seeded traffic and
 //! surprises, a sim clock with speed and pause, user commands at any
-//! moment, a log that replays, and where every aircraft is.
+//! moment, and where every aircraft is.
 
 use std::collections::VecDeque;
 
 use airport::command::{Command, Emergency, Reason, RunwayMode, StopScope, Surface, Visibility};
 use airport::{Airport, MS_PER_DAY, MS_PER_HOUR, MS_PER_MINUTE, Ms, Output, Snapshot};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::card::Card;
 use crate::describe::{hour_and_minute, refusal_text};
@@ -16,7 +16,7 @@ use crate::motion::{FrameColumns, Planner, RosterEntry};
 use crate::preset::Preset;
 use crate::scene::Scene;
 use crate::stats::{History, SAMPLE_MS, Stats, Tally};
-use crate::surprise::{Draws, Fired, SurpriseKind, SurpriseLevel, Surprises, refusal};
+use crate::surprise::{Fired, SurpriseKind, SurpriseLevel, Surprises, refusal};
 use crate::view::{Airfield, Layout, WeatherEnds};
 
 /// The longest real time one tick counts, so a tab back from the
@@ -29,14 +29,9 @@ pub const MAX_SESSION_MS: Ms = 365 * MS_PER_DAY;
 pub const MAX_SKIP_MINUTES: u16 = 24 * 60;
 /// Most event lines kept between reads.
 pub const EVENTS_KEPT: usize = 1_000;
-/// The record format of new sessions.
-pub const RECORD_FORMAT: u32 = 2;
-/// The first record format, whose sessions still replay as they were
-/// played: their surprises draw all their details from one stream.
-pub const FIRST_RECORD_FORMAT: u32 = 1;
 
 /// How fast sim time runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Speed {
     /// Stopped.
@@ -73,7 +68,7 @@ impl Speed {
 }
 
 /// How a session starts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct SessionOptions {
     /// Seeds the traffic, the surprises and the motion.
     pub seed: u64,
@@ -102,35 +97,6 @@ impl Default for SessionOptions {
     }
 }
 
-/// A user command as logged: one the airport saw, a change of surprise
-/// level, or a disruption the user started. The commands that disruption
-/// sends are not logged, because replaying it sends them again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum UserCommand {
-    /// Sent to the airport.
-    Airport(Command),
-    /// The surprise level changed.
-    Surprises {
-        /// The new level.
-        set_surprises: SurpriseLevel,
-    },
-    /// The user started a disruption.
-    Trigger {
-        /// Which one.
-        trigger: SurpriseKind,
-    },
-}
-
-/// One entry of the command log.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Logged {
-    /// The sim time it applied at.
-    pub at_ms: Ms,
-    /// What it was.
-    pub command: UserCommand,
-}
-
 /// Sim time `ms` as the user reads it: "Day 1, 06:00" at 0.
 ///
 /// # Panics
@@ -144,24 +110,6 @@ pub fn clock_text_at(ms: Ms) -> String {
     text
 }
 
-/// A saved session: enough to replay it exactly.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Record {
-    /// The record format: [`RECORD_FORMAT`], or [`FIRST_RECORD_FORMAT`] for
-    /// a session that replays an old record.
-    pub format: u32,
-    /// The session's seed, also in `options`.
-    pub seed: u64,
-    /// How the session started.
-    pub options: SessionOptions,
-    /// Every user command, in order.
-    pub commands: Vec<Logged>,
-    /// The sim time it was saved at.
-    pub end_ms: Ms,
-    /// The airport's fingerprint then, in hex.
-    pub fingerprint: String,
-}
-
 /// What became of a user command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandResult {
@@ -169,32 +117,24 @@ pub struct CommandResult {
     pub accepted: bool,
     /// Why not, if it was refused; otherwise empty.
     pub message: String,
-    /// The log entry as JSON, or empty if it was refused before it
-    /// reached the airport and so changed nothing and was not logged.
-    pub logged: String,
 }
 
 impl CommandResult {
+    fn accepted() -> Self {
+        Self {
+            accepted: true,
+            message: String::new(),
+        }
+    }
+
     fn refused(message: &str) -> Self {
+        assert!(!message.is_empty(), "session: refused without a reason");
         Self {
             accepted: false,
             message: message.to_owned(),
-            logged: String::new(),
         }
     }
 }
-
-/// Why a record could not be read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecordError(pub String);
-
-impl std::fmt::Display for RecordError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for RecordError {}
 
 /// What falls due next in the advance loop. Ties at one time go in this
 /// order, then by the order items were added.
@@ -203,8 +143,6 @@ enum Due {
     Sample,
     Feed,
     Surprise,
-    Replay,
-    Check,
 }
 
 /// A live airport.
@@ -215,12 +153,8 @@ pub struct Session {
     planner: Planner,
     feed: Feed,
     surprises: Surprises,
-    format: u32,
     speed: Speed,
     now: Ms,
-    log: Vec<Logged>,
-    replay: VecDeque<Logged>,
-    check: Option<(Ms, String)>,
     next_sample: Ms,
     tally: Tally,
     events: VecDeque<EventLine>,
@@ -231,10 +165,6 @@ pub struct Session {
     surprise_commands: u64,
     surprise_rejections: u64,
     settled_at: Option<Ms>,
-}
-
-fn hex(fingerprint: u64) -> String {
-    format!("{fingerprint:016x}")
 }
 
 /// Whether `output` may change what the airfield view shows.
@@ -269,14 +199,6 @@ impl Session {
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn new(options: SessionOptions) -> Self {
-        Self::of_format(options, RECORD_FORMAT)
-    }
-
-    fn of_format(options: SessionOptions, format: u32) -> Self {
-        assert!(
-            (FIRST_RECORD_FORMAT..=RECORD_FORMAT).contains(&format),
-            "session: format {format}"
-        );
         let config = options.preset.config();
         let scene = Scene::of(options.preset);
         let modes = config.runways.iter().map(|r| r.mode).collect();
@@ -295,20 +217,11 @@ impl Session {
                 det::mix(options.seed, TAG_SURPRISES),
                 det::mix(options.seed, TAG_TRIGGERS),
                 options.surprises,
-                if format == FIRST_RECORD_FORMAT {
-                    Draws::Together
-                } else {
-                    Draws::Apart
-                },
             ),
-            format,
             speed: options.speed,
             airport,
             planner,
             now: 0,
-            log: Vec::new(),
-            replay: VecDeque::new(),
-            check: None,
             next_sample: 0,
             tally: Tally::default(),
             events: VecDeque::new(),
@@ -322,58 +235,6 @@ impl Session {
         };
         assert_eq!(session.airport.now_ms(), 0, "session: airport not at 0");
         session
-    }
-
-    /// A session that replays `json`, a [`Record`], as time passes. When
-    /// it reaches the record's end it checks the fingerprint, and raises
-    /// an alert if it differs. After that it carries on live.
-    ///
-    /// # Errors
-    /// If the JSON is not a record of this format, or its commands are out
-    /// of order or past its end.
-    pub fn from_record(json: &str) -> Result<Self, RecordError> {
-        let record: Record =
-            serde_json::from_str(json).map_err(|e| RecordError(format!("not a record: {e}")))?;
-        Self::replaying(record)
-    }
-
-    /// A session that replays `record`, as [`Session::from_record`].
-    ///
-    /// # Errors
-    /// If the record is not of this format, its commands are out of order
-    /// or past its end, or one is not a command the user's methods give.
-    pub fn replaying(record: Record) -> Result<Self, RecordError> {
-        if !(FIRST_RECORD_FORMAT..=RECORD_FORMAT).contains(&record.format) {
-            return Err(RecordError(format!(
-                "record format {} is not {FIRST_RECORD_FORMAT} to {RECORD_FORMAT}",
-                record.format
-            )));
-        }
-        if record.seed != record.options.seed {
-            return Err(RecordError("the seed and the options disagree".to_owned()));
-        }
-        if record.end_ms > MAX_SESSION_MS {
-            return Err(RecordError("the record ends too late".to_owned()));
-        }
-        let ordered = record.commands.windows(2).all(|w| w[0].at_ms <= w[1].at_ms);
-        if !ordered || record.commands.iter().any(|c| c.at_ms > record.end_ms) {
-            return Err(RecordError(
-                "the commands are out of order or past the end".to_owned(),
-            ));
-        }
-        let mut session = Self::of_format(record.options, record.format);
-        if let Some(reason) = record
-            .commands
-            .iter()
-            .find_map(|c| session.not_a_user_command(&c.command))
-        {
-            return Err(RecordError(format!(
-                "the record has a command no user can give: {reason}"
-            )));
-        }
-        session.replay = record.commands.into();
-        session.check = Some((record.end_ms, record.fingerprint));
-        Ok(session)
     }
 
     /// How the session started.
@@ -424,15 +285,9 @@ impl Session {
         self.speed
     }
 
-    /// Changes the speed. Not logged: it changes nothing that happens.
+    /// Changes the speed, which changes nothing that happens.
     pub fn set_speed(&mut self, speed: Speed) {
         self.speed = speed;
-    }
-
-    /// The command log so far.
-    #[must_use]
-    pub fn log(&self) -> &[Logged] {
-        &self.log
     }
 
     /// Commands sent so far by surprises, the ones the user started
@@ -464,7 +319,7 @@ impl Session {
     }
 
     /// Runs the session forward at once by `minutes` of sim time, at most
-    /// [`MAX_SKIP_MINUTES`]. Not logged: time never is.
+    /// [`MAX_SKIP_MINUTES`].
     pub fn skip(&mut self, minutes: u16) {
         let skipped = Ms::from(minutes.min(MAX_SKIP_MINUTES)) * MS_PER_MINUTE;
         self.advance_to(self.now + skipped);
@@ -499,17 +354,6 @@ impl Session {
                     self.send(&command);
                 }
                 Due::Surprise => self.fire_surprise(at),
-                Due::Replay => {
-                    let entry = self.replay.pop_front().expect("replay item due");
-                    // The live session refuses, and so never logs, an
-                    // emergency for a flight not waiting or a disruption
-                    // that cannot start; a record that has one was not made
-                    // here, and it is skipped.
-                    if self.possible(&entry.command) {
-                        self.apply_logged(entry);
-                    }
-                }
-                Due::Check => self.check_record(),
             }
         }
         self.advance_airport(t);
@@ -524,8 +368,6 @@ impl Session {
             Some((self.next_sample, Due::Sample)),
             self.feed.next_due().map(|at| (at, Due::Feed)),
             self.surprises.next_due().map(|at| (at, Due::Surprise)),
-            self.replay.front().map(|e| (e.at_ms, Due::Replay)),
-            self.check.as_ref().map(|(at, _)| (*at, Due::Check)),
         ]
         .into_iter()
         .flatten()
@@ -534,9 +376,8 @@ impl Session {
 
     /// Brings the airport to `t`. Every command is followed by an
     /// `AdvanceTime` to its own time, so the airport answers it at once,
-    /// and a second `AdvanceTime` to the same time is skipped: a replay
-    /// then sends the airport exactly what the live run sent, however the
-    /// live run's ticks and commands fell.
+    /// and a second `AdvanceTime` to the same time is skipped: the
+    /// airport is then sent exactly the same however the ticks fall.
     fn advance_airport(&mut self, t: Ms) {
         assert!(t >= self.now, "session: time going back to {t}");
         if self.settled_at == Some(t) {
@@ -621,81 +462,11 @@ impl Session {
         }
     }
 
-    fn check_record(&mut self) {
-        let (at, expected) = self.check.take().expect("a check due");
-        let actual = hex(self.airport.fingerprint());
-        if actual != expected {
-            self.push_event(EventLine {
-                at_s: seconds(at),
-                kind: EventKind::RecordMismatch,
-                severity: Severity::Alert,
-                flight: None,
-                runway: None,
-                text: format!(
-                    "The replay reached fingerprint {actual}, not the record's {expected}: \
-                     the record comes from another version"
-                ),
-            });
-        }
-        assert!(self.check.is_none(), "session: checked twice");
-    }
-
-    /// Whether a replayed record's fingerprint check is still to come.
-    #[must_use]
-    pub fn replay_pending(&self) -> bool {
-        self.check.is_some()
-    }
-
-    fn apply_logged(&mut self, entry: Logged) -> CommandResult {
-        assert!(entry.at_ms == self.now, "session: logged command off time");
-        let logged = serde_json::to_string(&entry).expect("a log entry serialises");
-        let result = match &entry.command {
-            UserCommand::Airport(command) => {
-                if matches!(command, Command::AdvanceTime { .. }) {
-                    CommandResult::refused("time moves only with the clock")
-                } else {
-                    let outputs = self.send(command);
-                    let rejected = outputs.iter().find_map(|o| match o {
-                        Output::Rejected { reason, .. } => Some(*reason),
-                        _ => None,
-                    });
-                    CommandResult {
-                        accepted: rejected.is_none(),
-                        message: rejected.map(refusal_text).unwrap_or_default().to_owned(),
-                        logged: logged.clone(),
-                    }
-                }
-            }
-            UserCommand::Surprises { set_surprises } => {
-                self.surprises.set_level(*set_surprises, self.now);
-                CommandResult {
-                    accepted: true,
-                    message: String::new(),
-                    logged: logged.clone(),
-                }
-            }
-            UserCommand::Trigger { trigger } => {
-                let snapshot = self.snapshot_to_trigger(*trigger);
-                match self.surprises.trigger(*trigger, self.now, &snapshot) {
-                    Ok(fired) => {
-                        self.carry_out(fired);
-                        CommandResult {
-                            accepted: true,
-                            message: String::new(),
-                            logged: logged.clone(),
-                        }
-                    }
-                    Err(reason) => CommandResult::refused(reason),
-                }
-            }
-        };
-        if !result.logged.is_empty() {
-            self.log.push(entry);
-        }
+    /// Brings the views up to date after a command the user gave.
+    fn after_command(&mut self) {
         self.refresh_airfield();
         self.planner.frame(self.now, &mut self.frame);
         self.check_invariants();
-        result
     }
 
     /// Works the airfield view out again if something that shows on it may
@@ -734,66 +505,6 @@ impl Session {
         )
     }
 
-    /// Why `command` is not one the user's methods give, if it is not:
-    /// only those may come from a record.
-    fn not_a_user_command(&self, command: &UserCommand) -> Option<String> {
-        let UserCommand::Airport(command) = command else {
-            return None;
-        };
-        let refusal = match command {
-            Command::CloseRunway { reason, .. }
-            | Command::OpenRunway { reason, .. }
-            | Command::GroundStop { reason, .. }
-            | Command::LiftGroundStop { reason }
-                if *reason != Reason::Other =>
-            {
-                Some("only surprises close runways or stop traffic for that reason".to_owned())
-            }
-            Command::CloseRunway { .. }
-            | Command::OpenRunway { .. }
-            | Command::GroundStop { .. }
-            | Command::LiftGroundStop { .. }
-            | Command::SetWind { .. }
-            | Command::SetConditions { .. }
-            | Command::SetRunwayMode { .. }
-            | Command::DeclareEmergency { .. } => None,
-            Command::SetGates { terminal, gates } => {
-                let scene = self.planner.scene();
-                let drawn = scene
-                    .terminal_index(terminal)
-                    .map(|t| scene.terminals[t].stands.len());
-                match drawn {
-                    Some(n) if usize::from(*gates) <= n => None,
-                    Some(_) => Some("more gates than the terminal has stands".to_owned()),
-                    None => Some(format!("no terminal {terminal}")),
-                }
-            }
-            Command::AdvanceTime { .. }
-            | Command::RequestLanding { .. }
-            | Command::RequestDeparture { .. } => Some(format!("{command:?}")),
-        };
-        assert!(
-            refusal.as_ref().is_none_or(|r| !r.is_empty()),
-            "session: empty refusal"
-        );
-        refusal
-    }
-
-    /// Whether a logged `command` can happen now: an emergency needs its
-    /// flight waiting in the queue, as [`Session::declare_emergency`]
-    /// requires, and a disruption what [`Session::trigger`] requires.
-    fn possible(&self, command: &UserCommand) -> bool {
-        let snapshot = self.airport.snapshot();
-        assert_eq!(snapshot.now_ms, self.now, "session: airport off time");
-        match command {
-            UserCommand::Airport(Command::DeclareEmergency { flight, .. }) => {
-                snapshot.queue.iter().any(|f| &f.flight == flight)
-            }
-            UserCommand::Trigger { trigger } => refusal(*trigger, &snapshot).is_none(),
-            UserCommand::Airport(_) | UserCommand::Surprises { .. } => true,
-        }
-    }
-
     /// The airport as a disruption the user starts sees it. An emergency goes
     /// to a flight whose aircraft is in the scene, if there is one: the queue
     /// also holds flights that are still on their way to it.
@@ -817,19 +528,17 @@ impl Session {
         }
     }
 
-    /// Logs and carries out a command the user gives now.
-    fn user_command(&mut self, command: UserCommand) -> CommandResult {
-        if self.replay_pending() {
-            return CommandResult::refused("a record is replaying; wait for it to end");
-        }
-        self.apply_logged(Logged {
-            at_ms: self.now,
-            command,
+    /// Sends the airport a command the user gives now.
+    fn user(&mut self, command: &Command) -> CommandResult {
+        let outputs = self.send(command);
+        let rejected = outputs.iter().find_map(|o| match o {
+            Output::Rejected { reason, .. } => Some(*reason),
+            _ => None,
+        });
+        self.after_command();
+        rejected.map_or_else(CommandResult::accepted, |reason| {
+            CommandResult::refused(refusal_text(reason))
         })
-    }
-
-    fn user(&mut self, command: Command) -> CommandResult {
-        self.user_command(UserCommand::Airport(command))
     }
 
     fn check_invariants(&self) {
@@ -844,40 +553,10 @@ impl Session {
         }
     }
 
-    /// The record of the session so far.
-    ///
-    /// # Panics
-    /// Never, unless a check on its own state fails, which would be a bug here.
-    #[must_use]
-    pub fn record(&self) -> Record {
-        let record = Record {
-            format: self.format,
-            seed: self.options.seed,
-            options: self.options,
-            commands: self.log.clone(),
-            end_ms: self.now,
-            fingerprint: hex(self.airport.fingerprint()),
-        };
-        assert!(
-            record.commands.iter().all(|c| c.at_ms <= record.end_ms),
-            "session: logged past the clock"
-        );
-        record
-    }
-
-    /// The record as JSON.
-    ///
-    /// # Panics
-    /// Never, unless a check on its own state fails, which would be a bug here.
-    #[must_use]
-    pub fn record_json(&self) -> String {
-        serde_json::to_string(&self.record()).expect("a record serialises")
-    }
-
     /// The airport's fingerprint, in hex.
     #[must_use]
     pub fn fingerprint(&self) -> String {
-        hex(self.airport.fingerprint())
+        format!("{:016x}", self.airport.fingerprint())
     }
 
     /// Where every aircraft is now: one row each, lowest identifier first.
@@ -960,7 +639,7 @@ impl Session {
         if minutes == 0 || ms > MS_PER_DAY {
             return CommandResult::refused("a closure lasts 1 minute to a day");
         }
-        self.user(Command::CloseRunway {
+        self.user(&Command::CloseRunway {
             runway: runway.to_owned(),
             reason: Reason::Other,
             reopens_ms: self.now + ms,
@@ -978,7 +657,7 @@ impl Session {
                 None => format!("{runway} is not closed"),
             });
         }
-        self.user(Command::OpenRunway {
+        self.user(&Command::OpenRunway {
             runway: runway.to_owned(),
             reason: Reason::Other,
         })
@@ -986,7 +665,7 @@ impl Session {
 
     /// Stops the movements `scope` covers.
     pub fn ground_stop(&mut self, scope: StopScope) -> CommandResult {
-        self.user(Command::GroundStop {
+        self.user(&Command::GroundStop {
             reason: Reason::Other,
             scope,
         })
@@ -994,7 +673,7 @@ impl Session {
 
     /// Lifts the user's ground stop.
     pub fn lift_ground_stop(&mut self) -> CommandResult {
-        self.user(Command::LiftGroundStop {
+        self.user(&Command::LiftGroundStop {
             reason: Reason::Other,
         })
     }
@@ -1006,7 +685,7 @@ impl Session {
         speed_kt: u16,
         gust_kt: Option<u16>,
     ) -> CommandResult {
-        self.user(Command::SetWind {
+        self.user(&Command::SetWind {
             direction_deg,
             speed_kt,
             gust_kt,
@@ -1015,7 +694,7 @@ impl Session {
 
     /// Sets visibility and the runways' surface.
     pub fn set_conditions(&mut self, visibility: Visibility, surface: Surface) -> CommandResult {
-        self.user(Command::SetConditions {
+        self.user(&Command::SetConditions {
             visibility,
             surface,
         })
@@ -1034,7 +713,7 @@ impl Session {
         if gates > drawn {
             return CommandResult::refused("more gates than the terminal has stands");
         }
-        self.user(Command::SetGates {
+        self.user(&Command::SetGates {
             terminal: terminal.to_owned(),
             gates,
         })
@@ -1042,7 +721,7 @@ impl Session {
 
     /// Sets what `runway` is used for.
     pub fn set_runway_mode(&mut self, runway: &str, mode: RunwayMode) -> CommandResult {
-        self.user(Command::SetRunwayMode {
+        self.user(&Command::SetRunwayMode {
             runway: runway.to_owned(),
             mode,
         })
@@ -1060,20 +739,28 @@ impl Session {
         if !declarable.contains(&kind) {
             return CommandResult::refused(&format!("{flight} has already declared an emergency"));
         }
-        self.user(Command::DeclareEmergency { flight, kind })
+        self.user(&Command::DeclareEmergency { flight, kind })
     }
 
     /// Changes how often surprises come, drawing the next one afresh.
     pub fn set_surprises(&mut self, level: SurpriseLevel) -> CommandResult {
-        self.user_command(UserCommand::Surprises {
-            set_surprises: level,
-        })
+        self.surprises.set_level(level, self.now);
+        self.after_command();
+        CommandResult::accepted()
     }
 
     /// Starts a disruption now, as a surprise would, that ends by itself.
     /// Refused if it cannot happen, with the reason in words.
     pub fn trigger(&mut self, kind: SurpriseKind) -> CommandResult {
-        self.user_command(UserCommand::Trigger { trigger: kind })
+        let snapshot = self.snapshot_to_trigger(kind);
+        match self.surprises.trigger(kind, self.now, &snapshot) {
+            Ok(fired) => {
+                self.carry_out(fired);
+                self.after_command();
+                CommandResult::accepted()
+            }
+            Err(reason) => CommandResult::refused(reason),
+        }
     }
 
     /// The surprise level now.

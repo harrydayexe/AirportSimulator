@@ -69,10 +69,9 @@ options for play:
   --hours N       sim hours to run (default 24)
   --surprises L   off, occasional (default) or frequent
   --traffic L     quiet, normal (default) or busy
-  --record FILE   replay a saved record to its end instead (`-` for standard
-                  input); fails if it does not reach the record's fingerprint
-  --seeds A..B    sweep: play each seed, replay its record, and stop at the
-                  first stopped by an assertion or with a request refused
+  --seeds A..B    sweep: play each seed twice, and stop at the first stopped by
+                  an assertion, with a request refused, or whose two runs
+                  reach different fingerprints
   --quiet         in a sweep, do not report progress every 100 seeds
 
 options for replay:
@@ -97,7 +96,6 @@ const TAKEN_BY: &[(&str, &[&str])] = &[
     ("--preset", &["play"]),
     ("--surprises", &["play"]),
     ("--traffic", &["play"]),
-    ("--record", &["play"]),
     ("--trace", &["replay"]),
     (FILE, &["run"]),
 ];
@@ -223,7 +221,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 options.demo.hours = small(hours)?;
                 options.play.hours = Some(hours);
             }
-            "--preset" | "--surprises" | "--traffic" | "--record" => {
+            "--preset" | "--surprises" | "--traffic" => {
                 let value = args
                     .next()
                     .ok_or_else(|| format!("{arg} needs a value\n\n{USAGE}"))?;
@@ -235,10 +233,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
                         options.play.surprises =
                             Some(play_cmd::parse_name("surprise level", value)?);
                     }
-                    "--traffic" => {
+                    _ => {
                         options.play.traffic = Some(play_cmd::parse_name("traffic level", value)?);
                     }
-                    _ => options.play.record = Some(value.clone()),
                 }
             }
             "--arrivals" => options.demo.arrivals_per_hour = small(number("--arrivals")?)?,
@@ -1325,7 +1322,7 @@ mod tests {
     }
 
     #[test]
-    fn a_play_sweep_replays_each_seed() {
+    fn a_play_sweep_plays_every_seed() {
         let printed = run(&args(&[
             "play", "--seeds", "0..3", "--hours", "1", "--quiet",
         ]))

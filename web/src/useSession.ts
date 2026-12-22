@@ -65,7 +65,6 @@ export interface Live {
   airfieldVersion: number;
   frame: Frame;
   events: Event[];
-  logged: string[];
   /** Whether the simulation has stopped, after which `session` can't be used. */
   stopped: boolean;
 }
@@ -94,14 +93,11 @@ export interface SessionHandle {
   speed: Speed;
   /** Why the simulation stopped, once it has. */
   stopped: string | undefined;
-  /** Why the last session or record could not start. */
+  /** Why the last session could not start. */
   error: string | undefined;
   start(options: Start): void;
   setSpeed(speed: Speed): void;
   command(run: (session: Session) => CommandResult): Outcome | undefined;
-  exportRecord(): void;
-  importRecord(file: File): Promise<void>;
-  copyLog(): void;
 }
 
 function open(session: Session, seed: string): Live {
@@ -114,7 +110,6 @@ function open(session: Session, seed: string): Live {
     airfieldVersion: session.airfieldVersion(),
     frame: copyFrame(session),
     events: [],
-    logged: [],
     stopped: false,
   };
 }
@@ -277,7 +272,6 @@ export function useSession({
       try {
         const result = run(live.session);
         const outcome = { accepted: result.accepted, message: result.message };
-        if (result.logged) live.logged.push(result.logged);
         result.free();
         return outcome;
       } catch (e: unknown) {
@@ -287,37 +281,6 @@ export function useSession({
     },
     [stop],
   );
-
-  const exportRecord = useCallback(() => {
-    const live = liveRef.current;
-    if (!live || live.stopped) return;
-    const blob = new Blob([live.session.record()], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `airport-session-${live.seed}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  }, []);
-
-  const importRecord = useCallback(
-    async (file: File) => {
-      const text = await file.text();
-      if (stoppedRef.current) return;
-      const seed = /"seed"\s*:\s*(\d+)/.exec(text)?.[1] ?? "?";
-      try {
-        adopt(Session.fromRecord(text), seed);
-      } catch (e: unknown) {
-        if (isTrap(e)) stop(e, seed);
-        else setError(`Not a record: ${String(e)}`);
-      }
-    },
-    [adopt, stop],
-  );
-
-  const copyLog = useCallback(() => {
-    const live = liveRef.current;
-    if (live) void navigator.clipboard?.writeText(`[${live.logged.join(",\n")}]`);
-  }, []);
 
   return {
     live: liveRef,
@@ -331,8 +294,5 @@ export function useSession({
     start,
     setSpeed,
     command,
-    exportRecord,
-    importRecord,
-    copyLog,
   };
 }

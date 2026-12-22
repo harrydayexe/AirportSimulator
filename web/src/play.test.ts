@@ -15,10 +15,10 @@ beforeAll(async () => {
 });
 
 /** Runs the native command-line program from the repository root. */
-function native(args: string[], stdin?: string): string {
+function native(args: string[]): string {
   const run = Bun.spawnSync(["cargo", "run", "--quiet", "--package", "airport-sim", "--", ...args], {
     cwd: new URL("../..", import.meta.url).pathname,
-    stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
+    stdin: "ignore",
     stderr: "inherit",
   });
   if (run.exitCode !== 0) throw new Error(`airport-sim ${args.join(" ")} failed`);
@@ -42,7 +42,6 @@ interface Summary {
   end_ms: number;
   fingerprint: string;
   frames: Frame[];
-  matched?: boolean;
 }
 
 /** The session's frame now, in the shape the native summary prints. */
@@ -109,76 +108,35 @@ test.each(["0", "1", "2", "7", "18446744073709551615"])(
   300_000,
 );
 
-// A record made in the browser, with user commands in it, replays natively
-// to the same fingerprint and frames, and replays the same in the browser.
-test("a record from the browser replays natively and in the browser", () => {
-  const options = new SessionOptions();
-  options.seed = 42n;
-  const session = new Session(options);
-  options.free();
-  playTo(session, 1_800, []);
-  const first = session.layout().runways[0]!.name;
-  for (const result of [
-    session.closeRunway(first, 30),
-    session.setWind(250, 18, 28),
-    session.groundStop(StopScope.Departures),
-  ]) {
-    expect(result.accepted).toBe(true);
-    expect(result.logged).not.toBe("");
-  }
-  playTo(session, 3_600, []);
-  expect(session.liftGroundStop().accepted).toBe(true);
-  expect(session.setRunwayMode(first, RunwayMode.Landings).accepted).toBe(true);
-  const refused = session.closeRunway("no such runway", 30);
-  expect(refused.accepted).toBe(false);
-  expect(refused.message).not.toBe("");
-  const times = [5_400, 7_200];
-  const frames = playTo(session, 7_200, times);
-  const record = session.record();
-  const fingerprint = session.fingerprint();
-  session.free();
-
-  const replayed = JSON.parse(native(["play", "--record", "-"], record)) as Summary;
-  expect(replayed.matched).toBe(true);
-  expect(replayed.fingerprint).toBe(fingerprint);
-  expect(replayed.frames.filter((f) => times.includes(f.at_s))).toEqual(frames);
-
-  const again = Session.fromRecord(record);
-  expect(playTo(again, 7_200, times)).toEqual(frames);
-  expect(again.fingerprint()).toBe(fingerprint);
-  again.free();
-  expect(() => Session.fromRecord("not a record")).toThrow();
-});
-
-// Disruptions the user triggers after skipping ahead are in the record, and
-// replay natively and in the browser.
-test("a record with a skip and triggered disruptions replays natively", () => {
+// The user's commands and disruptions reach the session through the bindings,
+// and a refusal says why.
+test("commands are carried out, or refused with a reason", () => {
   const options = new SessionOptions();
   options.preset = Preset.MidfieldTerminal;
   const session = new Session(options);
   options.free();
   session.skip(75);
-  for (const kind of [SurpriseKind.Thunderstorm, SurpriseKind.Fog]) {
-    const result = session.trigger(kind);
+  const first = session.layout().runways[0]!.name;
+  for (const result of [
+    session.closeRunway(first, 30),
+    session.setWind(250, 18, 28),
+    session.groundStop(StopScope.Departures),
+    session.liftGroundStop(),
+    session.setRunwayMode(first, RunwayMode.Landings),
+    session.trigger(SurpriseKind.Thunderstorm),
+    session.trigger(SurpriseKind.Fog),
+  ]) {
     expect(result.accepted).toBe(true);
-    expect(result.logged).not.toBe("");
+    expect(result.message).toBe("");
   }
+  const unknown = session.closeRunway("no such runway", 30);
+  expect(unknown.accepted).toBe(false);
+  expect(unknown.message).not.toBe("");
   const refused = session.trigger(SurpriseKind.Thunderstorm);
   expect(refused.accepted).toBe(false);
   expect(refused.message).toBe("There is already a thunderstorm");
-  expect(refused.logged).toBe("");
-  const times = [7_200, 9_000];
-  const frames = playTo(session, 9_000, times);
-  expect(frames.length).toBe(times.length);
-  const record = session.record();
-  const fingerprint = session.fingerprint();
   session.free();
-
-  const replayed = JSON.parse(native(["play", "--record", "-"], record)) as Summary;
-  expect(replayed.matched).toBe(true);
-  expect(replayed.fingerprint).toBe(fingerprint);
-  expect(replayed.frames.filter((f) => times.includes(f.at_s))).toEqual(frames);
-}, 300_000);
+});
 
 // Skipping ahead reaches the same airport as playing there.
 test("a skip in WebAssembly agrees with a native run", () => {

@@ -11,11 +11,11 @@ license.workspace = true
 det.workspace = true
 airport.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 # Tests always run the whole-state invariant scans, in release builds too.
 play = { path = ".", features = ["paranoid"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true
