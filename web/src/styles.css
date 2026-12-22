@@ -698,3 +698,13 @@ th {
   border: 2px solid var(--status-critical);
   border-radius: 10px;
 }
+.airport .scene {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.airport .buttons {
+  display: flex;
+  gap: 4px;
+}
