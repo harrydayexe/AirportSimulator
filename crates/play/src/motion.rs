@@ -21,10 +21,12 @@ use airport::{MS_PER_MINUTE, Ms, Snapshot};
 use det::{Fnv1a, Rng, mix};
 
 use crate::describe::emergency_name;
-use crate::geom::{self, DM_PER_M, Point, Point3, distance, distance3, heading_dd, step};
+use crate::geom::{
+    self, DM_PER_M, Point, Point3, distance, distance3, heading_dd, step, turn_between,
+};
 use crate::looks::{Shape, livery_of, look_of};
 use crate::scene::{EndGeom, HOLD_LEVEL_DM, HOLD_PERIOD_MS, HOLD_RADIUS_DM, Scene, Stand};
-use crate::track::{Blend, Leg, MAX_SPEED_DM_S, Motion, Phase, Profile, Slot};
+use crate::track::{Blend, Leg, MAX_SPEED_DM_S, Motion, Phase, Profile, Slot, hurried_turn_time};
 
 /// How long before the time it asked to land an arrival appears at the
 /// scene's edge. **Check.**
@@ -1462,12 +1464,13 @@ impl Planner {
     }
 
     /// Moves departure `id`, in the line behind end `e`, along it to `place`
-    /// from `from_ms`.
+    /// from `from_ms`, taking at least as long as it needs to turn.
     fn move_up(&mut self, id: u32, e: usize, place: usize, from_ms: Ms) {
-        let from = flat(self.position(id, from_ms).0);
-        let route = self.scene.route_along_line(from, e, place);
-        let there = from_ms + time_for(length_of(&route), SHUFFLE_DM_S, 1_000);
+        let (from, heading) = self.position(id, from_ms);
+        let route = self.scene.route_along_line(flat(from), e, place);
         let line_heading = self.scene.line_heading(e, place);
+        let turning = hurried_turn_time(turn_between(heading, line_heading));
+        let there = from_ms + time_for(length_of(&route), SHUFFLE_DM_S, turning.max(1_000));
         let motion = along_line(route, line_heading);
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(from_ms);

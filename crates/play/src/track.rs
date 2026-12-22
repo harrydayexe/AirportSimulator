@@ -369,6 +369,12 @@ fn average_course(points: &[Point3], along: &[i64], reached: i64, look: i64) -> 
     first.map(|first| turn(first, average))
 }
 
+/// The least time a leg that turns by `by` may take.
+#[must_use]
+pub fn hurried_turn_time(by: i32) -> Ms {
+    turn_time(by) * 100 / MOST_HASTE_PERCENT
+}
+
 /// How long an unhurried turn of `by` takes.
 fn turn_time(by: i32) -> Ms {
     let time = QUARTER_TURN_MS * Ms::from(by.unsigned_abs()) / 900;
