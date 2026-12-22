@@ -975,3 +975,9 @@ th {
     transition: none;
   }
 }
+.airport .cost {
+  width: max-content;
+  margin: 12px 0 0;
+  padding: 4px 10px;
+  font: 12px ui-monospace, monospace;
+}

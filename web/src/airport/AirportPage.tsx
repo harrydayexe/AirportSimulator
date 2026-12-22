@@ -38,6 +38,10 @@ const VIEWS: [View, string][] = [
   ["runway", "Runway"],
 ];
 
+/** Whether the address asks for what each frame costs. */
+const COUNTING = new URLSearchParams(window.location.search).has("debug");
+const COUNT_MS = 1_000;
+
 const MESSAGE_MS = 6_000;
 /** A press that moves further than this drags the view. */
 const CLICK_PIXELS = 5;
@@ -74,6 +78,10 @@ export function AirportPage({
   const [card, setCard] = useState<PlainCard | undefined>();
   const [labels, setLabels] = useState<Label[]>([]);
   const [message, setMessage] = useState<string | undefined>();
+  /** Why the scene can't be drawn, if it can't. */
+  const [blind, setBlind] = useState<string | undefined>();
+  const [cost, setCost] = useState("");
+  const framesRef = useRef({ count: 0, sinceMs: performance.now() });
   const [panelOpen, setPanelOpen] = useState(() => window.matchMedia(WIDE_ENOUGH).matches);
 
   const select = useCallback((id: number | undefined, live: Live | undefined) => {
@@ -124,6 +132,16 @@ export function AirportPage({
     });
   };
 
+  const countFrames = () => {
+    const now = performance.now();
+    const { count, sinceMs } = framesRef.current;
+    if (now - sinceMs < COUNT_MS) return;
+    framesRef.current = { count: 0, sinceMs: now };
+    const drawn = sceneRef.current?.cost();
+    const fps = Math.round((count * 1_000) / (now - sinceMs));
+    setCost(`${fps} fps, ${drawn?.calls ?? 0} draw calls, ${drawn?.triangles.toLocaleString("en-GB") ?? 0} triangles`);
+  };
+
   const session = useSession({
     ready,
     active,
@@ -131,6 +149,7 @@ export function AirportPage({
     onFrame: (live) => {
       mapRef.current?.update(live, selectedRef.current);
       const scene = sceneRef.current;
+      framesRef.current.count++;
       if (!scene) return;
       scene.update(live.frame, live.roster);
       placeCard(scene, live);
@@ -138,6 +157,7 @@ export function AirportPage({
     },
     onPanel: (live) => {
       setLabels(labelsFor(live.airfield, live.roster));
+      if (COUNTING) countFrames();
       followMayday(live);
       if (selectedRef.current !== undefined) select(selectedRef.current, live);
     },
@@ -148,7 +168,14 @@ export function AirportPage({
   useEffect(() => {
     const [canvas, root] = [canvasRef.current, rootRef.current];
     if (!canvas || !root || !layout) return;
-    const scene = new AirportScene(canvas, layout);
+    let scene: AirportScene;
+    try {
+      scene = new AirportScene(canvas, layout);
+    } catch {
+      setBlind("This browser can't draw the airport: WebGL isn't available.");
+      return;
+    }
+    setBlind(undefined);
     if (live.current) scene.setAirfield(live.current.airfield);
     sceneRef.current = scene;
     select(undefined, undefined);
@@ -159,7 +186,13 @@ export function AirportPage({
     const watcher = new ResizeObserver(fit);
     watcher.observe(canvas);
     for (const element of root.querySelectorAll("[data-covers]")) watcher.observe(element);
+    const lost = (e: Event) => {
+      e.preventDefault();
+      setBlind("The browser took the graphics card away, so the airport can't be drawn. Reload the page to try again.");
+    };
+    canvas.addEventListener("webglcontextlost", lost);
     return () => {
+      canvas.removeEventListener("webglcontextlost", lost);
       watcher.disconnect();
       sceneRef.current = undefined;
       scene.dispose();
@@ -292,6 +325,12 @@ export function AirportPage({
               </Popover>
             )}
           </TopStrip>
+          {blind && (
+            <p className="card notice" role="alert">
+              {blind} <a href="#live">The debug page</a> draws a flat map instead.
+            </p>
+          )}
+          {COUNTING && <p className="card cost">{cost}</p>}
           {problem && (
             <p className="card notice" role="alert">
               {problem}

@@ -4,7 +4,8 @@ Airport Simulator is a deterministic, replicated airport simulator. It is built 
 nodes that could each run on their own machine. Every node sits behind a host, and in practice
 all of them run in one Rust program on simulated hosts that share a fake network and clock,
 natively for seeded tests and as WebAssembly for the React demo. The full plan is in
-`design/design-proposal.md`; Phase 2 is in `design/phase-2-spec.md`.
+`design/design-proposal.md`; Phase 2 is in `design/phase-2-spec.md` and the airport page in
+`design/phase-3-3-isometric-front-end.md`.
 
 ## Vocabulary
 
@@ -33,21 +34,38 @@ those listed before it: `det` holds the deterministic tools everything shares (t
 values a Raft member exchanges with its replica, such as `Durable`, `Input` and `Effect`); `airport`
 is the pure state machine and knows nothing of replicas,
 networks or browsers; `raft` is the hand-written agreement logic (`Member`); `node` holds the
-`Node` trait and, as Phase 2 lands, the replica and the group client; `play` (phase 3-2,
-`design/phase-3-2-play-crate-and-live-session.md`) wraps one `Airport` in a live session with
-endless seeded traffic, surprises, a sim clock, user commands and aircraft motion, and depends
-only on `det`, `airport` and serde; `host` holds the
+`Node` trait and, as Phase 2 lands, the replica and the group client; `play` wraps one `Airport`
+in a live session with endless seeded traffic, surprises (random, or triggered by the user), a sim
+clock, user commands, aircraft motion and every word of status, and depends only on `det`,
+`airport` and serde; `host` holds the
 simulated hosts (`SimHost` per node, `Sim` for the fake network, disk and clock they share); `cli` (binary `airport-sim`) and `wasm` are thin
 wrappers around `host` for bulk seeded runs and for the browser, and `cli` also plays `play`
 sessions (`airport-sim play`); `play-wasm` (package `airport-play-wasm`) is the browser's
 thin wrapper around `play`. There are two wasm crates: `just wasm` compiles both and writes
 their JS bindings to `web/src/wasm/` (generated, not committed): `airport_sim_wasm`, which
-`web/src/sim.ts` loads, and `airport_play_wasm`, which the live page loads.
+`web/src/sim.ts` loads, and `airport_play_wasm`, which `web/src/live.ts` loads.
+
+In `play`, a `Scene` is one of two kinds. The three older presets have hand-placed taxi routes;
+`Preset::MidfieldTerminal`, the airport of the `#airport` page, has a `TaxiGraph` (`taxi.rs`) of
+east-west and north-south lanes, and every route on the ground is the shortest way along it.
 
 The web app only draws. TypeScript calls the wasm methods, stores what they return and turns
-decimetres and tenths of a degree into pixels; it does no geometry, timing or rules of its own.
-Anything that works something out belongs in Rust (`play`), and TS imports the API's types from
-the generated bindings rather than writing its own.
+decimetres and tenths of a degree into pixels; it does no geometry, timing or rules of its own,
+and writes no words about what is happening. Anything that works something out belongs in Rust
+(`play`), and TS imports the API's types from the generated bindings rather than writing its own.
+These drawing jobs do belong in TS: the camera and its glides, the shapes of planes and buildings
+and where their shadows fall, picking the plane nearest the pointer, placing labels, and easing
+light, rain and haze.
+
+`web/src/useSession.ts` runs a session and its frame loop for both pages that show one: the
+airport page (`#airport`, the default, in `web/src/airport/`) and the debug page (`#live`,
+`LiveView.tsx`). It hands each frame to the page outside React, and updates React state four times
+a second. In `web/src/airport/`, `scene.ts` is the three.js scene, which knows nothing of React or
+the session; `ground.ts` builds its fixed shapes from the layout, `models.ts` the planes,
+`planes.ts` draws every plane as instances of them, and `camera.ts` moves the view. A page that
+isn't showing neither ticks nor draws, and each wasm bundle loads when a page first needs it.
+Keep the scene within 40 draw calls and 100,000 triangles with 110 planes: open `/?debug` to see
+what a frame costs.
 
 ## The airport crate
 

@@ -10,8 +10,15 @@ just dev     # http://localhost:3000
 just ci      # check + test + build
 ```
 
+The page opens on a busy airport, drawn with three.js: planes land, taxi round a midfield
+terminal, park, push back and queue to leave. Close a runway, start a thunderstorm or have a plane
+declare a mayday from the bar at the bottom, then watch the queue build and recover in the panel.
+Drag to move the view, scroll to zoom, click a plane to see what it is doing, and press Space to
+pause. The other pages (the runway timeline, the replica view and a flat map for debugging) are in
+the menu at the top left.
+
 Phase 1 is in place: one airport as a pure state machine (`crates/airport`), a traffic
-generator, a command-line runner and a web page that draws a timeline for each runway.
+generator, a command-line runner and a page that draws a timeline for each runway.
 
 ```sh
 just run demo --seed 7          # run the demonstration and print what happened
