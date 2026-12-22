@@ -1766,6 +1766,25 @@ impl Planner {
         flags
     }
 
+    /// The flights whose aircraft are in the scene at `t`.
+    ///
+    /// # Panics
+    /// If an aircraft has no flight, which would be a bug here.
+    #[must_use]
+    pub fn flights_in_view(&self, t: Ms) -> BTreeSet<&str> {
+        let flights: BTreeSet<&str> = self
+            .tracks
+            .values()
+            .filter(|track| track.appears_ms() <= t && track.removes_ms.is_none_or(|r| r > t))
+            .map(|track| track.flight.as_str())
+            .collect();
+        assert!(
+            !flights.contains(""),
+            "flights_in_view: an aircraft without a flight"
+        );
+        flights
+    }
+
     /// Fills `columns` with every aircraft in the scene at `t`. Ask only for
     /// times up to the session clock: the planner never guesses ahead of
     /// the airport. A time before the last output shows aircraft that have

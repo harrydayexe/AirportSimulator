@@ -656,7 +656,7 @@ impl Session {
                 }
             }
             UserCommand::Trigger { trigger } => {
-                let snapshot = self.airport.snapshot();
+                let snapshot = self.snapshot_to_trigger(*trigger);
                 match self.surprises.trigger(*trigger, self.now, &snapshot) {
                     Ok(fired) => {
                         self.carry_out(fired);
@@ -772,6 +772,29 @@ impl Session {
             }
             UserCommand::Trigger { trigger } => refusal(*trigger, &snapshot).is_none(),
             UserCommand::Airport(_) | UserCommand::Surprises { .. } => true,
+        }
+    }
+
+    /// The airport as a disruption the user starts sees it. An emergency goes
+    /// to a flight whose aircraft is in the scene, if there is one: the queue
+    /// also holds flights that are still on their way to it.
+    fn snapshot_to_trigger(&self, kind: SurpriseKind) -> Snapshot {
+        let snapshot = self.airport.snapshot();
+        assert_eq!(snapshot.now_ms, self.now, "session: airport off time");
+        if !matches!(kind, SurpriseKind::Mayday | SurpriseKind::PanPan) {
+            return snapshot;
+        }
+        let in_view = self.planner.flights_in_view(self.now);
+        let mut seen = snapshot.clone();
+        seen.queue.retain(|f| in_view.contains(f.flight.as_str()));
+        assert!(
+            seen.queue.len() <= snapshot.queue.len(),
+            "session: a longer queue in view"
+        );
+        if refusal(kind, &seen).is_none() {
+            seen
+        } else {
+            snapshot
         }
     }
 

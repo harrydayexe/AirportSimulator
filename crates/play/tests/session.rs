@@ -9,6 +9,7 @@ use play::events::{EventKind, EventLine};
 use play::motion::FrameColumns;
 use play::session::{CommandResult, MAX_TICK_MS, Session, SessionOptions, Speed};
 use play::surprise::{SurpriseKind, SurpriseLevel};
+use play::track::Phase;
 
 fn options(seed: u64, preset: Preset, surprises: SurpriseLevel) -> SessionOptions {
     SessionOptions {
@@ -518,6 +519,36 @@ fn a_mayday_names_its_flight_and_an_incident_its_runway() {
     assert!(session.planner().id_of(flight).is_some());
     let runway = incident.runway.as_deref().expect("a runway");
     assert!(session.airfield().runways.iter().any(|r| r.name == runway));
+}
+
+#[test]
+fn a_triggered_mayday_goes_to_a_plane_in_the_scene_if_one_is_waiting_there() {
+    let mut in_scene = 0;
+    for seed in 0..12 {
+        let mut session = Session::new(options(seed, Preset::MidfieldTerminal, SurpriseLevel::Off));
+        session.advance_to(75 * MS_PER_MINUTE);
+        session.events();
+        let frame = session.frame().clone();
+        let waiting: Vec<String> = (0..frame.len())
+            .filter(|&i| [Phase::Inbound as u8, Phase::Holding as u8].contains(&frame.phase[i]))
+            .filter_map(|i| session.card(frame.ids[i]))
+            .filter(|card| card.can_declare)
+            .map(|card| card.flight)
+            .collect();
+        assert!(session.trigger(SurpriseKind::Mayday).accepted, "{seed}");
+        let flight = session
+            .events()
+            .into_iter()
+            .find_map(|e| e.flight)
+            .expect("the mayday names its flight");
+        assert_eq!(
+            waiting.contains(&flight),
+            !waiting.is_empty(),
+            "seed {seed}: {flight}, with {waiting:?} in the scene"
+        );
+        in_scene += usize::from(!waiting.is_empty());
+    }
+    assert!(in_scene > 6, "only {in_scene} seeds had an arrival in view");
 }
 
 #[test]
