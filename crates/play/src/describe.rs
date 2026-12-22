@@ -1,6 +1,6 @@
 //! One-line text for each airport output, shared by the CLI and the live session.
 
-use airport::command::DivertReason;
+use airport::command::{DivertReason, RejectReason};
 use airport::{Output, RunwayMode, StopScope, Surface, Visibility};
 
 /// `hh:mm:ss` for a simulated time.
@@ -21,6 +21,41 @@ pub fn time_of_day(ms: u64) -> String {
     let text = clock((ms % DAY_MS + 6 * 3_600_000) % DAY_MS);
     assert_eq!(text.len(), 8, "time of day: {text}");
     text
+}
+
+/// Sim time `ms` as a time of day without its seconds, `hh:mm`, with sim
+/// time 0 at 06:00.
+///
+/// # Panics
+/// Never: a time of day always has its seconds last.
+#[must_use]
+pub fn hour_and_minute(ms: u64) -> String {
+    let full = time_of_day(ms);
+    let (text, seconds) = full.rsplit_once(':').expect("hh:mm:ss");
+    assert!(
+        text.len() == 5 && seconds.len() == 2,
+        "hour_and_minute: {full}"
+    );
+    text.to_owned()
+}
+
+/// Why the airport refused a command, in words.
+#[must_use]
+pub fn refusal_text(reason: RejectReason) -> &'static str {
+    match reason {
+        RejectReason::DuplicateFlight => "That flight has been here before",
+        RejectReason::UnknownAircraft => "The airport does not know that aircraft type",
+        RejectReason::NoSuitableRunway => "No runway here is long enough for it",
+        RejectReason::UnknownFlight => "That flight is not waiting",
+        RejectReason::UnknownRunway => "There is no such runway",
+        RejectReason::InvalidWind => {
+            "Wind comes from 0 to 360 degrees, and gusts are no slower than the wind"
+        }
+        RejectReason::InvalidTime => "That time is too far away",
+        RejectReason::UnknownTerminal => "There is no such terminal",
+        RejectReason::TooManyGates => "That is more gates than the terminal can have",
+        RejectReason::NoGates => "This airport has no gates",
+    }
 }
 
 /// The line for one output about gates and taxiing, with times as
@@ -296,13 +331,14 @@ pub fn describe_with(output: &Output, clock: &dyn Fn(u64) -> String) -> Option<S
 
 #[cfg(test)]
 mod tests {
-    use super::{clock, time_of_day};
+    use super::{clock, hour_and_minute, time_of_day};
 
     #[test]
     fn the_live_clock_starts_at_six_and_wraps_at_midnight() {
         assert_eq!(clock(0), "00:00:00");
         assert_eq!(time_of_day(0), "06:00:00");
         assert_eq!(time_of_day(45 * 60_000 + 8_000), "06:45:08");
+        assert_eq!(hour_and_minute(45 * 60_000 + 8_000), "06:45");
         // 18 hours after 06:00 is midnight; 19 h 1 min is 01:01 the next day.
         assert_eq!(time_of_day(18 * 3_600_000), "00:00:00");
         assert_eq!(time_of_day(19 * 3_600_000 + 60_000), "01:01:00");

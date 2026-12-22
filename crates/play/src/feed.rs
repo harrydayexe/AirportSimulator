@@ -15,6 +15,8 @@ pub const TAG_TRAFFIC: u64 = 1;
 pub const TAG_SURPRISES: u64 = 2;
 /// Stream tag for the motion planner's cosmetic choices.
 pub const TAG_SCENE: u64 = 3;
+/// The stream of the disruptions the user starts.
+pub const TAG_TRIGGERS: u64 = 4;
 
 /// How far ahead of the clock the feed keeps traffic generated.
 pub const AHEAD_MS: Ms = 2 * MS_PER_HOUR;

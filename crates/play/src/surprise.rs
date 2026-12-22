@@ -1,7 +1,8 @@
 //! Seeded surprises: maydays, incidents, storms, fog and wind shifts,
 //! drawn from the session's surprise stream and aimed from the snapshot.
+//! The user can start one too, drawn from a stream of its own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use airport::command::{Command, Emergency, Reason, StopScope, Surface, Visibility};
 use airport::state::Kind;
@@ -72,20 +73,128 @@ enum Item {
     ClearFog { previous: Visibility },
 }
 
+/// Who starts a surprise, which says which stream it is drawn from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Schedule,
+    Trigger,
+}
+
+/// What the user's triggers have done that may leave a scheduled surprise
+/// with nothing to do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Triggered {
+    storm: bool,
+    fog: bool,
+    flights: BTreeSet<String>,
+    incidents: BTreeMap<String, Ms>,
+}
+
+/// The alert for a surprise that started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alert {
+    /// Which surprise.
+    pub kind: SurpriseKind,
+    /// What happened, in words.
+    pub text: String,
+    /// The flight it concerns, if one.
+    pub flight: Option<String>,
+    /// The runway it concerns, if one.
+    pub runway: Option<String>,
+}
+
+impl Alert {
+    fn new(kind: SurpriseKind, text: String) -> Self {
+        assert!(!text.is_empty(), "surprises: an alert that says nothing");
+        Self {
+            kind,
+            text,
+            flight: None,
+            runway: None,
+        }
+    }
+}
+
 /// What a surprise falling due does: the commands to send, and the alert
 /// to show if it is one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fired {
     /// Commands to send, in order.
     pub commands: Vec<Command>,
-    /// The surprise that started, and its alert text.
-    pub alert: Option<(SurpriseKind, String)>,
+    /// The surprise that started, if one did.
+    pub alert: Option<Alert>,
+}
+
+/// Why `kind` cannot happen at the airport as it is, if it cannot.
+///
+/// # Panics
+/// Never, unless a check on its own result fails, which would be a bug here.
+#[must_use]
+pub fn refusal(kind: SurpriseKind, snapshot: &Snapshot) -> Option<&'static str> {
+    let (possible, message) = match kind {
+        SurpriseKind::Mayday => (
+            !targets(kind, snapshot).is_empty(),
+            "No arrival is waiting to land",
+        ),
+        SurpriseKind::PanPan => (!targets(kind, snapshot).is_empty(), "No flight is waiting"),
+        SurpriseKind::Incident => (
+            !open_runways(snapshot).is_empty(),
+            "Every runway is already closed",
+        ),
+        SurpriseKind::Thunderstorm => (!storming(snapshot), "There is already a thunderstorm"),
+        SurpriseKind::Fog => (
+            snapshot.visibility != Visibility::Low,
+            "It is already foggy",
+        ),
+        SurpriseKind::WindShift => (true, ""),
+    };
+    assert!(
+        possible || !message.is_empty(),
+        "surprises: {kind:?} refused without a reason"
+    );
+    (!possible).then_some(message)
+}
+
+/// The flights that can declare the emergency `kind` stands for.
+fn targets(kind: SurpriseKind, snapshot: &Snapshot) -> Vec<&str> {
+    snapshot
+        .queue
+        .iter()
+        .filter(|f| {
+            if kind == SurpriseKind::Mayday {
+                f.kind == Kind::Arrival && f.emergency != Some(Emergency::Mayday)
+            } else {
+                f.emergency.is_none()
+            }
+        })
+        .map(|f| f.flight.as_str())
+        .collect()
+}
+
+fn open_runways(snapshot: &Snapshot) -> Vec<&str> {
+    snapshot
+        .runways
+        .iter()
+        .filter(|r| r.closures.is_empty())
+        .map(|r| r.name.as_str())
+        .collect()
+}
+
+/// Whether a storm has stopped the airport.
+#[must_use]
+pub fn storming(snapshot: &Snapshot) -> bool {
+    snapshot
+        .ground_stops
+        .iter()
+        .any(|s| s.reason == Reason::Storm)
 }
 
 /// The schedule of surprises and their endings.
 #[derive(Clone, Debug)]
 pub struct Surprises {
     rng: Rng,
+    trigger_rng: Rng,
+    triggered: Triggered,
     level: SurpriseLevel,
     items: BTreeMap<(Ms, u64), Item>,
     added: u64,
@@ -94,11 +203,14 @@ pub struct Surprises {
 }
 
 impl Surprises {
-    /// A schedule at `level`, its first surprise drawn from time 0.
+    /// A schedule at `level`, its first surprise drawn from time 0, with
+    /// the user's triggers drawn from `trigger_seed`.
     #[must_use]
-    pub fn new(seed: u64, level: SurpriseLevel) -> Self {
+    pub fn new(seed: u64, trigger_seed: u64, level: SurpriseLevel) -> Self {
         let mut surprises = Self {
             rng: Rng::new(seed),
+            trigger_rng: Rng::new(trigger_seed),
+            triggered: Triggered::default(),
             level: SurpriseLevel::Off,
             items: BTreeMap::new(),
             added: 0,
@@ -160,6 +272,94 @@ impl Surprises {
         self.items.keys().next().map(|&(at, _)| at)
     }
 
+    /// Starts `kind` now because the user asked. The surprises that come
+    /// later are the same ones at the same times, unless the airport it
+    /// changes has no flight or runway left for one of them.
+    ///
+    /// # Errors
+    /// Why it cannot happen, if it cannot: nothing is drawn or scheduled.
+    ///
+    /// # Panics
+    /// If the snapshot is not from `now`, which would be a bug in the
+    /// session.
+    pub fn trigger(
+        &mut self,
+        kind: SurpriseKind,
+        now: Ms,
+        snapshot: &Snapshot,
+    ) -> Result<Fired, &'static str> {
+        assert_eq!(snapshot.now_ms, now, "surprises: stale snapshot");
+        if let Some(reason) = refusal(kind, snapshot) {
+            return Err(reason);
+        }
+        let fired = self.start(kind, Source::Trigger, now, snapshot);
+        match &fired.commands[..] {
+            [Command::DeclareEmergency { flight, .. }] => {
+                self.triggered.flights.insert(flight.clone());
+            }
+            [
+                Command::CloseRunway {
+                    runway, reopens_ms, ..
+                },
+            ] => {
+                self.triggered.incidents.insert(runway.clone(), *reopens_ms);
+            }
+            _ => {
+                self.triggered.storm |= kind == SurpriseKind::Thunderstorm;
+                self.triggered.fog |= kind == SurpriseKind::Fog;
+            }
+        }
+        assert!(
+            fired.alert.is_some(),
+            "surprises: {kind:?} triggered without an alert"
+        );
+        Ok(fired)
+    }
+
+    /// When the storm now over the airport ends, if there is one.
+    #[must_use]
+    pub fn storm_until(&self) -> Option<Ms> {
+        self.ends(|item| matches!(item, Item::LiftStorm { .. }))
+    }
+
+    /// When the fog now on the airport is due to clear, if any is.
+    #[must_use]
+    pub fn fog_until(&self) -> Option<Ms> {
+        self.ends(|item| matches!(item, Item::ClearFog { .. }))
+    }
+
+    fn ends(&self, which: impl Fn(&Item) -> bool) -> Option<Ms> {
+        let mut due = self.items.iter().filter(|(_, item)| which(item));
+        let first = due.next().map(|(&(at, _), _)| at);
+        assert!(due.next().is_none(), "surprises: two endings of one kind");
+        first
+    }
+
+    /// Draws what a scheduled surprise would have drawn if a trigger had
+    /// not left it with nothing to do, so that the ones after it do not
+    /// change.
+    fn draw_unused(&mut self, kind: SurpriseKind, now: Ms, snapshot: &Snapshot) {
+        let waiting = |flight: &String| snapshot.queue.iter().any(|f| &f.flight == flight);
+        self.triggered.flights.retain(waiting);
+        self.triggered.incidents.retain(|_, until| *until > now);
+        let draws = match kind {
+            SurpriseKind::Mayday | SurpriseKind::PanPan => {
+                u32::from(!self.triggered.flights.is_empty())
+            }
+            SurpriseKind::Incident => 2 * u32::from(!self.triggered.incidents.is_empty()),
+            SurpriseKind::Thunderstorm => 4 * u32::from(self.triggered.storm),
+            SurpriseKind::Fog => u32::from(self.triggered.fog),
+            SurpriseKind::WindShift => 0,
+        };
+        for _ in 0..draws {
+            self.rng.next_u64();
+        }
+        assert!(
+            refusal(kind, snapshot).is_some(),
+            "surprises: {kind:?} could have happened"
+        );
+    }
+
     /// Runs the next item, due at `now`, against the airport as it is.
     ///
     /// # Panics
@@ -183,19 +383,20 @@ impl Surprises {
                     })
                     .map(|(k, _)| *k)
                     .expect("a kind within the weights");
-                let fired = self.start(kind, now, snapshot);
+                if refusal(kind, snapshot).is_some() {
+                    self.draw_unused(kind, now, snapshot);
+                    return Fired::default();
+                }
+                let fired = self.start(kind, Source::Schedule, now, snapshot);
                 if fired.alert.is_some() {
                     self.started += 1;
                 }
                 fired
             }
             Item::LiftStorm { previous, set } => {
-                let stopped = snapshot
-                    .ground_stops
-                    .iter()
-                    .any(|s| s.reason == Reason::Storm);
+                self.triggered.storm = false;
                 let mut commands = Vec::new();
-                if stopped {
+                if storming(snapshot) {
                     commands.push(Command::LiftGroundStop {
                         reason: Reason::Storm,
                     });
@@ -225,53 +426,61 @@ impl Surprises {
                 },
                 alert: None,
             },
-            Item::ClearFog { previous } => Fired {
-                commands: if snapshot.visibility == Visibility::Low {
-                    vec![Command::SetConditions {
-                        visibility: previous,
-                        surface: snapshot.surface,
-                    }]
-                } else {
-                    Vec::new()
-                },
-                alert: None,
-            },
+            Item::ClearFog { previous } => {
+                self.triggered.fog = false;
+                Fired {
+                    commands: if snapshot.visibility == Visibility::Low {
+                        vec![Command::SetConditions {
+                            visibility: previous,
+                            surface: snapshot.surface,
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    alert: None,
+                }
+            }
         }
     }
 
-    fn between(&mut self, low: Ms, high: Ms) -> Ms {
-        assert!(low <= high, "surprises: range {low}..{high}");
-        low + self.rng.below(high - low + 1)
+    fn below(&mut self, source: Source, n: u64) -> u64 {
+        match source {
+            Source::Schedule => self.rng.below(n),
+            Source::Trigger => self.trigger_rng.below(n),
+        }
     }
 
-    fn start(&mut self, kind: SurpriseKind, now: Ms, snapshot: &Snapshot) -> Fired {
-        let skip = Fired::default();
+    fn between(&mut self, source: Source, low: Ms, high: Ms) -> Ms {
+        assert!(low <= high, "surprises: range {low}..{high}");
+        low + self.below(source, high - low + 1)
+    }
+
+    fn one_of(&mut self, source: Source, names: &[&str]) -> String {
+        assert!(!names.is_empty(), "surprises: nothing to choose from");
+        let index = self.below(source, names.len() as u64);
+        names[usize::try_from(index).expect("an index")].to_owned()
+    }
+
+    /// Starts `kind`, which the airport as it is allows.
+    fn start(&mut self, kind: SurpriseKind, source: Source, now: Ms, snapshot: &Snapshot) -> Fired {
+        assert_eq!(
+            refusal(kind, snapshot),
+            None,
+            "surprises: {kind:?} cannot start"
+        );
         match kind {
             SurpriseKind::Mayday | SurpriseKind::PanPan => {
-                let targets: Vec<&str> = snapshot
-                    .queue
-                    .iter()
-                    .filter(|f| {
-                        if kind == SurpriseKind::Mayday {
-                            f.kind == Kind::Arrival && f.emergency != Some(Emergency::Mayday)
-                        } else {
-                            f.emergency.is_none()
-                        }
-                    })
-                    .map(|f| f.flight.as_str())
-                    .collect();
-                if targets.is_empty() {
-                    return skip;
-                }
-                let index = self.rng.below(targets.len() as u64);
-                let flight = targets[usize::try_from(index).expect("an index")].to_owned();
+                let flight = self.one_of(source, &targets(kind, snapshot));
                 let (emergency, name) = if kind == SurpriseKind::Mayday {
                     (Emergency::Mayday, "Mayday")
                 } else {
                     (Emergency::PanPan, "Pan-pan")
                 };
                 Fired {
-                    alert: Some((kind, format!("{name}: {flight}"))),
+                    alert: Some(Alert {
+                        flight: Some(flight.clone()),
+                        ..Alert::new(kind, format!("{name}: {flight}"))
+                    }),
                     commands: vec![Command::DeclareEmergency {
                         flight,
                         kind: emergency,
@@ -279,23 +488,16 @@ impl Surprises {
                 }
             }
             SurpriseKind::Incident => {
-                let open: Vec<&str> = snapshot
-                    .runways
-                    .iter()
-                    .filter(|r| r.closures.is_empty())
-                    .map(|r| r.name.as_str())
-                    .collect();
-                if open.is_empty() {
-                    return skip;
-                }
-                let index = self.rng.below(open.len() as u64);
-                let runway = open[usize::try_from(index).expect("an index")].to_owned();
-                let minutes = self.between(15, 45);
+                let runway = self.one_of(source, &open_runways(snapshot));
+                let minutes = self.between(source, 15, 45);
                 Fired {
-                    alert: Some((
-                        kind,
-                        format!("Runway incident: {runway} closed for {minutes} min"),
-                    )),
+                    alert: Some(Alert {
+                        runway: Some(runway.clone()),
+                        ..Alert::new(
+                            kind,
+                            format!("Runway incident: {runway} closed for {minutes} min"),
+                        )
+                    }),
                     commands: vec![Command::CloseRunway {
                         runway,
                         reason: Reason::Incident,
@@ -303,12 +505,11 @@ impl Surprises {
                     }],
                 }
             }
-            SurpriseKind::Thunderstorm => self.storm(now, snapshot),
+            SurpriseKind::Thunderstorm => self.storm(source, now, snapshot),
             SurpriseKind::Fog => {
-                if snapshot.visibility == Visibility::Low {
-                    return skip;
-                }
-                let minutes = self.between(45, 120);
+                let minutes = self.between(source, 45, 120);
+                self.items
+                    .retain(|_, item| !matches!(item, Item::ClearFog { .. }));
                 self.add(
                     now + minutes * MS_PER_MINUTE,
                     Item::ClearFog {
@@ -316,7 +517,7 @@ impl Surprises {
                     },
                 );
                 Fired {
-                    alert: Some((kind, format!("Fog for {minutes} min"))),
+                    alert: Some(Alert::new(kind, format!("Fog for {minutes} min"))),
                     commands: vec![Command::SetConditions {
                         visibility: Visibility::Low,
                         surface: snapshot.surface,
@@ -324,10 +525,13 @@ impl Surprises {
                 }
             }
             SurpriseKind::WindShift => {
-                let direction = self.turned(snapshot.wind.direction_deg, 60, 180);
-                let speed = u16::try_from(self.between(5, 25)).expect("a few knots");
+                let direction = self.turned(source, snapshot.wind.direction_deg, 60, 180);
+                let speed = u16::try_from(self.between(source, 5, 25)).expect("a few knots");
                 Fired {
-                    alert: Some((kind, format!("Wind shift: {direction:03}° at {speed} kt"))),
+                    alert: Some(Alert::new(
+                        kind,
+                        format!("Wind shift: {direction:03}° at {speed} kt"),
+                    )),
                     commands: vec![Command::SetWind {
                         direction_deg: direction,
                         speed_kt: speed,
@@ -338,17 +542,13 @@ impl Surprises {
         }
     }
 
-    fn storm(&mut self, now: Ms, snapshot: &Snapshot) -> Fired {
-        if snapshot
-            .ground_stops
-            .iter()
-            .any(|s| s.reason == Reason::Storm)
-        {
-            return Fired::default();
-        }
-        let lasts = self.between(10, 30);
-        let dries = self.between(30, 60);
-        let direction = self.turned(snapshot.wind.direction_deg, 30, 90);
+    /// A storm, which wets dry runways until a while after it ends. If the
+    /// last storm's runways are still drying they stay wet for this one,
+    /// and dry when this one says.
+    fn storm(&mut self, source: Source, now: Ms, snapshot: &Snapshot) -> Fired {
+        let lasts = self.between(source, 10, 30);
+        let dries = self.between(source, 30, 60);
+        let direction = self.turned(source, snapshot.wind.direction_deg, 30, 90);
         let speed = snapshot.wind.speed_kt;
         let mut commands = vec![
             Command::GroundStop {
@@ -374,11 +574,17 @@ impl Surprises {
                 set,
             },
         );
+        let was = self.items.len();
+        self.items
+            .retain(|_, item| !matches!(item, Item::Dry { .. }));
+        let drying = self.items.len() < was;
         if snapshot.surface == Surface::Dry {
             commands.push(Command::SetConditions {
                 visibility: snapshot.visibility,
                 surface: Surface::Wet,
             });
+        }
+        if snapshot.surface == Surface::Dry || drying {
             self.add(
                 lift + dries * MS_PER_MINUTE,
                 Item::Dry {
@@ -387,7 +593,7 @@ impl Surprises {
             );
         }
         Fired {
-            alert: Some((
+            alert: Some(Alert::new(
                 SurpriseKind::Thunderstorm,
                 format!("Thunderstorm: all movements stopped for {lasts} min"),
             )),
@@ -395,9 +601,9 @@ impl Surprises {
         }
     }
 
-    fn turned(&mut self, from: u16, low: u64, high: u64) -> u16 {
-        let by = u16::try_from(self.between(low, high)).expect("under a full turn");
-        let to = if self.rng.below(2) == 0 {
+    fn turned(&mut self, source: Source, from: u16, low: u64, high: u64) -> u16 {
+        let by = u16::try_from(self.between(source, low, high)).expect("under a full turn");
+        let to = if self.below(source, 2) == 0 {
             (from % 360 + by) % 360
         } else {
             (from % 360 + 360 - by) % 360
@@ -433,14 +639,14 @@ mod tests {
             (SurpriseLevel::Occasional, 90),
             (SurpriseLevel::Frequent, 30),
         ] {
-            let mut surprises = Surprises::new(det::mix(7, 2), level);
+            let mut surprises = Surprises::new(det::mix(7, 2), 0, level);
             let end = 1_000 * MS_PER_DAY;
             let mut kinds = BTreeMap::new();
             while let Some(at) = surprises.next_due().filter(|&at| at < end) {
                 let mut snapshot = base.clone();
                 snapshot.now_ms = at;
                 let fired = surprises.fire(at, &snapshot);
-                if let Some((kind, _)) = fired.alert {
+                if let Some(Alert { kind, .. }) = fired.alert {
                     *kinds.entry(format!("{kind:?}")).or_insert(0_u64) += 1;
                 }
             }
@@ -457,7 +663,7 @@ mod tests {
 
     #[test]
     fn off_never_surprises_and_a_new_level_draws_afresh() {
-        let mut surprises = Surprises::new(1, SurpriseLevel::Off);
+        let mut surprises = Surprises::new(1, 0, SurpriseLevel::Off);
         assert_eq!(surprises.next_due(), None);
         surprises.set_level(SurpriseLevel::Frequent, 1_000);
         let due = surprises.next_due().unwrap();
@@ -471,13 +677,15 @@ mod tests {
         for user_changes_it in [false, true] {
             let mut airport = Airport::new(Preset::SingleRunway.config()).unwrap();
             let before = airport.snapshot().wind;
-            let mut surprises = Surprises::new(3, SurpriseLevel::Frequent);
+            let mut surprises = Surprises::new(3, 0, SurpriseLevel::Frequent);
             let mut storm_wind = None;
             let mut lifted = false;
             while let Some(at) = surprises.next_due().filter(|_| !lifted) {
                 let _ = airport.apply(&Command::AdvanceTime { now_ms: at });
                 let fired = surprises.fire(at, &airport.snapshot());
-                let storm = matches!(fired.alert, Some((SurpriseKind::Thunderstorm, _)));
+                let storm = fired
+                    .alert
+                    .is_some_and(|a| a.kind == SurpriseKind::Thunderstorm);
                 let lifts = fired
                     .commands
                     .iter()

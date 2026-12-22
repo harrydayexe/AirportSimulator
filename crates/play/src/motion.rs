@@ -21,6 +21,7 @@ use airport::{MS_PER_MINUTE, Ms, Snapshot};
 use det::{Fnv1a, Rng, mix};
 
 use crate::geom::{self, DM_PER_M, Point, Point3, distance, distance3, heading_dd, step};
+use crate::looks::{Shape, livery_of, look_of};
 use crate::scene::{HOLD_LEVEL_DM, HOLD_PERIOD_MS, HOLD_RADIUS_DM, Scene, Stand};
 use crate::track::{Blend, Leg, MAX_SPEED_DM_S, Motion, Phase, Profile, Slot};
 
@@ -145,6 +146,10 @@ pub struct RosterEntry {
     pub arriving: bool,
     /// The emergency it has declared, if any.
     pub emergency: Option<Emergency>,
+    /// The model it is drawn with.
+    pub shape: Shape,
+    /// Its tail colour, below [`crate::looks::LIVERIES`].
+    pub livery: u8,
     /// Whether it has left the scene.
     pub removed: bool,
 }
@@ -251,6 +256,68 @@ impl Track {
     #[must_use]
     pub fn seen_before(&self, t: Ms) -> bool {
         self.appears_ms() < t
+    }
+
+    /// How late it is at `t`: an arrival past the time it asked to land,
+    /// or once down, its landing or its next departure, whichever is
+    /// later; a departure past the earliest it could have been at the
+    /// runway, up to its take-off.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own state fails, which would be a bug here.
+    #[must_use]
+    pub fn late_ms(&self, t: Ms) -> Ms {
+        let late = if self.arriving {
+            let leaving = self
+                .onward_due_ms
+                .map_or(0, |due| t.saturating_sub(due + START_UP_MS));
+            match self.landing_delay_ms {
+                Some(delay) => delay.max(leaving),
+                None => t.saturating_sub(self.asked_ms),
+            }
+        } else {
+            let taxi = self.ready_ms.saturating_sub(self.taxi_start_ms);
+            let rolling = self
+                .legs
+                .iter()
+                .find(|l| l.phase == Phase::TakeOffRoll)
+                .map_or(t, |l| l.start_ms.min(t));
+            rolling.saturating_sub(self.asked_ms + START_UP_MS + taxi)
+        };
+        assert!(
+            late <= t.max(self.landing_delay_ms.unwrap_or(0)),
+            "late_ms: {} late by {late} at {t}",
+            self.flight
+        );
+        late
+    }
+
+    /// The runway end it is bound for or using, if any.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own state fails, which would be a bug here.
+    #[must_use]
+    pub fn end_name<'a>(&self, scene: &'a Scene) -> Option<&'a str> {
+        let end = &scene.ends[self.end?];
+        assert!(!end.name.is_empty(), "end_name: a runway end with no name");
+        Some(&end.name)
+    }
+
+    /// Its gate in words, if it has one: "gate 14", with the terminal's
+    /// name before it where there are several.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own state fails, which would be a bug here.
+    #[must_use]
+    pub fn gate(&self, scene: &Scene) -> Option<String> {
+        let Some(StandRef::Gate(t, gate)) = self.stand else {
+            return None;
+        };
+        assert!(gate > 0, "gate: {} at gate 0", self.flight);
+        Some(match &scene.terminals[..] {
+            [_] => format!("gate {gate}"),
+            terminals => format!("{} gate {gate}", terminals[t].name),
+        })
     }
 
     /// Drops every plan from `t` on: legs that start then or later go, and
@@ -580,6 +647,8 @@ impl Planner {
             wake: kind.wake,
             arriving: track.arriving,
             emergency: track.emergency,
+            shape: look_of(kind.icao).shape,
+            livery: livery_of(&track.flight),
             removed: false,
         }
     }
@@ -938,12 +1007,16 @@ impl Planner {
             } else {
                 vec![join, threshold]
             };
-            let leg = Leg::new(
-                Phase::Approach,
-                at,
-                Some(lands),
-                Motion::path(dedup(points), Profile::Even, false),
-            );
+            let points = dedup(points);
+            let motion = if points.len() == 1 {
+                Motion::Still {
+                    at: threshold,
+                    heading_dd: end.heading_dd,
+                }
+            } else {
+                Motion::path(points, Profile::Even, false)
+            };
+            let leg = Leg::new(Phase::Approach, at, Some(lands), motion).ending_on(end.heading_dd);
             let fits = leg.top_speed() <= APPROACH_JOIN_DM_S;
             chosen = Some(leg);
             if fits {
@@ -1678,21 +1751,8 @@ impl Planner {
         if track.diverting {
             flags |= FLAG_DIVERTING;
         }
-        let late = if track.arriving {
-            match track.landing_delay_ms {
-                Some(delay) => {
-                    delay > DELAYED_MS
-                        || track
-                            .onward_due_ms
-                            .is_some_and(|due| t > due + START_UP_MS + DELAYED_MS)
-                }
-                None => t > track.asked_ms + DELAYED_MS,
-            }
-        } else {
-            let taxi = track.ready_ms.saturating_sub(track.taxi_start_ms);
-            t > track.asked_ms + START_UP_MS + taxi + DELAYED_MS && track.removes_ms.is_none()
-        };
-        if late {
+        let gone = !track.arriving && track.removes_ms.is_some();
+        if !gone && track.late_ms(t) > DELAYED_MS {
             flags |= FLAG_DELAYED;
         }
         assert!(flags < 16, "flags: {flags}");

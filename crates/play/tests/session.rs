@@ -1,14 +1,14 @@
 //! P5 and P6: the live session, its slicing, its records and its
 //! surprises.
 
-use airport::command::{Emergency, StopScope};
+use airport::command::{Emergency, StopScope, Surface, Visibility};
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
 use det::Rng;
 use play::Preset;
-use play::events::EventKind;
+use play::events::{EventKind, EventLine};
 use play::motion::FrameColumns;
 use play::session::{CommandResult, MAX_TICK_MS, Session, SessionOptions, Speed};
-use play::surprise::SurpriseLevel;
+use play::surprise::{SurpriseKind, SurpriseLevel};
 
 fn options(seed: u64, preset: Preset, surprises: SurpriseLevel) -> SessionOptions {
     SessionOptions {
@@ -385,4 +385,313 @@ fn a_record_holds_only_what_a_user_can_do_and_replays_before_the_user_acts() {
     assert!(!replay.replay_pending());
     assert_eq!(replay.fingerprint(), live.fingerprint());
     assert!(replay.close_runway("09/27", 10).accepted);
+}
+
+const TRIGGERS: [SurpriseKind; 6] = [
+    SurpriseKind::Mayday,
+    SurpriseKind::PanPan,
+    SurpriseKind::Incident,
+    SurpriseKind::Thunderstorm,
+    SurpriseKind::Fog,
+    SurpriseKind::WindShift,
+];
+
+/// The alerts of surprises among `session`'s events since the last look.
+fn surprise_lines(session: &mut Session) -> Vec<EventLine> {
+    session
+        .events()
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Surprise)
+        .collect()
+}
+
+#[test]
+fn a_trigger_and_its_replay_reach_the_same_fingerprint() {
+    for preset in Preset::ALL {
+        let mut live = Session::new(options(21, preset, SurpriseLevel::Occasional));
+        for (i, kind) in TRIGGERS.into_iter().enumerate() {
+            live.advance_to((90 + 4 * i as u64) * MS_PER_MINUTE);
+            let result = live.trigger(kind);
+            assert!(result.accepted, "{preset:?} {kind:?}: {}", result.message);
+            assert!(result.logged.contains("trigger"), "{}", result.logged);
+        }
+        assert_eq!(live.log().len(), TRIGGERS.len(), "only the triggers");
+        live.advance_to(5 * MS_PER_HOUR);
+        assert_eq!(live.surprise_commands().1, 0, "{preset:?}");
+        let mut replay = Session::from_record(&live.record_json()).unwrap();
+        replay.advance_to(5 * MS_PER_HOUR);
+        assert!(!replay.replay_pending());
+        assert_eq!(replay.fingerprint(), live.fingerprint(), "{preset:?}");
+        assert_eq!(replay.log(), live.log(), "{preset:?}");
+        assert_eq!(replay.frame(), live.frame(), "{preset:?}");
+    }
+}
+
+#[test]
+fn a_trigger_changes_none_of_the_surprises_that_come_later() {
+    let kinds = |triggers: &[SurpriseKind], seed| {
+        let mut session = Session::new(options(
+            seed,
+            Preset::MidfieldTerminal,
+            SurpriseLevel::Frequent,
+        ));
+        session.advance_to(2 * MS_PER_HOUR);
+        let _ = session.events();
+        for &kind in triggers {
+            assert!(
+                session.trigger(kind).accepted || session.airfield().storm_until_s.is_some(),
+                "{kind:?}"
+            );
+        }
+        let _ = session.events();
+        let before = session.surprise_counts().0;
+        let mut lines = Vec::new();
+        while session.now_ms() < 14 * MS_PER_HOUR {
+            session.skip(30);
+            lines.extend(surprise_lines(&mut session).into_iter().map(|e| {
+                let name = e.text.split([':', ' ']).next().unwrap().to_owned();
+                (e.at_s, name)
+            }));
+        }
+        (session.surprise_counts().0 - before, lines)
+    };
+    for seed in 0..12 {
+        let (drawn, without) = kinds(&[], seed);
+        let (drawn_with, with) = kinds(&TRIGGERS, seed);
+        assert_eq!(drawn, drawn_with, "seed {seed}");
+        assert!(without.len() > 5, "seed {seed}: few surprises");
+        let missing: Vec<_> = without.iter().filter(|l| !with.contains(l)).collect();
+        assert!(
+            missing
+                .iter()
+                .all(|(_, text)| text == "Thunderstorm" || text == "Fog"),
+            "seed {seed}: {missing:?} became something else: {without:?} {with:?}"
+        );
+        assert!(with.iter().all(|l| without.contains(l)), "seed {seed}");
+    }
+}
+
+#[test]
+fn a_trigger_that_cannot_happen_says_why_and_is_not_logged() {
+    let mut session = Session::new(options(5, Preset::SingleRunway, SurpriseLevel::Off));
+    let refused = |session: &mut Session, kind, message: &str| {
+        let logged = session.log().len();
+        let result = session.trigger(kind);
+        assert!(!result.accepted, "{kind:?}");
+        assert_eq!(result.message, message);
+        assert_eq!(result.logged, "");
+        assert_eq!(session.log().len(), logged);
+    };
+    refused(
+        &mut session,
+        SurpriseKind::Mayday,
+        "No arrival is waiting to land",
+    );
+    refused(&mut session, SurpriseKind::PanPan, "No flight is waiting");
+    session.advance_to(MS_PER_HOUR);
+    for (kind, message) in [
+        (
+            SurpriseKind::Thunderstorm,
+            "There is already a thunderstorm",
+        ),
+        (SurpriseKind::Fog, "It is already foggy"),
+        (SurpriseKind::Incident, "Every runway is already closed"),
+    ] {
+        assert!(session.trigger(kind).accepted, "{kind:?}");
+        refused(&mut session, kind, message);
+    }
+}
+
+#[test]
+fn a_mayday_names_its_flight_and_an_incident_its_runway() {
+    let mut session = Session::new(options(5, Preset::MidfieldTerminal, SurpriseLevel::Off));
+    session.advance_to(90 * MS_PER_MINUTE);
+    let _ = session.events();
+    assert!(session.trigger(SurpriseKind::Mayday).accepted);
+    assert!(session.trigger(SurpriseKind::Incident).accepted);
+    let lines = surprise_lines(&mut session);
+    let [mayday, incident] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    let flight = mayday.flight.as_deref().expect("a flight");
+    assert!(mayday.text.ends_with(flight), "{}", mayday.text);
+    assert!(session.planner().id_of(flight).is_some());
+    let runway = incident.runway.as_deref().expect("a runway");
+    assert!(session.airfield().runways.iter().any(|r| r.name == runway));
+}
+
+#[test]
+fn a_second_storm_keeps_the_runways_wet_until_its_own_drying_ends() {
+    for seed in 0..20 {
+        let mut session = Session::new(options(seed, Preset::SingleRunway, SurpriseLevel::Off));
+        let step = |session: &mut Session| session.advance_to(session.now_ms() + MS_PER_MINUTE);
+        session.advance_to(MS_PER_HOUR);
+        assert!(session.trigger(SurpriseKind::Thunderstorm).accepted);
+        while session.airfield().storm_until_s.is_some() {
+            step(&mut session);
+        }
+        session.advance_to(session.now_ms().max(MS_PER_HOUR + 20 * MS_PER_MINUTE));
+        assert_eq!(session.airfield().surface, Surface::Wet);
+        assert!(session.trigger(SurpriseKind::Thunderstorm).accepted);
+        while session.airfield().storm_until_s.is_some() {
+            assert_eq!(session.airfield().surface, Surface::Wet, "seed {seed}");
+            step(&mut session);
+        }
+        let lifted = session.now_ms();
+        while session.airfield().surface == Surface::Wet {
+            step(&mut session);
+        }
+        let dried_after = session.now_ms() - lifted;
+        assert!(
+            (29 * MS_PER_MINUTE..=61 * MS_PER_MINUTE).contains(&dried_after),
+            "seed {seed}: dried after {dried_after} ms"
+        );
+        session.advance_to(session.now_ms() + 3 * MS_PER_HOUR);
+        assert_eq!(session.airfield().surface, Surface::Dry, "seed {seed}");
+    }
+}
+
+#[test]
+fn fog_ends_when_its_own_time_is_up_even_after_an_earlier_one_was_cleared() {
+    let mut session = Session::new(options(8, Preset::SingleRunway, SurpriseLevel::Off));
+    session.advance_to(MS_PER_HOUR);
+    assert!(session.trigger(SurpriseKind::Fog).accepted);
+    assert!(session.airfield().fog_until_s.is_some());
+    let cleared = session.set_conditions(Visibility::Good, Surface::Dry);
+    assert!(cleared.accepted);
+    assert_eq!(session.airfield().fog_until_s, None);
+    session.advance_to(100 * MS_PER_MINUTE);
+    assert!(session.trigger(SurpriseKind::Fog).accepted);
+    let until = session.airfield().fog_until_s.expect("fog");
+    session.advance_to(u64::from(until) * 1_000 - 1_000);
+    assert_eq!(session.airfield().visibility, Visibility::Low);
+    session.advance_to(u64::from(until) * 1_000);
+    assert_eq!(session.airfield().visibility, Visibility::Good);
+}
+
+#[test]
+fn an_impossible_trigger_in_a_record_is_skipped() {
+    use play::session::{Logged, UserCommand};
+    let mut live = Session::new(options(12, Preset::SingleRunway, SurpriseLevel::Off));
+    live.advance_to(10 * MS_PER_MINUTE);
+    assert!(live.trigger(SurpriseKind::Fog).accepted);
+    live.advance_to(20 * MS_PER_MINUTE);
+    let mut record = live.record();
+    record.commands.push(Logged {
+        at_ms: 15 * MS_PER_MINUTE,
+        command: UserCommand::Trigger {
+            trigger: SurpriseKind::Fog,
+        },
+    });
+    let json = serde_json::to_string(&record).unwrap();
+    assert!(json.contains(r#"{"trigger":"fog"}"#), "{json}");
+    let mut replay = Session::from_record(&json).unwrap();
+    replay.advance_to(20 * MS_PER_MINUTE);
+    assert_eq!(replay.fingerprint(), live.fingerprint());
+    assert_eq!(replay.log(), live.log());
+}
+
+#[test]
+fn a_skip_is_the_same_as_letting_the_time_pass_and_goes_a_day_at_most() {
+    let start = || {
+        Session::new(options(
+            3,
+            Preset::MidfieldTerminal,
+            SurpriseLevel::Occasional,
+        ))
+    };
+    let (mut skipped, mut played) = (start(), start());
+    skipped.skip(75);
+    while played.now_ms() < 75 * MS_PER_MINUTE {
+        played.advance_to(played.now_ms() + 10_000);
+    }
+    assert_eq!(skipped.clock_text(), "Day 1, 07:15");
+    assert_eq!(skipped.fingerprint(), played.fingerprint());
+    assert_eq!(skipped.frame(), played.frame());
+    assert!(skipped.log().is_empty());
+    skipped.skip(u16::MAX);
+    assert_eq!(skipped.now_ms(), (75 + 24 * 60) * MS_PER_MINUTE);
+}
+
+#[test]
+fn a_card_says_what_an_aircraft_is_doing_until_it_has_gone() {
+    let mut session = Session::new(options(4, Preset::MidfieldTerminal, SurpriseLevel::Off));
+    session.skip(120);
+    assert_eq!(session.card(u32::MAX), None);
+    let mut said = std::collections::BTreeSet::new();
+    for id in session.frame().ids.clone() {
+        let card = session.card(id).expect("a plane in the frame has a card");
+        assert_eq!(session.planner().flight_of(id), Some(card.flight.as_str()));
+        said.insert(card.doing.trim_end_matches(char::is_numeric).to_owned());
+    }
+    assert!(said.contains("Parked at gate "), "{said:?}");
+    assert!(said.contains("Taxiing to gate "), "{said:?}");
+
+    assert!(session.trigger(SurpriseKind::Thunderstorm).accepted);
+    session.skip(8);
+    let waiting = session.snapshot().queue;
+    let late = waiting
+        .iter()
+        .filter_map(|f| session.planner().id_of(&f.flight))
+        .filter_map(|id| Some((id, session.card(id)?)))
+        .find(|(_, card)| card.doing == "Waiting to land" && card.delay.ends_with("min late"));
+    let (id, card) = late.expect("a plane kept waiting by the storm");
+    assert!(card.can_declare);
+    assert!(session.declare_emergency(id, Emergency::Mayday).accepted);
+    assert!(!session.card(id).expect("still there").can_declare);
+    session.skip(4 * 60);
+    assert_eq!(session.card(id).map(|c| c.can_declare), None);
+}
+
+#[test]
+fn the_airfield_version_changes_exactly_when_the_airfield_does() {
+    let mut session = Session::new(options(
+        6,
+        Preset::MidfieldTerminal,
+        SurpriseLevel::Frequent,
+    ));
+    let mut last = (session.airfield_version(), session.airfield().clone());
+    let mut changes = 0;
+    while session.now_ms() < 8 * MS_PER_HOUR {
+        session.advance_to(session.now_ms() + 5_000);
+        let now = (session.airfield_version(), session.airfield().clone());
+        assert_eq!(now.0 != last.0, now.1 != last.1, "at {}", session.now_ms());
+        changes += u32::from(now.0 != last.0);
+        last = now;
+    }
+    assert!(changes > 100, "{changes} changes");
+}
+
+#[test]
+fn the_chart_marks_when_each_disruption_began() {
+    let mut session = Session::new(options(2, Preset::MidfieldTerminal, SurpriseLevel::Off));
+    session.skip(90);
+    let runway = session.scene().runways[0].name.clone();
+    assert!(session.close_runway(&runway, 30).accepted);
+    session.skip(40);
+    for kind in [
+        SurpriseKind::Fog,
+        SurpriseKind::WindShift,
+        SurpriseKind::Thunderstorm,
+    ] {
+        assert!(session.trigger(kind).accepted, "{kind:?}");
+        session.skip(1);
+    }
+    let history = session.history();
+    let marks: Vec<(u32, &str)> = history
+        .mark_s
+        .iter()
+        .copied()
+        .zip(history.mark_text.iter().map(String::as_str))
+        .filter(|(_, text)| !text.starts_with("Pan-pan"))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            (5_400, "09L/27R closed"),
+            (7_800, "Fog"),
+            (7_860, "Wind shift"),
+            (7_920, "Thunderstorm")
+        ]
+    );
 }

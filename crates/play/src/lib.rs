@@ -6,10 +6,12 @@
 //! threads. Positions are integer decimetres (see [`geom`]). It never
 //! depends on `host`; the browser reaches it through `play-wasm`.
 
+pub mod card;
 pub mod describe;
 pub mod events;
 pub mod feed;
 pub mod geom;
+pub mod looks;
 pub mod midfield;
 pub mod motion;
 pub mod preset;

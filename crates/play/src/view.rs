@@ -5,8 +5,10 @@ use airport::command::{Reason, RunwayMode, StopScope, Surface, Visibility};
 use airport::{Ms, Snapshot};
 use serde::{Deserialize, Serialize};
 
+use crate::describe::hour_and_minute;
 use crate::events::seconds;
 use crate::scene::{Bounds, BuildingKind, Scene};
+use crate::surprise::storming;
 
 /// A point in decimetres east and north of the origin.
 fn xy(p: (i64, i64)) -> (i32, i32) {
@@ -292,16 +294,30 @@ pub struct Airfield {
     pub surface: Surface,
     /// Ground stops in force.
     pub ground_stops: Vec<StopState>,
+    /// The most important thing happening now, in words.
+    pub headline: String,
+    /// The runway ends in use, in words.
+    pub runway_use: String,
+    /// Sim seconds when the storm ends, if there is one.
+    pub storm_until_s: Option<u32>,
+    /// Sim seconds when the fog is due to clear, if there is any and it is
+    /// due to.
+    pub fog_until_s: Option<u32>,
 }
 
 impl Airfield {
-    /// The airfield in `snapshot`.
+    /// The airfield in `snapshot`, where the storm and the fog, if there
+    /// is either, end at the times in `ends`.
     ///
     /// # Panics
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
-    pub fn of(snapshot: &Snapshot) -> Self {
+    pub fn of(snapshot: &Snapshot, ends: WeatherEnds) -> Self {
         let now: Ms = snapshot.now_ms;
+        let storm = ends.storm_ms.filter(|_| storming(snapshot));
+        let fog = ends
+            .fog_ms
+            .filter(|_| snapshot.visibility == Visibility::Low);
         let airfield = Self {
             runways: snapshot
                 .runways
@@ -340,6 +356,10 @@ impl Airfield {
                     scope: s.scope,
                 })
                 .collect(),
+            headline: headline(snapshot, storm, fog),
+            runway_use: runway_use(snapshot),
+            storm_until_s: storm.map(seconds),
+            fog_until_s: fog.map(seconds),
         };
         assert_eq!(
             airfield.runways.len(),
@@ -347,5 +367,206 @@ impl Airfield {
             "airfield: runways"
         );
         airfield
+    }
+}
+
+/// When the weather the session started is due to end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WeatherEnds {
+    /// When the storm ends, if there is one.
+    pub storm_ms: Option<Ms>,
+    /// When the fog clears, if there is any.
+    pub fog_ms: Option<Ms>,
+}
+
+fn until(ms: Option<Ms>) -> String {
+    ms.map_or_else(String::new, |ms| format!(" until {}", hour_and_minute(ms)))
+}
+
+/// The most important thing happening now, in words: a storm, a ground
+/// stop, no runway to use, closed runways, inspections, fog, or nothing.
+fn headline(snapshot: &Snapshot, storm: Option<Ms>, fog: Option<Ms>) -> String {
+    let now = snapshot.now_ms;
+    let runways = &snapshot.runways;
+    let closed: Vec<String> = runways
+        .iter()
+        .filter(|r| !r.closures.is_empty())
+        .map(|r| format!("{} closed{}", r.name, until(r.reopens_ms)))
+        .collect();
+    let inspected: Vec<String> = runways
+        .iter()
+        .filter_map(|r| {
+            let ends = r.inspection_until_ms.filter(|&t| t > now)?;
+            Some(format!("{} being inspected{}", r.name, until(Some(ends))))
+        })
+        .collect();
+    assert!(
+        closed.len() <= runways.len() && inspected.len() <= runways.len(),
+        "headline: more runways than there are"
+    );
+    let text = if storming(snapshot) {
+        format!("Thunderstorm: all movements stopped{}", until(storm))
+    } else if let Some(stop) = snapshot.ground_stops.first() {
+        let held = match stop.scope {
+            StopScope::All => "all movements held",
+            StopScope::Arrivals => "arrivals held",
+            StopScope::Departures => "departures held",
+        };
+        format!("Ground stop: {held}")
+    } else if closed.len() == runways.len() {
+        let first = runways.iter().filter_map(|r| r.reopens_ms).min();
+        format!("Every runway closed{}", until(first))
+    } else if runways.iter().all(|r| r.active_end.is_none()) {
+        "No runway can be used in this wind".to_owned()
+    } else if !closed.is_empty() {
+        closed.join(", ")
+    } else if !inspected.is_empty() {
+        inspected.join(", ")
+    } else if snapshot.visibility == Visibility::Low {
+        format!("Fog{}: planes land further apart", until(fog))
+    } else {
+        "Normal operations".to_owned()
+    };
+    assert!(!text.is_empty(), "headline: nothing to say");
+    text
+}
+
+/// The runway ends in use, in words: together if each takes landings and
+/// take-offs, apart if not.
+fn runway_use(snapshot: &Snapshot) -> String {
+    let used_for = |modes: &[RunwayMode]| {
+        let ends: Vec<&str> = snapshot
+            .runways
+            .iter()
+            .filter(|r| modes.contains(&r.mode))
+            .filter_map(|r| r.active_end.as_deref())
+            .collect();
+        listed(&ends)
+    };
+    let mixed = used_for(&[RunwayMode::Mixed]);
+    let landing = used_for(&[RunwayMode::Mixed, RunwayMode::Landings]);
+    let taking_off = used_for(&[RunwayMode::Mixed, RunwayMode::TakeOffs]);
+    let text = match (landing, taking_off) {
+        (None, None) => "No runway in use".to_owned(),
+        (Some(ends), Some(others)) if ends == others => {
+            assert_eq!(Some(ends), mixed, "runway_use: ends used for both");
+            format!("Using {others}")
+        }
+        (landing, taking_off) => {
+            let landing = landing.map(|ends| format!("landing on {ends}"));
+            let taking_off = taking_off.map(|ends| format!("taking off from {ends}"));
+            let both: Vec<String> = landing.into_iter().chain(taking_off).collect();
+            sentence(&both.join(", "))
+        }
+    };
+    assert!(!text.is_empty(), "runway_use: nothing to say");
+    text
+}
+
+/// `names` as words: "27L", "27L and 27R", "18, 27L and 27R".
+fn listed(names: &[&str]) -> Option<String> {
+    let (last, rest) = names.split_last()?;
+    if rest.is_empty() {
+        return Some((*last).to_owned());
+    }
+    let text = format!("{} and {last}", rest.join(", "));
+    assert!(text.len() > last.len(), "listed: {text}");
+    Some(text)
+}
+
+/// `text` with a capital first letter.
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    let Some(first) = letters.next() else {
+        return String::new();
+    };
+    let capital: String = first.to_uppercase().chain(letters).collect();
+    assert!(!capital.is_empty(), "sentence: {text:?} vanished");
+    capital
+}
+
+#[cfg(test)]
+mod tests {
+    use airport::Airport;
+    use airport::command::Command;
+
+    use super::*;
+    use crate::preset::Preset;
+
+    fn airport() -> Airport {
+        Airport::new(Preset::MidfieldTerminal.config()).unwrap()
+    }
+
+    fn close(runway: &str, minutes: Ms) -> Command {
+        Command::CloseRunway {
+            runway: runway.to_owned(),
+            reason: Reason::Other,
+            reopens_ms: minutes * 60_000,
+        }
+    }
+
+    #[test]
+    fn the_headline_is_the_most_important_thing_happening() {
+        let mut airport = airport();
+        let ends = WeatherEnds {
+            storm_ms: Some(220 * 60_000),
+            fog_ms: Some(75 * 60_000),
+        };
+        let mut then = |command: Command| {
+            let _ = airport.apply(&command);
+            Airfield::of(&airport.snapshot(), ends).headline
+        };
+        let conditions = |visibility| Command::SetConditions {
+            visibility,
+            surface: Surface::Dry,
+        };
+        assert_eq!(then(conditions(Visibility::Good)), "Normal operations");
+        assert_eq!(
+            then(conditions(Visibility::Low)),
+            "Fog until 07:15: planes land further apart"
+        );
+        assert_eq!(then(close("09L/27R", 255)), "09L/27R closed until 10:15");
+        assert_eq!(
+            then(close("09R/27L", 60)),
+            "Every runway closed until 07:00"
+        );
+        let stop = |reason, scope| Command::GroundStop { reason, scope };
+        assert_eq!(
+            then(stop(Reason::Other, StopScope::Departures)),
+            "Ground stop: departures held"
+        );
+        assert_eq!(
+            then(stop(Reason::Storm, StopScope::All)),
+            "Thunderstorm: all movements stopped until 09:40"
+        );
+    }
+
+    #[test]
+    fn the_runways_in_use_are_listed_by_what_they_are_used_for() {
+        let mut airport = airport();
+        let mut then = |command: Command| {
+            let _ = airport.apply(&command);
+            Airfield::of(&airport.snapshot(), WeatherEnds::default()).runway_use
+        };
+        let mode = |runway: &str, mode| Command::SetRunwayMode {
+            runway: runway.to_owned(),
+            mode,
+        };
+        let west = Command::SetWind {
+            direction_deg: 270,
+            speed_kt: 12,
+            gust_kt: None,
+        };
+        assert_eq!(then(west), "Using 27R and 27L");
+        assert_eq!(
+            then(mode("09L/27R", RunwayMode::Landings)),
+            "Landing on 27R and 27L, taking off from 27L"
+        );
+        assert_eq!(
+            then(mode("09R/27L", RunwayMode::TakeOffs)),
+            "Landing on 27R, taking off from 27L"
+        );
+        assert_eq!(then(close("09L/27R", 60)), "Taking off from 27L");
+        assert_eq!(then(close("09R/27L", 60)), "No runway in use");
     }
 }
