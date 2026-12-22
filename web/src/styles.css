@@ -613,3 +613,88 @@ th {
   border: 1px solid var(--status-critical);
   border-radius: 8px;
 }
+
+/* The airport page: a scene filling the window, with controls over it. */
+[hidden] {
+  display: none !important;
+}
+.airport {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: #b7c79c;
+}
+.airport .card,
+.top-strip {
+  background: var(--surface-1);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 6px 20px rgb(0 0 0 / 10%);
+}
+.top-strip {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 48px;
+  padding: 6px 12px;
+}
+.airport .clock {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.page-menu {
+  position: relative;
+}
+.page-menu summary {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+.page-menu summary::-webkit-details-marker {
+  display: none;
+}
+.page-menu nav {
+  position: absolute;
+  top: 44px;
+  left: -6px;
+  z-index: 5;
+  display: grid;
+  min-width: 170px;
+  padding: 6px;
+  background: var(--surface-1);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 20%);
+}
+.page-menu nav a {
+  padding: 8px 10px;
+  border-radius: 6px;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.page-menu nav a:hover,
+.page-menu summary:hover {
+  background: var(--surface-2);
+}
+.airport :focus-visible {
+  outline: 3px solid var(--series-1);
+  outline-offset: 2px;
+}
+.airport .notice {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  z-index: 6;
+  max-width: 60ch;
+  margin: 0;
+  padding: 10px 14px;
+  transform: translateX(-50%);
+  background: var(--surface-1);
+  border: 2px solid var(--status-critical);
+  border-radius: 10px;
+}

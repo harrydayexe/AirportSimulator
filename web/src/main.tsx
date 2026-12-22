@@ -1,9 +1,11 @@
-import { StrictMode, useEffect, useMemo, useState } from "react";
+import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { type DemoOptions, type DemoRun, loadSim, parseSeed, runDemo } from "./sim";
 import { ReplayPage } from "./ReplayView";
 import { LivePage } from "./LiveView";
+import { AirportPage } from "./airport/AirportPage";
 import { loadPlay } from "./live";
+import { PAGES, type Page, pageOf } from "./pages";
 import { TimelineView } from "./RunwayView";
 import { buildTimeline, clock } from "./timeline";
 
@@ -165,61 +167,60 @@ function RunwayPage({ ready }: { ready: boolean }) {
   );
 }
 
-const PAGES = [
-  { hash: "#runways", label: "Runway timeline" },
-  { hash: "#replicas", label: "Replica view" },
-  { hash: "#live", label: "Live (debug)" },
-] as const;
-type Page = (typeof PAGES)[number]["hash"];
-
-/** The page named by the address's `#`, the runway timeline unless it names another. */
-function pageOf(hash: string): Page {
-  return PAGES.find((p) => p.hash === hash)?.hash ?? "#runways";
+/** Loads a wasm bundle once `wanted`, and says when it can be used. */
+function useLoaded(load: () => Promise<void>, wanted: boolean, onError: (e: unknown) => void): boolean {
+  const [ready, setReady] = useState(false);
+  const started = useRef(false);
+  useEffect(() => {
+    if (!wanted || started.current) return;
+    started.current = true;
+    load().then(() => setReady(true), onError);
+  }, [load, wanted, onError]);
+  return ready;
 }
 
 function App() {
-  const [ready, setReady] = useState(false);
-  const [playReady, setPlayReady] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [page, setPage] = useState<Page>(() => pageOf(window.location.hash));
+  const failed = useCallback((e: unknown) => setError(`Failed to load the simulator: ${String(e)}`), []);
+  const ready = useLoaded(loadSim, page === "#runways" || page === "#replicas", failed);
+  const playReady = useLoaded(loadPlay, page === "#airport" || page === "#live", failed);
 
   useEffect(() => {
-    loadSim()
-      .then(() => setReady(true))
-      .catch((e: unknown) => setError(`Failed to load simulator: ${String(e)}`));
-    // The live page has its own wasm, so the other pages never wait on it.
-    loadPlay()
-      .then(() => setPlayReady(true))
-      .catch((e: unknown) => setError(`Failed to load the live session: ${String(e)}`));
     const onHash = () => setPage(pageOf(window.location.hash));
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // Every page stays mounted, so each keeps its run when the other is shown.
+  // Every page stays mounted, so each keeps its run when another is shown.
   return (
-    <main>
-      <header>
-        <h1>Airport Simulator</h1>
-        <nav className="tabs" aria-label="Pages">
-          {PAGES.map((p) => (
-            <a key={p.hash} href={p.hash} aria-current={page === p.hash ? "page" : undefined}>
-              {p.label}
-            </a>
-          ))}
-        </nav>
-      </header>
-      {error && <p role="alert">{error}</p>}
-      <div hidden={page !== "#runways"}>
-        <RunwayPage ready={ready} />
+    <>
+      <div hidden={page !== "#airport"}>
+        <AirportPage ready={playReady} active={page === "#airport"} loadError={error} />
       </div>
-      <div hidden={page !== "#replicas"}>
-        <ReplayPage ready={ready} active={page === "#replicas"} />
-      </div>
-      <div hidden={page !== "#live"}>
-        <LivePage ready={playReady} active={page === "#live"} />
-      </div>
-    </main>
+      <main hidden={page === "#airport"}>
+        <header>
+          <h1>Airport Simulator</h1>
+          <nav className="tabs" aria-label="Pages">
+            {PAGES.map((p) => (
+              <a key={p.hash} href={p.hash} aria-current={page === p.hash ? "page" : undefined}>
+                {p.label}
+              </a>
+            ))}
+          </nav>
+        </header>
+        {error && <p role="alert">{error}</p>}
+        <div hidden={page !== "#runways"}>
+          <RunwayPage ready={ready} />
+        </div>
+        <div hidden={page !== "#replicas"}>
+          <ReplayPage ready={ready} active={page === "#replicas"} />
+        </div>
+        <div hidden={page !== "#live"}>
+          <LivePage ready={playReady} active={page === "#live"} />
+        </div>
+      </main>
+    </>
   );
 }
 
