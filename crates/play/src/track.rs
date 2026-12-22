@@ -15,9 +15,10 @@ pub const LOOK_DM: i64 = 300;
 /// How far behind and ahead in time that direction is taken from, where the
 /// aircraft is fast enough for that to be further. **Check.**
 pub const LOOK_MS: i64 = 2_500;
-/// A corner sharper than this has no direction from behind it to ahead of
-/// it: the path doubles back there.
-pub const DOUBLING_BACK_DD: i32 = 1_350;
+/// A corner sharper than this, a little over a right angle, turns too
+/// quickly if its direction is taken from behind it to ahead of it: the
+/// path doubles back there. **Check.**
+pub const DOUBLING_BACK_DD: i32 = 1_000;
 /// How long an aircraft takes over a quarter turn from the end of one leg
 /// to the course of the next, or from its course to the heading it is to
 /// stop on; other turns take in proportion. **Check.**
