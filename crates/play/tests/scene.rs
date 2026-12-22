@@ -151,12 +151,15 @@ fn taxi_lines_leave_and_join_runways_at_right_angles() {
     );
 }
 
+/// Spots for each runway that the lanes of the waiting apron reach.
+const SPOTS: usize = 24;
+
 /// Every kind of way a plane takes on the ground of the midfield airport,
 /// with the runway ends and centres it may touch.
 fn midfield_routes(s: &Scene) -> Vec<(String, Vec<Point>, Vec<Point>)> {
     let mut routes = Vec::new();
     let gates = u16::try_from(s.terminals[0].stands.len()).unwrap();
-    let spots = 24;
+    let spots = SPOTS;
     let places = 18;
     for (r, runway) in s.runways.iter().enumerate() {
         let exit = runway.centre;
@@ -232,7 +235,7 @@ fn midfield_routes_keep_to_the_graph_and_off_the_runways() {
         .map(|i| s.terminals[0].stands[i].point)
         .chain(
             (0..s.runways.len())
-                .flat_map(|r| (0..24).map(move |i| (r, i)))
+                .flat_map(|r| (0..SPOTS).map(move |i| (r, i)))
                 .map(|(r, i)| s.spot(r, i).point),
         )
         .collect();
@@ -257,6 +260,27 @@ fn midfield_routes_keep_to_the_graph_and_off_the_runways() {
                 assert!(
                     allowed.iter().any(|a| manhattan(*a, p) <= 225),
                     "{name} is on a runway at {p:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_spot_past_the_lanes_can_be_reached_and_left_at_any_moment() {
+    let s = Scene::of(Preset::MidfieldTerminal);
+    for (r, runway) in s.runways.iter().enumerate() {
+        for i in SPOTS..SPOTS + 40 {
+            let spot = s.spot(r, i);
+            for p in walk(&s.route_to_spot(runway.centre, r, i)) {
+                let from = s.backs_out_to(p, &spot).unwrap_or(p);
+                assert!(from == p || from == spot.access, "spot {i} from {p:?}");
+                let route = s.route_to_gate(from, r, 0, 60);
+                assert!(
+                    route
+                        .windows(2)
+                        .all(|w| w[0].0 == w[1].0 || w[0].1 == w[1].1),
+                    "spot {i} from {p:?}: {route:?}"
                 );
             }
         }

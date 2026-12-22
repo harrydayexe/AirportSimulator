@@ -1,5 +1,6 @@
 //! The card shown for one aircraft the user has chosen, in words.
 
+use airport::command::Emergency;
 use airport::{MS_PER_MINUTE, Ms};
 use serde::{Deserialize, Serialize};
 
@@ -21,15 +22,18 @@ pub struct Card {
     pub delay: String,
     /// Whether it can declare an emergency, or a worse one.
     pub can_declare: bool,
+    /// Whether it can declare the lesser emergency, a pan-pan.
+    pub can_pan_pan: bool,
 }
 
 impl Card {
-    /// The card of `track` at `t`, if it is in the scene then.
+    /// The card of `track` at `t`, if it is in the scene then. It can
+    /// still declare the emergencies in `declarable`.
     ///
     /// # Panics
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
-    pub fn of(track: &Track, scene: &Scene, t: Ms, can_declare: bool) -> Option<Self> {
+    pub fn of(track: &Track, scene: &Scene, t: Ms, declarable: &[Emergency]) -> Option<Self> {
         if track.appears_ms() > t || track.removes_ms.is_some_and(|r| r <= t) {
             return None;
         }
@@ -41,7 +45,8 @@ impl Card {
                 .to_owned(),
             doing: doing(track, scene, phase),
             delay: lateness(track.late_ms(t)),
-            can_declare,
+            can_declare: !declarable.is_empty(),
+            can_pan_pan: declarable.contains(&Emergency::PanPan),
         };
         assert!(!card.doing.is_empty(), "card: {phase:?} has no words");
         assert!(!card.delay.is_empty(), "card: no words for its delay");

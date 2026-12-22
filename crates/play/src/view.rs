@@ -257,6 +257,8 @@ pub struct RunwayState {
     /// What its label says while nothing can use it, such as "09L/27R
     /// closed until 10:15"; otherwise empty.
     pub notice: String,
+    /// Whether the user closed it, and so can reopen it early.
+    pub can_reopen: bool,
 }
 
 /// One terminal's gates.
@@ -336,6 +338,7 @@ impl Airfield {
                     inspection_until_s: r.inspection_until_ms.filter(|&t| t > now).map(seconds),
                     approaches: u32::try_from(r.approaches.len()).unwrap_or(u32::MAX),
                     notice: runway_notice(r, now).unwrap_or_default(),
+                    can_reopen: r.closures.contains(&Reason::Other),
                 })
                 .collect(),
             gates: snapshot.ground.as_ref().map_or_else(Vec::new, |g| {

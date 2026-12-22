@@ -23,7 +23,7 @@ use det::{Fnv1a, Rng, mix};
 use crate::describe::emergency_name;
 use crate::geom::{self, DM_PER_M, Point, Point3, distance, distance3, heading_dd, step};
 use crate::looks::{Shape, livery_of, look_of};
-use crate::scene::{HOLD_LEVEL_DM, HOLD_PERIOD_MS, HOLD_RADIUS_DM, Scene, Stand};
+use crate::scene::{EndGeom, HOLD_LEVEL_DM, HOLD_PERIOD_MS, HOLD_RADIUS_DM, Scene, Stand};
 use crate::track::{Blend, Leg, MAX_SPEED_DM_S, Motion, Phase, Profile, Slot};
 
 /// How long before the time it asked to land an arrival appears at the
@@ -64,6 +64,10 @@ const CLIMB_HEIGHT_DM: i64 = 15_000;
 /// Half the speed at lift-off, 40 m/s, which with the roll's time sets
 /// where on the runway it lifts off.
 const LIFT_OFF_HALF_DM_S: i64 = 400;
+/// The shortest roll of a plane that joins the runway part-way.
+const LEAST_ROLL_DM: i64 = 2_000;
+/// How finely the place it joins at is chosen.
+const JOIN_STEP_DM: i64 = 500;
 /// The delay past which an aircraft is flagged as delayed: 15 minutes.
 pub const DELAYED_MS: Ms = 15 * MS_PER_MINUTE;
 
@@ -1551,12 +1555,7 @@ impl Planner {
         let length = self.scene.runways[end.runway].length_dm;
         let roll = (LIFT_OFF_HALF_DM_S * i64::try_from(roll_ms).expect("small") / 1_000)
             .clamp(1_000, (length - 2_000).max(1_000));
-        let lift_off = step(end.threshold, u32::from(end.heading_dd), roll);
-        let climb_out = self.scene.ray(
-            lift_off,
-            u32::from(end.heading_dd),
-            CLIMB_DM_S * i64::try_from(CLIMB_MS / 1_000).expect("small"),
-        );
+        let mut lift_off = step(end.threshold, u32::from(end.heading_dd), roll);
         let old = self.tracks[&id]
             .legs
             .iter()
@@ -1583,22 +1582,24 @@ impl Planner {
                 until_ms: at + blend_ms,
             }));
             if leg.top_speed() > MAX_SPEED_DM_S {
-                leg = Leg::new(
-                    Phase::TakeOffRoll,
-                    at,
-                    Some(vacated),
-                    Motion::path(
-                        dedup(vec![
-                            ground(flat(p0)),
-                            ground(end.threshold),
-                            ground(lift_off),
-                        ]),
-                        Profile::Speeding,
-                        false,
-                    ),
-                );
+                let points = vec![ground(flat(p0)), ground(end.threshold), ground(lift_off)];
+                leg = roll_along(points, Profile::Speeding, at, vacated);
+            }
+            if leg.top_speed() > MAX_SPEED_DM_S {
+                let (join, off) = joining(flat(p0), &end, roll, length);
+                lift_off = off;
+                let points = vec![ground(flat(p0)), ground(join), ground(off)];
+                leg = roll_along(points.clone(), Profile::Speeding, at, vacated);
+                if leg.top_speed() > MAX_SPEED_DM_S {
+                    leg = roll_along(points, Profile::Even, at, vacated);
+                }
             }
         }
+        let climb_out = self.scene.ray(
+            lift_off,
+            u32::from(end.heading_dd),
+            CLIMB_DM_S * i64::try_from(CLIMB_MS / 1_000).expect("small"),
+        );
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(at);
         track.runway = Some(end.runway);
@@ -1934,6 +1935,36 @@ impl Planner {
             );
         }
     }
+}
+
+/// A take-off along `points` from `at` until `vacated`.
+fn roll_along(points: Vec<Point3>, profile: Profile, at: Ms, vacated: Ms) -> Leg {
+    assert!(points.len() >= 2, "roll_along: nowhere to go");
+    Leg::new(
+        Phase::TakeOffRoll,
+        at,
+        Some(vacated),
+        Motion::path(dedup(points), profile, false),
+    )
+}
+
+/// Where a plane at `from`, cleared to take off from `end` but too far
+/// down its line to reach the threshold in time, joins the runway, which
+/// is `length` long, and where it then lifts off: `roll` along it, or
+/// further if it joins beyond that.
+fn joining(from: Point, end: &EndGeom, roll: i64, length: i64) -> (Point, Point) {
+    let heading = u32::from(end.heading_dd);
+    let furthest = (length - LEAST_ROLL_DM).max(0);
+    let along = (0..=furthest / JOIN_STEP_DM)
+        .map(|k| k * JOIN_STEP_DM)
+        .min_by_key(|&k| distance(from, step(end.threshold, heading, k)))
+        .unwrap_or(0);
+    let off = roll.max(along + LEAST_ROLL_DM).min(length);
+    assert!(off > along, "joining: {} takes off backwards", end.name);
+    (
+        step(end.threshold, heading, along),
+        step(end.threshold, heading, off),
+    )
 }
 
 /// `leg` as a blend's starting plan at `at`: its own finished blend is

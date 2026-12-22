@@ -121,6 +121,7 @@ export interface PlainAirfield {
     inspectionUntilS: number | undefined;
     approaches: number;
     notice: string;
+    canReopen: boolean;
   }[];
   gates: { name: string; open: number; occupied: number[] }[];
   windDirectionDeg: number;
@@ -197,6 +198,7 @@ export function copyAirfield(session: Session): PlainAirfield {
       inspectionUntilS: r.inspectionUntilS,
       approaches: r.approaches,
       notice: r.notice,
+      canReopen: r.canReopen,
     })),
     gates: each(a.gates, (g) => ({ name: g.name, open: g.open, occupied: Array.from(g.occupied) })),
     windDirectionDeg: a.windDirectionDeg,
@@ -266,6 +268,7 @@ export interface PlainCard {
   doing: string;
   delay: string;
   canDeclare: boolean;
+  canPanPan: boolean;
 }
 
 export function copyCard(session: Session, id: number): PlainCard | undefined {
@@ -277,6 +280,7 @@ export function copyCard(session: Session, id: number): PlainCard | undefined {
     doing: c.doing,
     delay: c.delay,
     canDeclare: c.canDeclare,
+    canPanPan: c.canPanPan,
   };
   c.free();
   return plain;

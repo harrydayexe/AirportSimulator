@@ -825,6 +825,8 @@ impl Scene {
 
     /// Where a plane at `from`, on its way into or standing at `spot`, backs
     /// out to before it can taxi on; `None` if it can go straight from here.
+    /// The line of its row goes on past the end of its lane, to spots
+    /// further out than the lanes reach.
     ///
     /// # Panics
     /// If `from` is neither, which would be a bug in the planner.
@@ -833,11 +835,12 @@ impl Scene {
         match &self.ground {
             Ground::Direct => None,
             Ground::Midfield(taxi) => {
+                let on_a_line = taxi.contains(from) || from.1 == spot.access.1;
                 assert!(
-                    taxi.contains(from) || from.0 == spot.point.0,
+                    on_a_line || from.0 == spot.point.0,
                     "backs_out_to: {from:?} is neither on a taxi line nor in its spot"
                 );
-                (!taxi.contains(from)).then_some(spot.access)
+                (!on_a_line).then_some(spot.access)
             }
         }
     }

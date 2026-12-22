@@ -72,6 +72,9 @@ pub struct Card {
     /// Whether it can declare an emergency, or a worse one.
     #[wasm_bindgen(js_name = canDeclare)]
     pub can_declare: bool,
+    /// Whether it can declare the lesser emergency, a pan-pan.
+    #[wasm_bindgen(js_name = canPanPan)]
+    pub can_pan_pan: bool,
 }
 
 impl From<play::card::Card> for Card {
@@ -82,6 +85,7 @@ impl From<play::card::Card> for Card {
             doing: c.doing,
             delay: c.delay,
             can_declare: c.can_declare,
+            can_pan_pan: c.can_pan_pan,
         }
     }
 }
@@ -491,6 +495,9 @@ pub struct RunwayState {
     pub approaches: u32,
     /// What its label says while nothing can use it; otherwise empty.
     pub notice: String,
+    /// Whether the user closed it, and so can reopen it early.
+    #[wasm_bindgen(js_name = canReopen)]
+    pub can_reopen: bool,
 }
 
 /// One terminal's gates.
@@ -566,6 +573,7 @@ impl From<play::view::Airfield> for Airfield {
                     inspection_until_s: r.inspection_until_s,
                     approaches: r.approaches,
                     notice: r.notice,
+                    can_reopen: r.can_reopen,
                 })
                 .collect(),
             gates: a

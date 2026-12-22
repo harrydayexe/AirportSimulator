@@ -1,5 +1,5 @@
 //! P4: the planner invariants M1 to M6 over seeds of a disrupted day on
-//! each preset, sampled every 250 ms of sim time, and forced blends kept
+//! each preset, and of a busy one with a long stop, sampled every 250 ms of sim time, and forced blends kept
 //! rare. `PLAY_MOTION_SEEDS` (a range such as `0..1000`) and
 //! `PLAY_MOTION_HOURS` (24 for whole days) run more, best with
 //! `--release`; `PLAY_MOTION_PRESET` keeps to one preset, by its serde
@@ -14,8 +14,10 @@
 
 use std::collections::BTreeSet;
 
+use airport::command::StopScope;
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
 use play::Preset;
+use play::feed::TrafficLevel;
 use play::geom::{distance3, turn_between};
 use play::motion::FrameColumns;
 use play::session::{Session, SessionOptions};
@@ -151,6 +153,32 @@ fn check_frame(session: &Session, now: &FrameColumns, second_ago: Option<&FrameC
     }
 }
 
+/// Runs `session` to its end, calling `meddle` every minute and checking
+/// every frame.
+fn play_through(session: &mut Session, mut meddle: impl FnMut(&mut Session, Ms)) {
+    let mut ring: Vec<FrameColumns> = vec![FrameColumns::default(); 4];
+    let mut sampled: u64 = 0;
+    let end = hours() * MS_PER_HOUR;
+    let mut t = 0;
+    while t < end {
+        let next = t + MS_PER_MINUTE;
+        session.advance_to(next);
+        meddle(session, next);
+        let mut s = t + STEP_MS;
+        while s <= next {
+            let slot = usize::try_from(sampled % 4).unwrap();
+            let second_ago = std::mem::take(&mut ring[slot]);
+            let mut frame = FrameColumns::default();
+            session.planner().frame(s, &mut frame);
+            check_frame(session, &frame, (sampled >= 4).then_some(&second_ago), s);
+            ring[slot] = frame;
+            sampled += 1;
+            s += STEP_MS;
+        }
+        t = next;
+    }
+}
+
 #[test]
 fn the_planner_invariants_hold_over_disrupted_days() {
     let mut movements = 0;
@@ -164,29 +192,11 @@ fn the_planner_invariants_hold_over_disrupted_days() {
                 ..SessionOptions::default()
             });
             let runway = session.scene().runways[0].name.clone();
-            let mut ring: Vec<FrameColumns> = vec![FrameColumns::default(); 4];
-            let mut sampled: u64 = 0;
-            let end = hours() * MS_PER_HOUR;
-            let mut t = 0;
-            while t < end {
-                let next = t + MS_PER_MINUTE;
-                session.advance_to(next);
-                if next == 90 * MS_PER_MINUTE {
+            play_through(&mut session, |session, at| {
+                if at == 90 * MS_PER_MINUTE {
                     assert!(session.close_runway(&runway, 30).accepted);
                 }
-                let mut s = t + STEP_MS;
-                while s <= next {
-                    let slot = usize::try_from(sampled % 4).unwrap();
-                    let second_ago = std::mem::take(&mut ring[slot]);
-                    let mut frame = FrameColumns::default();
-                    session.planner().frame(s, &mut frame);
-                    check_frame(&session, &frame, (sampled >= 4).then_some(&second_ago), s);
-                    ring[slot] = frame;
-                    sampled += 1;
-                    s += STEP_MS;
-                }
-                t = next;
-            }
+            });
             movements += session.planner().movements();
             forced += session.planner().forced_blends();
             if setting("PLAY_MOTION_VERBOSE").is_some() {
@@ -209,4 +219,32 @@ fn the_planner_invariants_hold_over_disrupted_days() {
         forced * 50 < movements,
         "{forced} forced blends in {movements} movements"
     );
+}
+
+#[test]
+fn the_planner_invariants_hold_when_a_busy_airport_reopens_after_a_long_stop() {
+    for seed in seeds() {
+        for preset in presets() {
+            let mut session = Session::new(SessionOptions {
+                seed,
+                preset,
+                traffic: TrafficLevel::Busy,
+                surprises: SurpriseLevel::Occasional,
+                ..SessionOptions::default()
+            });
+            let terminal = session.scene().terminals[0].name.clone();
+            let gates = u16::try_from(session.scene().terminals[0].stands.len()).unwrap();
+            play_through(&mut session, |session, at| {
+                let result = match at / MS_PER_MINUTE {
+                    70 => session.set_gates(&terminal, 1),
+                    80 => session.ground_stop(StopScope::Departures),
+                    150 => session.lift_ground_stop(),
+                    170 => session.set_gates(&terminal, gates),
+                    _ => return,
+                };
+                assert!(result.accepted, "seed {seed} {preset:?}: {result:?}");
+            });
+            assert!(session.planner().movements() > 0, "seed {seed} {preset:?}");
+        }
+    }
 }

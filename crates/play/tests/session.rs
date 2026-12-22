@@ -1,13 +1,19 @@
 //! P5 and P6: the live session, its slicing, its records and its
 //! surprises.
 
+use std::collections::BTreeMap;
+
 use airport::command::{Emergency, StopScope, Surface, Visibility};
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
 use det::Rng;
 use play::Preset;
 use play::events::{EventKind, EventLine};
+use play::feed::TrafficLevel;
 use play::motion::FrameColumns;
-use play::session::{CommandResult, MAX_TICK_MS, Session, SessionOptions, Speed};
+use play::session::{
+    CommandResult, FIRST_RECORD_FORMAT, MAX_TICK_MS, RECORD_FORMAT, Record, Session,
+    SessionOptions, Speed,
+};
 use play::surprise::{SurpriseKind, SurpriseLevel};
 use play::track::Phase;
 
@@ -182,8 +188,10 @@ fn a_record_from_another_version_raises_an_alert_and_carries_on() {
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].at_s, 1_800);
     assert!(Session::from_record("{}").is_err());
-    record.format = 2;
-    assert!(Session::from_record(&serde_json::to_string(&record).unwrap()).is_err());
+    for format in [0, RECORD_FORMAT + 1] {
+        record.format = format;
+        assert!(Session::from_record(&serde_json::to_string(&record).unwrap()).is_err());
+    }
 }
 
 #[test]
@@ -430,46 +438,144 @@ fn a_trigger_and_its_replay_reach_the_same_fingerprint() {
 
 #[test]
 fn a_trigger_changes_none_of_the_surprises_that_come_later() {
-    let kinds = |triggers: &[SurpriseKind], seed| {
-        let mut session = Session::new(options(
-            seed,
-            Preset::MidfieldTerminal,
-            SurpriseLevel::Frequent,
-        ));
-        session.advance_to(2 * MS_PER_HOUR);
-        let _ = session.events();
-        for &kind in triggers {
-            assert!(
-                session.trigger(kind).accepted || session.airfield().storm_until_s.is_some(),
-                "{kind:?}"
-            );
+    let surprises = |triggers: &[(u64, SurpriseKind)], seed, traffic| {
+        let mut session = Session::new(SessionOptions {
+            traffic,
+            ..options(seed, Preset::MidfieldTerminal, SurpriseLevel::Frequent)
+        });
+        let mut skipped = 0;
+        for &(minute, kind) in triggers {
+            session.advance_to(minute * MS_PER_MINUTE);
+            skipped += surprise_lines(&mut session).len();
+            let _ = session.trigger(kind);
+            let _ = surprise_lines(&mut session);
         }
-        let _ = session.events();
-        let before = session.surprise_counts().0;
-        let mut lines = Vec::new();
-        while session.now_ms() < 14 * MS_PER_HOUR {
+        let mut lines = BTreeMap::new();
+        while session.now_ms() < 12 * MS_PER_HOUR {
             session.skip(30);
             lines.extend(surprise_lines(&mut session).into_iter().map(|e| {
                 let name = e.text.split([':', ' ']).next().unwrap().to_owned();
                 (e.at_s, name)
             }));
         }
-        (session.surprise_counts().0 - before, lines)
+        (session.surprise_counts().0, skipped, lines)
     };
+    let pressed = TRIGGERS.map(|kind| (120, kind));
     for seed in 0..12 {
-        let (drawn, without) = kinds(&[], seed);
-        let (drawn_with, with) = kinds(&TRIGGERS, seed);
-        assert_eq!(drawn, drawn_with, "seed {seed}");
-        assert!(without.len() > 5, "seed {seed}: few surprises");
-        let missing: Vec<_> = without.iter().filter(|l| !with.contains(l)).collect();
-        assert!(
-            missing
-                .iter()
-                .all(|(_, text)| text == "Thunderstorm" || text == "Fog"),
-            "seed {seed}: {missing:?} became something else: {without:?} {with:?}"
-        );
-        assert!(with.iter().all(|l| without.contains(l)), "seed {seed}");
+        for (traffic, triggers) in [
+            (TrafficLevel::Normal, &pressed[..]),
+            (TrafficLevel::Quiet, &[(60, SurpriseKind::Fog)][..]),
+        ] {
+            let (drawn, _, without) = surprises(&[], seed, traffic);
+            let (drawn_with, before, with) = surprises(triggers, seed, traffic);
+            assert_eq!(drawn, drawn_with, "seed {seed}");
+            let shared = with.iter().filter(|(at, _)| without.contains_key(at));
+            let mut same = before;
+            for (at, name) in shared {
+                assert_eq!(without[at], *name, "seed {seed} at {at}");
+                same += 1;
+            }
+            assert!(
+                same + 4 >= without.len(),
+                "seed {seed}: {without:?} {with:?}"
+            );
+        }
     }
+}
+
+/// A record saved by the first version of the record format.
+fn first_format(seed: u64, preset: Preset, level: SurpriseLevel, fingerprint: &str) -> Record {
+    Record {
+        format: FIRST_RECORD_FORMAT,
+        seed,
+        options: options(seed, preset, level),
+        commands: Vec::new(),
+        end_ms: 12 * MS_PER_HOUR,
+        fingerprint: fingerprint.to_owned(),
+    }
+}
+
+#[test]
+fn records_of_the_first_format_still_reach_their_fingerprints() {
+    use Preset::{CloseParallels, ParallelsAndCrossing, SingleRunway};
+    use SurpriseLevel::{Frequent, Occasional};
+    for (seed, preset, level, fingerprint) in [
+        (3, SingleRunway, Frequent, "cc7cf5dd513f5a2a"),
+        (11, ParallelsAndCrossing, Frequent, "6e6c2bec5ba3589f"),
+        (5, CloseParallels, Occasional, "82606e62dbbe3dac"),
+    ] {
+        let record = first_format(seed, preset, level, fingerprint);
+        let mut replay = Session::replaying(record.clone()).unwrap();
+        replay.advance_to(record.end_ms);
+        assert_eq!(replay.fingerprint(), fingerprint, "{preset:?}");
+        assert_eq!(replay.record(), record, "saved again as it was");
+        assert_eq!(Session::new(record.options).record().format, RECORD_FORMAT);
+    }
+}
+
+#[test]
+fn an_emergency_can_only_be_made_worse() {
+    let mut session = Session::new(options(4, Preset::MidfieldTerminal, SurpriseLevel::Off));
+    session.skip(120);
+    for runway in session.scene().runways.clone() {
+        assert!(session.close_runway(&runway.name, 60).accepted);
+    }
+    session.skip(8);
+    let can = |session: &Session, id| {
+        let card = session.card(id).expect("a plane with nowhere to land");
+        (card.can_declare, card.can_pan_pan)
+    };
+    let ids = session.frame().ids.clone();
+    let id = ids.into_iter().find(|&id| can(&session, id).0).unwrap();
+    assert_eq!(can(&session, id), (true, true));
+    assert!(session.declare_emergency(id, Emergency::PanPan).accepted);
+    assert_eq!(can(&session, id), (true, false));
+    assert!(!session.declare_emergency(id, Emergency::PanPan).accepted);
+    assert!(session.declare_emergency(id, Emergency::Mayday).accepted);
+    assert_eq!(can(&session, id), (false, false));
+    assert!(!session.declare_emergency(id, Emergency::Mayday).accepted);
+}
+
+#[test]
+fn only_a_closure_the_user_made_can_be_lifted() {
+    let mut session = Session::new(options(1, Preset::MidfieldTerminal, SurpriseLevel::Off));
+    session.skip(75);
+    let shut = |session: &Session| {
+        let runways = &session.airfield().runways;
+        let closed = runways.iter().find(|r| r.closed_until_s.is_some());
+        closed.map(|r| (r.name.clone(), r.can_reopen))
+    };
+    assert!(session.trigger(SurpriseKind::Incident).accepted);
+    let (runway, can_reopen) = shut(&session).expect("a runway closed");
+    assert!(!can_reopen);
+    let refused = session.open_runway(&runway);
+    assert!(!refused.accepted);
+    assert!(
+        refused
+            .message
+            .starts_with(&format!("{runway} can't be reopened before ")),
+        "{}",
+        refused.message
+    );
+    assert!(session.close_runway(&runway, 60).accepted);
+    assert_eq!(shut(&session), Some((runway.clone(), true)));
+    assert!(session.open_runway(&runway).accepted);
+    assert_eq!(
+        shut(&session),
+        Some((runway, false)),
+        "the incident goes on"
+    );
+}
+
+#[test]
+fn busy_traffic_after_long_skips_takes_off_within_the_speed_limit() {
+    let mut session = Session::new(SessionOptions {
+        traffic: TrafficLevel::Busy,
+        ..options(52, Preset::MidfieldTerminal, SurpriseLevel::Occasional)
+    });
+    session.skip(79);
+    session.skip(180);
+    assert!(session.stats().departed > 0);
 }
 
 #[test]
@@ -667,7 +773,7 @@ fn a_card_says_what_an_aircraft_is_doing_until_it_has_gone() {
         .filter_map(|id| Some((id, session.card(id)?)))
         .find(|(_, card)| card.doing == "Waiting to land" && card.delay.ends_with("min late"));
     let (id, card) = late.expect("a plane kept waiting by the storm");
-    assert!(card.can_declare);
+    assert!(card.can_declare && card.can_pan_pan);
     assert!(session.declare_emergency(id, Emergency::Mayday).accepted);
     assert!(!session.card(id).expect("still there").can_declare);
     session.skip(4 * 60);

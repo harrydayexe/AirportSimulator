@@ -9,14 +9,14 @@ use airport::{Airport, MS_PER_DAY, MS_PER_HOUR, MS_PER_MINUTE, Ms, Output, Snaps
 use serde::{Deserialize, Serialize};
 
 use crate::card::Card;
-use crate::describe::refusal_text;
+use crate::describe::{hour_and_minute, refusal_text};
 use crate::events::{EventKind, EventLine, Severity, line_for, seconds};
 use crate::feed::{Feed, TAG_SCENE, TAG_SURPRISES, TAG_TRIGGERS, TrafficLevel};
 use crate::motion::{FrameColumns, Planner, RosterEntry};
 use crate::preset::Preset;
 use crate::scene::Scene;
 use crate::stats::{History, SAMPLE_MS, Stats, Tally};
-use crate::surprise::{Fired, SurpriseKind, SurpriseLevel, Surprises, refusal};
+use crate::surprise::{Draws, Fired, SurpriseKind, SurpriseLevel, Surprises, refusal};
 use crate::view::{Airfield, Layout, WeatherEnds};
 
 /// The longest real time one tick counts, so a tab back from the
@@ -29,8 +29,11 @@ pub const MAX_SESSION_MS: Ms = 365 * MS_PER_DAY;
 pub const MAX_SKIP_MINUTES: u16 = 24 * 60;
 /// Most event lines kept between reads.
 pub const EVENTS_KEPT: usize = 1_000;
-/// The record format this version writes and reads.
-pub const RECORD_FORMAT: u32 = 1;
+/// The record format of new sessions.
+pub const RECORD_FORMAT: u32 = 2;
+/// The first record format, whose sessions still replay as they were
+/// played: their surprises draw all their details from one stream.
+pub const FIRST_RECORD_FORMAT: u32 = 1;
 
 /// How fast sim time runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -144,7 +147,8 @@ pub fn clock_text_at(ms: Ms) -> String {
 /// A saved session: enough to replay it exactly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
-    /// The record format, [`RECORD_FORMAT`].
+    /// The record format: [`RECORD_FORMAT`], or [`FIRST_RECORD_FORMAT`] for
+    /// a session that replays an old record.
     pub format: u32,
     /// The session's seed, also in `options`.
     pub seed: u64,
@@ -211,6 +215,7 @@ pub struct Session {
     planner: Planner,
     feed: Feed,
     surprises: Surprises,
+    format: u32,
     speed: Speed,
     now: Ms,
     log: Vec<Logged>,
@@ -264,6 +269,14 @@ impl Session {
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn new(options: SessionOptions) -> Self {
+        Self::of_format(options, RECORD_FORMAT)
+    }
+
+    fn of_format(options: SessionOptions, format: u32) -> Self {
+        assert!(
+            (FIRST_RECORD_FORMAT..=RECORD_FORMAT).contains(&format),
+            "session: format {format}"
+        );
         let config = options.preset.config();
         let scene = Scene::of(options.preset);
         let modes = config.runways.iter().map(|r| r.mode).collect();
@@ -282,7 +295,13 @@ impl Session {
                 det::mix(options.seed, TAG_SURPRISES),
                 det::mix(options.seed, TAG_TRIGGERS),
                 options.surprises,
+                if format == FIRST_RECORD_FORMAT {
+                    Draws::Together
+                } else {
+                    Draws::Apart
+                },
             ),
+            format,
             speed: options.speed,
             airport,
             planner,
@@ -324,9 +343,9 @@ impl Session {
     /// If the record is not of this format, its commands are out of order
     /// or past its end, or one is not a command the user's methods give.
     pub fn replaying(record: Record) -> Result<Self, RecordError> {
-        if record.format != RECORD_FORMAT {
+        if !(FIRST_RECORD_FORMAT..=RECORD_FORMAT).contains(&record.format) {
             return Err(RecordError(format!(
-                "record format {} is not {RECORD_FORMAT}",
+                "record format {} is not {FIRST_RECORD_FORMAT} to {RECORD_FORMAT}",
                 record.format
             )));
         }
@@ -342,7 +361,7 @@ impl Session {
                 "the commands are out of order or past the end".to_owned(),
             ));
         }
-        let mut session = Self::new(record.options);
+        let mut session = Self::of_format(record.options, record.format);
         if let Some(reason) = record
             .commands
             .iter()
@@ -832,7 +851,7 @@ impl Session {
     #[must_use]
     pub fn record(&self) -> Record {
         let record = Record {
-            format: RECORD_FORMAT,
+            format: self.format,
             seed: self.options.seed,
             options: self.options,
             commands: self.log.clone(),
@@ -906,13 +925,21 @@ impl Session {
     #[must_use]
     pub fn card(&self, aircraft_id: u32) -> Option<Card> {
         let track = self.planner.tracks().get(&aircraft_id)?;
-        let can_declare = self
-            .airport
-            .snapshot()
-            .queue
-            .iter()
-            .any(|f| f.flight == track.flight && f.emergency != Some(Emergency::Mayday));
-        Card::of(track, self.planner.scene(), self.now, can_declare)
+        let declarable = self.declarable(&track.flight).unwrap_or(&[]);
+        Card::of(track, self.planner.scene(), self.now, declarable)
+    }
+
+    /// The emergencies `flight` can still declare, if it is waiting in the
+    /// queue: none it has already declared, nor a lesser one.
+    fn declarable(&self, flight: &str) -> Option<&'static [Emergency]> {
+        assert!(!flight.is_empty(), "declarable: no flight");
+        let snapshot = self.airport.snapshot();
+        let waiting = snapshot.queue.iter().find(|f| f.flight == flight)?;
+        Some(match waiting.emergency {
+            None => &[Emergency::PanPan, Emergency::Mayday],
+            Some(Emergency::PanPan) => &[Emergency::Mayday],
+            Some(Emergency::Mayday) => &[],
+        })
     }
 
     /// The stats panel.
@@ -940,8 +967,17 @@ impl Session {
         })
     }
 
-    /// Lifts the user's closure of `runway`.
+    /// Lifts the user's closure of `runway`. Refused if the user has not
+    /// closed it: an incident ends by itself.
     pub fn open_runway(&mut self, runway: &str) -> CommandResult {
+        let snapshot = self.airport.snapshot();
+        let known = snapshot.runways.iter().find(|r| r.name == runway);
+        if let Some(state) = known.filter(|r| !r.closures.contains(&Reason::Other)) {
+            return CommandResult::refused(&match state.reopens_ms {
+                Some(at) => format!("{runway} can't be reopened before {}", hour_and_minute(at)),
+                None => format!("{runway} is not closed"),
+            });
+        }
         self.user(Command::OpenRunway {
             runway: runway.to_owned(),
             reason: Reason::Other,
@@ -1018,14 +1054,11 @@ impl Session {
         let Some(flight) = self.planner.flight_of(aircraft_id).map(str::to_owned) else {
             return CommandResult::refused("no such aircraft");
         };
-        let waiting = self
-            .airport
-            .snapshot()
-            .queue
-            .iter()
-            .any(|f| f.flight == flight);
-        if !waiting {
+        let Some(declarable) = self.declarable(&flight) else {
             return CommandResult::refused("only a flight waiting in the queue can declare");
+        };
+        if !declarable.contains(&kind) {
+            return CommandResult::refused(&format!("{flight} has already declared an emergency"));
         }
         self.user(Command::DeclareEmergency { flight, kind })
     }
