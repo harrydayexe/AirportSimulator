@@ -7,17 +7,20 @@ export function PlaneCard({
   ref,
   id,
   card,
+  adrift,
   command,
   onClose,
 }: {
   ref: Ref<HTMLDivElement>;
   id: number;
   card: PlainCard;
+  /** Whether there is no scene to place it in. */
+  adrift: boolean;
   command: (run: (session: Session) => CommandResult) => void;
   onClose: () => void;
 }) {
   return (
-    <div ref={ref} className="card plane-card" role="group" aria-label={`Flight ${card.flight}`}>
+    <div ref={ref} className={adrift ? "card plane-card adrift" : "card plane-card"} role="group" aria-label={`Flight ${card.flight}`}>
       <div className="plane-title">
         <strong>{card.flight}</strong>
         <span className="sub">{card.aircraft}</span>
@@ -29,9 +32,11 @@ export function PlaneCard({
       <div className="sub">{card.delay}</div>
       {card.canDeclare && (
         <div className="buttons">
-          <button type="button" onClick={() => command((s) => s.declareEmergency(id, Emergency.PanPan))}>
-            Pan-pan
-          </button>
+          {card.canPanPan && (
+            <button type="button" onClick={() => command((s) => s.declareEmergency(id, Emergency.PanPan))}>
+              Pan-pan
+            </button>
+          )}
           <button type="button" onClick={() => command((s) => s.declareEmergency(id, Emergency.Mayday))}>
             Mayday
           </button>

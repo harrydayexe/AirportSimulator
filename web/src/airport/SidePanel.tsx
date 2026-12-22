@@ -10,15 +10,18 @@ const SAMPLES = 72;
 export function SidePanel({
   panel,
   history,
+  visible,
   selected,
   onSelect,
 }: {
   panel: Panel;
   history: PlainHistory | undefined;
+  /** The planes in the scene now. */
+  visible: Uint32Array;
   selected: number | undefined;
   onSelect: (id: number | undefined) => void;
 }) {
-  const aircraft = panel.aircraft.toSorted((a, b) => a[1].localeCompare(b[1]));
+  const aircraft = panel.aircraft.filter(([id]) => visible.includes(id)).sort((a, b) => a[1].localeCompare(b[1]));
   return (
     <aside className="card side-panel" aria-label="How the airport is doing">
       <RecoveryChart history={history} samples={SAMPLES} />

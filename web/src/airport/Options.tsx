@@ -11,6 +11,7 @@ export function Options({
   layout,
   airfield,
   start,
+  level,
   command,
   onStart,
 }: {
@@ -19,12 +20,14 @@ export function Options({
   airfield: PlainAirfield;
   /** What a new session starts from. */
   start: Start;
+  /** How often surprises come now. */
+  level: SurpriseLevel;
   command: (run: (session: Session) => CommandResult) => void;
   onStart: (start: Start) => void;
 }) {
   const [seedText, setSeedText] = useState(String(start.seed));
   const [traffic, setTraffic] = useState<number>(start.traffic);
-  const [surprises, setSurprises] = useState<number>(() => session.live.current?.session.surpriseLevel() ?? start.surprises);
+  const [surprises, setSurprises] = useState<number>(level);
   const seed = parseSeed(seedText);
 
   return (
@@ -74,13 +77,14 @@ export function Options({
           New session
         </button>
       </form>
-      <button type="button" onClick={session.exportRecord}>
+      <button type="button" disabled={session.stopped !== undefined} onClick={session.exportRecord}>
         Export record
       </button>
       <label>
         Import record
         <input
           type="file"
+          disabled={session.stopped !== undefined}
           accept="application/json,.json"
           onChange={(e) => {
             const file = e.target.files?.[0];

@@ -66,6 +66,8 @@ export interface Live {
   frame: Frame;
   events: Event[];
   logged: string[];
+  /** Whether the simulation has stopped, after which `session` can't be used. */
+  stopped: boolean;
 }
 
 /** What became of a command, copied out of wasm. */
@@ -80,6 +82,7 @@ export interface Panel {
   stats: PlainStats;
   events: Event[];
   aircraft: [number, string][];
+  surprises: SurpriseLevel;
 }
 
 export interface SessionHandle {
@@ -112,6 +115,7 @@ function open(session: Session, seed: string): Live {
     frame: copyFrame(session),
     events: [],
     logged: [],
+    stopped: false,
   };
 }
 
@@ -121,8 +125,12 @@ function panelOf(live: Live): Panel {
     stats: copyStats(live.session),
     events: live.events,
     aircraft: Array.from(live.roster, ([id, a]) => [id, a.flight]),
+    surprises: live.session.surpriseLevel(),
   };
 }
+
+/** Whether `e` came from a panic, not from an error the session returned. */
+const isTrap = (e: unknown) => e instanceof WebAssembly.RuntimeError;
 
 /** Moves `live` on by `elapsedMs` of real time and stores what changed. */
 function advance(live: Live, elapsedMs: number): void {
@@ -170,9 +178,10 @@ export function useSession({
   const stoppedRef = useRef(false);
 
   /** A panic in WebAssembly traps, and the instance cannot be used again. */
-  const stop = useCallback((e: unknown) => {
+  const stop = useCallback((e: unknown, seed = liveRef.current?.seed ?? "?") => {
     stoppedRef.current = true;
-    setStopped(`Simulation stopped (seed ${liveRef.current?.seed ?? "?"}): ${String(e)}`);
+    if (liveRef.current) liveRef.current.stopped = true;
+    setStopped(`Simulation stopped (seed ${seed}): ${String(e)}`);
   }, []);
 
   const adopt = useCallback((session: Session, seed: string) => {
@@ -202,13 +211,13 @@ export function useSession({
         const session = new Session(options);
         if (from.skipMinutes > 0) session.skip(from.skipMinutes);
         adopt(session, String(from.seed));
-      } catch (e: unknown) {
-        setError(String(e));
-      } finally {
         options.free();
+      } catch (e: unknown) {
+        if (isTrap(e)) stop(e, String(from.seed));
+        else setError(String(e));
       }
     },
-    [adopt],
+    [adopt, stop],
   );
 
   useEffect(() => {
@@ -255,8 +264,10 @@ export function useSession({
   }, [active, stop]);
 
   const setSpeed = useCallback((to: Speed) => {
+    const live = liveRef.current;
+    if (!live || live.stopped) return;
     setSpeedState(to);
-    liveRef.current?.session.setSpeed(to);
+    live.session.setSpeed(to);
   }, []);
 
   const command = useCallback(
@@ -279,7 +290,7 @@ export function useSession({
 
   const exportRecord = useCallback(() => {
     const live = liveRef.current;
-    if (!live) return;
+    if (!live || live.stopped) return;
     const blob = new Blob([live.session.record()], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -292,13 +303,15 @@ export function useSession({
     async (file: File) => {
       const text = await file.text();
       if (stoppedRef.current) return;
+      const seed = /"seed"\s*:\s*(\d+)/.exec(text)?.[1] ?? "?";
       try {
-        adopt(Session.fromRecord(text), /"seed"\s*:\s*(\d+)/.exec(text)?.[1] ?? "?");
+        adopt(Session.fromRecord(text), seed);
       } catch (e: unknown) {
-        setError(`Not a record: ${String(e)}`);
+        if (isTrap(e)) stop(e, seed);
+        else setError(`Not a record: ${String(e)}`);
       }
     },
-    [adopt],
+    [adopt, stop],
   );
 
   const copyLog = useCallback(() => {

@@ -57,12 +57,17 @@ export function DisruptionBar({
             )}
           </Popover>
         )}
-        {closed.map((r) => (
-          <button key={r.name} type="button" aria-pressed="true" onClick={() => command((s) => s.openRunway(r.name))}>
-            Reopen {r.name}
-            <Until atS={r.closedUntilS} />
-          </button>
-        ))}
+        {closed.map((r) =>
+          r.canReopen ? (
+            <button key={r.name} type="button" onClick={() => command((s) => s.openRunway(r.name))}>
+              Reopen {r.name}
+            </button>
+          ) : (
+            <span key={r.name} className="shut">
+              {r.notice}
+            </span>
+          ),
+        )}
         <button
           type="button"
           aria-pressed={stopped}

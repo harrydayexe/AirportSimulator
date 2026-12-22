@@ -125,7 +125,7 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
         <button type="submit" disabled={!ready || seed === undefined || stopped !== undefined}>
           New session
         </button>
-        <button type="button" onClick={session.exportRecord} disabled={!layout}>
+        <button type="button" onClick={session.exportRecord} disabled={!layout || session.stopped !== undefined}>
           Export record
         </button>
         <label>

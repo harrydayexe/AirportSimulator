@@ -737,7 +737,6 @@ th {
   z-index: 1;
   grid-area: 3 / 1;
   display: flex;
-  flex-wrap: wrap-reverse;
   align-items: end;
   justify-content: space-between;
   gap: 12px;
@@ -828,6 +827,7 @@ th {
 }
 .disruptions {
   flex: 1 1 420px;
+  min-width: 0;
   display: grid;
   justify-items: start;
   gap: 8px;
@@ -847,6 +847,11 @@ th {
 }
 .disruptions .refusal:empty {
   display: none;
+}
+.disruptions .shut {
+  align-self: center;
+  padding: 0 6px;
+  font-weight: 600;
 }
 .disruptions .until {
   margin-left: 6px;
@@ -895,6 +900,11 @@ th {
   width: 250px;
   padding: 10px 12px;
 }
+.plane-card.adrift {
+  top: auto;
+  bottom: 170px;
+  left: 12px;
+}
 .plane-card .plane-title {
   display: flex;
   align-items: baseline;
@@ -906,7 +916,8 @@ th {
 }
 .airspace {
   position: relative;
-  width: 312px;
+  flex: 0 1 312px;
+  min-width: 190px;
   height: 126px;
   margin: 0 0 0 auto;
   padding: 6px;

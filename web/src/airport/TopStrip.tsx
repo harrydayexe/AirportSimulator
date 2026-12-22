@@ -40,10 +40,10 @@ export function TopStrip({
           </svg>
         }
       >
-        {() => (
+        {(close) => (
           <nav className="page-menu" aria-label="Pages">
             {PAGES.filter((p) => p.hash !== "#airport").map((p) => (
-              <a key={p.hash} href={p.hash}>
+              <a key={p.hash} href={p.hash} onClick={close}>
                 {p.label}
               </a>
             ))}
