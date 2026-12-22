@@ -1,11 +1,26 @@
 // The airport page: the scene, and the controls laid over it. It only draws:
 // every position, time, rule and word of status comes from the session.
-import { useEffect, useRef } from "react";
-import { Preset, Speed } from "../wasm/airport_play_wasm.js";
-import { PAGES } from "../pages";
-import { DEFAULT_START, type Start, useSession } from "../useSession";
+import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type CommandResult,
+  EventKind,
+  Preset,
+  type Session,
+  Severity,
+  Speed,
+  SurpriseKind,
+} from "../wasm/airport_play_wasm.js";
+import { type PlainCard, copyCard } from "../live";
+import { DEFAULT_START, type Live, type Start, useSession } from "../useSession";
 import type { View } from "./camera";
+import { DisruptionBar } from "./DisruptionBar";
+import { Options } from "./Options";
+import { PlaneCard } from "./PlaneCard";
+import { nearest } from "./pick";
+import { Popover } from "./Popover";
 import { AirportScene } from "./scene";
+import { SidePanel } from "./SidePanel";
+import { TopStrip } from "./TopStrip";
 
 /** A busy airport from the first frame. */
 const START: Start = {
@@ -21,6 +36,14 @@ const VIEWS: [View, string][] = [
   ["runway", "Runway"],
 ];
 
+const MESSAGE_MS = 6_000;
+/** A press that moves further than this drags the view. */
+const CLICK_PIXELS = 5;
+const PAN_PIXELS = 80;
+const ZOOM_STEP = 1.25;
+const CARD_GAP = 18;
+const WIDE_ENOUGH = "(min-width: 1024px)";
+
 export function AirportPage({
   ready,
   active,
@@ -30,74 +53,275 @@ export function AirportPage({
   active: boolean;
   loadError: string | undefined;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<AirportScene | undefined>(undefined);
-  const { live, layout, airfield, panel, stopped, error } = useSession({
+  const selectedRef = useRef<number | undefined>(undefined);
+  const pressRef = useRef<{ x: number; y: number } | undefined>(undefined);
+  const maydaySinceRef = useRef<number | undefined>(undefined);
+  const resumeRef = useRef<Speed>(START.speed);
+  const [start, setStart] = useState(START);
+  const [selected, setSelected] = useState<number | undefined>();
+  const [card, setCard] = useState<PlainCard | undefined>();
+  const [message, setMessage] = useState<string | undefined>();
+  const [panelOpen, setPanelOpen] = useState(() => window.matchMedia(WIDE_ENOUGH).matches);
+
+  const select = useCallback((id: number | undefined, live: Live | undefined) => {
+    selectedRef.current = id;
+    const found = live && id !== undefined ? copyCard(live.session, id) : undefined;
+    if (!found) selectedRef.current = undefined;
+    setSelected(selectedRef.current);
+    setCard(found);
+    sceneRef.current?.select(selectedRef.current);
+  }, []);
+
+  /** Selects the plane whose mayday the user asked for, once its event is in. */
+  const followMayday = (live: Live) => {
+    const since = maydaySinceRef.current;
+    if (since === undefined) return;
+    const flight = live.events.find((e) => e.kind === EventKind.Emergency && e.atS >= since)?.flight;
+    const id = Array.from(live.roster).find(([, a]) => a.flight === flight)?.[0];
+    if (flight === undefined || id === undefined) return;
+    maydaySinceRef.current = undefined;
+    select(id, live);
+  };
+
+  const placeCard = (scene: AirportScene, { frame }: Live) => {
+    const [canvas, element] = [canvasRef.current, cardRef.current];
+    const row = selectedRef.current === undefined ? -1 : frame.ids.indexOf(selectedRef.current);
+    if (!canvas || !element || row < 0) return;
+    const { x, y } = scene.pixelOf(frame, row);
+    const { top, right, bottom, left } = scene.insets;
+    const [w, h] = [element.offsetWidth, element.offsetHeight];
+    const beside = x + CARD_GAP + w > canvas.clientWidth - right ? x - CARD_GAP - w : x + CARD_GAP;
+    const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(high, v));
+    const at = {
+      x: clamp(beside, left + 12, canvas.clientWidth - right - w - 12),
+      y: clamp(y - h / 2, top + 12, canvas.clientHeight - bottom - h - 12),
+    };
+    element.style.transform = `translate(${at.x}px, ${at.y}px)`;
+  };
+
+  const session = useSession({
     ready,
     active,
     defaults: START,
-    onFrame: ({ frame, roster }) => sceneRef.current?.update(frame, roster),
+    onFrame: (live) => {
+      const scene = sceneRef.current;
+      if (!scene) return;
+      scene.update(live.frame, live.roster);
+      placeCard(scene, live);
+    },
+    onPanel: (live) => {
+      followMayday(live);
+      if (selectedRef.current !== undefined) select(selectedRef.current, live);
+    },
   });
+  const { live, layout, airfield, panel, history, speed, stopped, error } = session;
   const problem = loadError ?? stopped ?? error;
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !layout) return;
+    const [canvas, root] = [canvasRef.current, rootRef.current];
+    if (!canvas || !root || !layout) return;
     const scene = new AirportScene(canvas, layout);
     if (live.current) scene.setAirfield(live.current.airfield);
     sceneRef.current = scene;
-    const watcher = new ResizeObserver(() => scene.resize());
+    select(undefined, undefined);
+    const fit = () => {
+      scene.setInsets(insetsOf(root));
+      scene.resize();
+    };
+    const watcher = new ResizeObserver(fit);
     watcher.observe(canvas);
+    for (const element of root.querySelectorAll("[data-covers]")) watcher.observe(element);
     return () => {
       watcher.disconnect();
       sceneRef.current = undefined;
       scene.dispose();
     };
-  }, [layout, live]);
+  }, [layout, live, select]);
 
   useEffect(() => {
     if (airfield) sceneRef.current?.setAirfield(airfield);
   }, [airfield]);
 
+  useEffect(() => {
+    if (message === undefined) return;
+    const timer = setTimeout(() => setMessage(undefined), MESSAGE_MS);
+    return () => clearTimeout(timer);
+  }, [message]);
+
+  /** Runs a command, and says why if it was refused. */
+  const command = (run: (s: Session) => CommandResult): boolean => {
+    const outcome = session.command(run);
+    setMessage(outcome && !outcome.accepted ? outcome.message : undefined);
+    return outcome?.accepted ?? false;
+  };
+
+  const mayday = () => {
+    const now = live.current?.session.nowS();
+    if (command((s) => s.trigger(SurpriseKind.Mayday))) maydaySinceRef.current = now;
+  };
+
+  const changeSpeed = (to: Speed) => {
+    if (to !== Speed.Paused) resumeRef.current = to;
+    session.setSpeed(to);
+  };
+  const togglePause = () => changeSpeed(speed === Speed.Paused ? resumeRef.current : Speed.Paused);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      const inControl = (e.target as Element).closest?.("button, input, select, a, summary");
+      if (e.key === " " && !inControl) {
+        e.preventDefault();
+        togglePause();
+      }
+      if (e.key === "Escape") select(undefined, undefined);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const release = (e: PointerEvent<HTMLCanvasElement>) => {
+    const press = pressRef.current;
+    pressRef.current = undefined;
+    const scene = sceneRef.current;
+    if (!press || !scene || !live.current) return;
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > CLICK_PIXELS) return;
+    const { frame } = live.current;
+    const box = e.currentTarget.getBoundingClientRect();
+    const row = nearest(
+      frame.ids.length,
+      (i) => scene.pixelOf(frame, i),
+      e.clientX - box.left,
+      e.clientY - box.top,
+    );
+    select(row === undefined ? undefined : frame.ids[row], live.current);
+  };
+
+  const steer = (e: KeyboardEvent) => {
+    const move = MOVES[e.key];
+    if (!move) return;
+    e.preventDefault();
+    sceneRef.current?.nudge(...move);
+  };
+
+  const lastAlert = panel?.events.find((e) => e.severity === Severity.Alert)?.text;
+
   return (
-    <div className="airport">
-      <canvas ref={canvasRef} className="scene" />
-      <div className="top-strip">
-        <PageMenu />
-        <strong className="clock">{panel?.clock ?? "--:--"}</strong>
-        <div className="buttons" role="group" aria-label="View">
-          {VIEWS.map(([view, label]) => (
-            <button key={view} type="button" onClick={() => sceneRef.current?.setView(view)}>
-              {label}
+    <div
+      ref={rootRef}
+      className="airport"
+      onMouseDown={(e) => {
+        if ((e.target as Element).closest("button")) e.preventDefault();
+      }}
+    >
+      <canvas
+        ref={canvasRef}
+        className="scene"
+        tabIndex={0}
+        role="img"
+        aria-label="The airport from above. Arrow keys move the view, plus and minus zoom."
+        onKeyDown={steer}
+        onPointerDown={(e) => {
+          pressRef.current = e.isPrimary ? { x: e.clientX, y: e.clientY } : undefined;
+        }}
+        onPointerUp={release}
+      />
+      {selected !== undefined && card && (
+        <PlaneCard ref={cardRef} id={selected} card={card} command={command} onClose={() => select(undefined, undefined)} />
+      )}
+      <div className="overlay">
+        <div className="top" data-covers="top">
+          <TopStrip clock={panel?.clock} airfield={airfield} speed={speed} onSpeed={changeSpeed} onPause={togglePause}>
+            <div className="buttons" role="group" aria-label="View">
+              {VIEWS.map(([view, label]) => (
+                <button key={view} type="button" onClick={() => sceneRef.current?.setView(view)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button type="button" aria-pressed={panelOpen} onClick={() => setPanelOpen(!panelOpen)}>
+              Panel
             </button>
-          ))}
+            {layout && airfield && (
+              <Popover side="below" align="end" label="Options">
+                {(close) => (
+                  <Options
+                    session={session}
+                    layout={layout}
+                    airfield={airfield}
+                    start={start}
+                    command={command}
+                    onStart={(from) => {
+                      const next = { ...from, speed: speed === Speed.Paused ? resumeRef.current : speed };
+                      setStart(next);
+                      session.start(next);
+                      close();
+                    }}
+                  />
+                )}
+              </Popover>
+            )}
+          </TopStrip>
+          {problem && (
+            <p className="card notice" role="alert">
+              {problem}
+              {stopped && (
+                <>
+                  {" "}
+                  Reload the page to start afresh.{" "}
+                  <button type="button" onClick={session.copyLog}>
+                    Copy command log
+                  </button>
+                </>
+              )}
+            </p>
+          )}
+        </div>
+        <div className="side" data-covers="right">
+          {panelOpen && panel && (
+            <SidePanel
+              panel={panel}
+              history={history}
+              selected={selected}
+              onSelect={(id) => select(id, live.current)}
+            />
+          )}
+        </div>
+        <div className="bottom" data-covers="bottom">
+          <DisruptionBar airfield={airfield} message={message} command={command} onMayday={mayday} />
         </div>
       </div>
-      {problem && (
-        <p className="notice" role="alert">
-          {problem}
-        </p>
-      )}
+      <p className="visually-hidden" role="log" aria-live="assertive">
+        {lastAlert}
+      </p>
     </div>
   );
 }
 
-/** Links to the other pages. */
-function PageMenu() {
-  return (
-    <details className="page-menu">
-      <summary aria-label="Other pages">
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-          <path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-        </svg>
-      </summary>
-      <nav aria-label="Pages">
-        {PAGES.filter((p) => p.hash !== "#airport").map((p) => (
-          <a key={p.hash} href={p.hash}>
-            {p.label}
-          </a>
-        ))}
-      </nav>
-    </details>
-  );
+/** What the arrow, plus and minus keys do to the view: pixels right and up, and how much closer. */
+const MOVES: Record<string, [number, number, number]> = {
+  ArrowLeft: [-PAN_PIXELS, 0, 1],
+  ArrowRight: [PAN_PIXELS, 0, 1],
+  ArrowUp: [0, PAN_PIXELS, 1],
+  ArrowDown: [0, -PAN_PIXELS, 1],
+  "+": [0, 0, ZOOM_STEP],
+  "=": [0, 0, ZOOM_STEP],
+  "-": [0, 0, 1 / ZOOM_STEP],
+};
+
+/** How much of the page's edges the controls cover. */
+function insetsOf(root: HTMLElement) {
+  const page = root.getBoundingClientRect();
+  const of = (edge: string) => root.querySelector(`[data-covers="${edge}"]`)?.getBoundingClientRect();
+  const [top, right, bottom] = [of("top"), of("right"), of("bottom")];
+  return {
+    top: top ? top.bottom - page.top : 0,
+    right: right && right.width > 0 ? page.right - right.left : 0,
+    bottom: bottom ? page.bottom - bottom.top : 0,
+    left: 0,
+  };
 }

@@ -553,18 +553,62 @@ th {
 .stats.compact dd {
   font-size: 16px;
 }
-.history {
+.recovery {
+  display: grid;
+  gap: 8px;
   margin: 0;
   font-size: 12px;
+}
+.recovery figcaption,
+.recovery .series,
+.recovery .axis {
+  display: flex;
+  justify-content: space-between;
+}
+.recovery figcaption strong {
+  font-size: 14px;
+}
+.recovery .series,
+.recovery .axis {
   color: var(--text-secondary);
 }
-.history svg {
+.recovery .series strong {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.recovery svg {
   display: block;
-  max-width: 100%;
-  height: auto;
-  background: var(--surface-1);
-  border: 1px solid var(--grid);
-  border-radius: 8px;
+  width: 100%;
+  overflow: visible;
+}
+.recovery polyline {
+  fill: none;
+  stroke: var(--series-1);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.recovery circle {
+  fill: var(--series-1);
+  stroke: var(--surface-1);
+  stroke-width: 2;
+}
+.recovery .base {
+  stroke: var(--grid);
+}
+.recovery .mark {
+  stroke: var(--text-secondary);
+  stroke-dasharray: 3 3;
+}
+.recovery .hair {
+  stroke: var(--text-primary);
+}
+.recovery .marks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.recovery .table-scroll {
+  max-height: 180px;
 }
 .commands {
   display: grid;
@@ -614,9 +658,18 @@ th {
   border-radius: 8px;
 }
 
-/* The airport page: a scene filling the window, with controls over it. */
+/* The airport page: a scene filling the window, with controls over it. The
+   controls share one grid, so they wrap and shrink but never overlap. */
 [hidden] {
   display: none !important;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 .airport {
   position: fixed;
@@ -624,87 +677,224 @@ th {
   overflow: hidden;
   background: #b7c79c;
 }
-.airport .card,
-.top-strip {
-  background: var(--surface-1);
-  border-radius: 10px;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 6px 20px rgb(0 0 0 / 10%);
-}
-.top-strip {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-height: 48px;
-  padding: 6px 12px;
-}
-.airport .clock {
-  font-size: 20px;
-  font-variant-numeric: tabular-nums;
-}
-.page-menu {
-  position: relative;
-}
-.page-menu summary {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 6px;
-  cursor: pointer;
-  list-style: none;
-}
-.page-menu summary::-webkit-details-marker {
-  display: none;
-}
-.page-menu nav {
-  position: absolute;
-  top: 44px;
-  left: -6px;
-  z-index: 5;
-  display: grid;
-  min-width: 170px;
-  padding: 6px;
-  background: var(--surface-1);
-  border-radius: 10px;
-  box-shadow: 0 6px 20px rgb(0 0 0 / 20%);
-}
-.page-menu nav a {
-  padding: 8px 10px;
-  border-radius: 6px;
-  color: var(--text-primary);
-  text-decoration: none;
-}
-.page-menu nav a:hover,
-.page-menu summary:hover {
-  background: var(--surface-2);
-}
-.airport :focus-visible {
-  outline: 3px solid var(--series-1);
-  outline-offset: 2px;
-}
-.airport .notice {
-  position: absolute;
-  top: 72px;
-  left: 50%;
-  z-index: 6;
-  max-width: 60ch;
-  margin: 0;
-  padding: 10px 14px;
-  transform: translateX(-50%);
-  background: var(--surface-1);
-  border: 2px solid var(--status-critical);
-  border-radius: 10px;
-}
 .airport .scene {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
   touch-action: none;
 }
+.airport .card {
+  background: var(--surface-1);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 6px 20px rgb(0 0 0 / 10%);
+}
+.airport .sub {
+  color: var(--text-secondary);
+}
+.airport button {
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+.airport button[aria-pressed="true"] {
+  background: var(--series-1);
+  border-color: var(--series-1);
+  color: #fff;
+}
+.airport :focus-visible {
+  outline: 3px solid var(--series-1);
+  outline-offset: 2px;
+}
+.airport .scene:focus-visible {
+  outline-offset: -4px;
+}
 .airport .buttons {
   display: flex;
   gap: 4px;
+}
+.overlay {
+  position: absolute;
+  inset: 12px;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) auto;
+  gap: 12px;
+  pointer-events: none;
+}
+.overlay .card {
+  pointer-events: auto;
+}
+.overlay .top {
+  z-index: 3;
+  grid-column: 1 / -1;
+}
+.overlay .side {
+  z-index: 2;
+  grid-area: 2 / 2 / -1 / 3;
+  min-height: 0;
+}
+.overlay .bottom {
+  z-index: 1;
+  grid-area: 3 / 1;
+}
+.top-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 8px 12px;
+}
+.top-strip .clock {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.top-strip .headline {
+  flex: 1 1 220px;
+}
+.top-strip .fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.airport .notice {
+  margin: 12px auto 0;
+  padding: 10px 14px;
+  max-width: 70ch;
+  border: 2px solid var(--status-critical);
+}
+.popover {
+  position: relative;
+}
+.popover-box {
+  position: absolute;
+  z-index: 4;
+  padding: 10px;
+  background: var(--surface-1);
+  border: 1px solid var(--grid);
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 24%);
+}
+.popover-box.below {
+  top: calc(100% + 10px);
+}
+.popover-box.above {
+  bottom: calc(100% + 10px);
+}
+.popover-box.start {
+  left: 0;
+}
+.popover-box.end {
+  right: 0;
+}
+.page-menu {
+  display: grid;
+  min-width: 160px;
+}
+.page-menu a {
+  padding: 8px 10px;
+  border-radius: 6px;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.page-menu a:hover {
+  background: var(--surface-2);
+}
+.options,
+.options form {
+  display: grid;
+  gap: 10px;
+  width: 220px;
+}
+.options form {
+  padding: 10px 0;
+  border-block: 1px solid var(--grid);
+}
+.options label,
+.side-panel .find {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.options input,
+.options select {
+  width: 100%;
+}
+.disruptions {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.disruptions .bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+}
+.disruptions .refusal {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--text-primary);
+  color: var(--surface-1);
+  border-radius: 8px;
+}
+.disruptions .refusal:empty {
+  display: none;
+}
+.disruptions .until {
+  margin-left: 6px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.closures {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.closures li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.closures strong {
+  min-width: 5em;
+}
+.side-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 320px;
+  max-height: 100%;
+  padding: 14px;
+  overflow-y: auto;
+}
+.side-panel .stats.compact {
+  grid-template-columns: repeat(3, 1fr);
+}
+.side-panel .stats.compact dt {
+  font-size: 11px;
+}
+.side-panel .events {
+  flex: 1 0 160px;
+}
+.plane-card {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  gap: 4px;
+  width: 250px;
+  padding: 10px 12px;
+}
+.plane-card .plane-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.plane-card .plane-title button {
+  margin-left: auto;
+  padding: 0 7px;
 }

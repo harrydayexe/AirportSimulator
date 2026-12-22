@@ -1,6 +1,6 @@
 // Pieces of the panel that the airport page and the debug page share.
 import { Severity, clockAt } from "./wasm/airport_play_wasm.js";
-import type { Event, PlainHistory, PlainStats } from "./live";
+import type { Event, PlainStats } from "./live";
 
 /** Options of an enum's names, for a `<select>`. */
 function names(e: object): [number, string][] {
@@ -96,40 +96,5 @@ export function EventLog({ events }: { events: Event[] }) {
         </li>
       ))}
     </ol>
-  );
-}
-
-/** A small line chart of the history's delay and waiting columns. */
-export function HistoryChart({ history }: { history: PlainHistory | undefined }) {
-  const w = 360;
-  const h = 120;
-  if (!history || history.timeS.length < 2) return <p className="sub">The chart starts after the first samples.</p>;
-  const n = history.timeS.length;
-  const series: [Uint32Array, string, string][] = [
-    [history.averageDelayS, "var(--series-1)", "average delay"],
-    [history.waiting, "var(--series-2)", "waiting"],
-    [history.diversions, "var(--status-critical)", "diversions (hour)"],
-  ];
-  const line = (values: Uint32Array) => {
-    const top = Math.max(1, ...values);
-    return Array.from(values, (v, i) => `${(i / (n - 1)) * w},${h - (v / top) * h}`).join(" ");
-  };
-  return (
-    <figure className="history">
-      <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} role="img" aria-label="Recovery chart">
-        {series.map(([values, colour, label]) => (
-          <polyline key={label} points={line(values)} fill="none" stroke={colour} strokeWidth={1.5} />
-        ))}
-      </svg>
-      <figcaption>
-        {clockAt(history.timeS[0]!)} to {clockAt(history.timeS[n - 1]!)}:{" "}
-        {series.map(([values, colour, label]) => (
-          <span key={label} style={{ color: colour }}>
-            {label} {values[n - 1]}{" "}
-          </span>
-        ))}
-        (each line scaled to its own peak)
-      </figcaption>
-    </figure>
   );
 }

@@ -35,8 +35,12 @@ export class SceneCamera {
   private readonly controls: MapControls;
   private readonly right = new Vector3();
   private readonly up = new Vector3();
-  private insets: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
+  insets: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
   private size = { width: 1, height: 1 };
+  /** Where this class last put the view, to notice when the user has moved it. */
+  private readonly placed = new Vector3();
+  private placedZoom = 1;
+  private readonly before = new Vector3();
   /** The box last gone to, until the user moves the view. */
   private showing: Box | undefined;
   private glide: { from: Vector3; to: Vector3; fromZoom: number; toZoom: number; startMs: number } | undefined;
@@ -57,11 +61,11 @@ export class SceneCamera {
     this.controls.maxZoom = MAX_ZOOM;
     this.controls.mouseButtons = { LEFT: MOUSE.PAN, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN };
     this.controls.touches = { ONE: TOUCH.PAN, TWO: TOUCH.DOLLY_PAN };
-    this.controls.addEventListener("start", this.taken);
+    this.controls.addEventListener("start", this.stopGliding);
   }
 
-  private readonly taken = () => {
-    this.showing = undefined;
+  private readonly stopGliding = () => {
+    if (this.glide) this.showing = undefined;
     this.glide = undefined;
   };
 
@@ -108,7 +112,8 @@ export class SceneCamera {
 
   /** Moves the view by pixels, or closer by a factor, as the arrow and plus keys do. */
   nudge(right: number, up: number, closer: number): void {
-    this.taken();
+    this.showing = undefined;
+    this.glide = undefined;
     const zoom = Math.min(MAX_ZOOM, Math.max(this.controls.minZoom, this.camera.zoom * closer));
     this.place(this.controls.target.clone().add(this.across(right, up, zoom)), zoom);
   }
@@ -121,19 +126,24 @@ export class SceneCamera {
       if (t >= 1) this.glide = undefined;
       return;
     }
-    this.controls.update();
     const { target } = this.controls;
+    this.before.copy(target);
+    const zoom = this.camera.zoom;
+    this.controls.update();
+    if (!this.before.equals(this.placed) || zoom !== this.placedZoom) this.showing = undefined;
     const x = Math.min(this.bounds.maxX, Math.max(this.bounds.minX, target.x));
     const z = Math.min(this.bounds.maxZ, Math.max(this.bounds.minZ, target.z));
     if (x !== target.x || z !== target.z) this.place(new Vector3(x, 0, z), this.camera.zoom);
   }
 
   dispose(): void {
-    this.controls.removeEventListener("start", this.taken);
+    this.controls.removeEventListener("start", this.stopGliding);
     this.controls.dispose();
   }
 
   private place(target: Vector3, zoom: number): void {
+    this.placed.copy(target);
+    this.placedZoom = zoom;
     this.controls.target.copy(target);
     this.camera.position.copy(target).add(FROM_TARGET);
     this.camera.zoom = zoom;

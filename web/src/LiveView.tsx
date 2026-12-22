@@ -21,7 +21,8 @@ import {
   clockAt,
 } from "./wasm/airport_play_wasm.js";
 import { PHASE_COLOURS, drawMap } from "./map";
-import { EnumSelect, EventLog, HistoryChart, StatsList } from "./parts";
+import { EnumSelect, EventLog, StatsList } from "./parts";
+import { RecoveryChart } from "./RecoveryChart";
 import { parseSeed } from "./sim";
 import { DEFAULT_START, useSession } from "./useSession";
 
@@ -181,7 +182,7 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
           {panel && (
             <StatsList stats={panel.stats} />
           )}
-          <HistoryChart history={history} />
+          <RecoveryChart history={history} />
 
           {airfield && (
             <p className="sub">

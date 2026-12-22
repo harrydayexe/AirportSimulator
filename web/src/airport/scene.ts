@@ -293,6 +293,11 @@ export class AirportScene {
     this.view.setInsets(insets);
   }
 
+  /** What the controls cover, as last set. */
+  get insets(): Insets {
+    return this.view.insets;
+  }
+
   /** Moves the view by pixels, or closer by a factor. */
   nudge(right: number, up: number, closer: number): void {
     this.view.nudge(right, up, closer);
