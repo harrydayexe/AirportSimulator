@@ -57,3 +57,29 @@ What was decided while building `phase-3-4-tidy-up.md`, where the design left a 
 - An airport that no type can use gets no traffic.
 - The debug page still lists the levels by name only, because its form is there before the wasm has
   loaded.
+
+## What was done
+
+T1 to T7, all of them, and nothing in them was left out. A fresh reviewer then compared the whole
+change with the design. It found one missed requirement (the alert read out as a mayday lands gave
+away how long the stop would be) and some smaller things, which are fixed or explained above.
+
+| Check | Result |
+|---|---|
+| `just play-motion 0..50` | No invariant broken; 1.0% of movements were forced blends (1,954 of 193,082) |
+| `just play-buttons 0..100` | Passes |
+| A calm day of Normal traffic, seeds 1 to 3 on every preset | Nobody diverted |
+
+The two sweeps ran the same tests as the recipes, split over the processor's cores.
+
+## Numbers tuned
+
+None of the design's **Check** numbers was changed. The headline's limit of three lines, and the 110
+pixels it starts from at the least, are new and were set by eye.
+
+## What to look at first
+
+1. **The ring.** Close both runways at 20× and watch the planes gather, then open one again.
+2. **A mayday that stops.** Press Mayday two or three times at 60×. Two in three stop, with the words
+   in the headline, on the runway and on the plane's card.
+3. **The top strip at your usual window size.** The long new headline is the tightest fit on the page.
