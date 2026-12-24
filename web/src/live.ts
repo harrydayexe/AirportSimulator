@@ -122,6 +122,7 @@ export interface PlainAirfield {
     closedUntilS: number | undefined;
     inspectionUntilS: number | undefined;
     approaches: number;
+    label: string;
     notice: string;
     canReopen: boolean;
   }[];
@@ -199,6 +200,7 @@ export function copyAirfield(session: Session): PlainAirfield {
       closedUntilS: r.closedUntilS,
       inspectionUntilS: r.inspectionUntilS,
       approaches: r.approaches,
+      label: r.label,
       notice: r.notice,
       canReopen: r.canReopen,
     })),

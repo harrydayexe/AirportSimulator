@@ -37,8 +37,8 @@ export function DisruptionBar({
                 {runways
                   .filter((r) => r.closedUntilS === undefined)
                   .map((r) => (
-                    <li key={r.name} role="group" aria-label={r.name}>
-                      <strong>{r.name}</strong>
+                    <li key={r.name} role="group" aria-label={r.label}>
+                      <strong>{r.label}</strong>
                       {CLOSURES.map((minutes) => (
                         <button
                           key={minutes}

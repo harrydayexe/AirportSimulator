@@ -502,7 +502,11 @@ pub struct RunwayState {
     pub inspection_until_s: Option<u32>,
     /// Arrivals on final approach to it.
     pub approaches: u32,
-    /// What its label says while nothing can use it; otherwise empty.
+    /// What a list of runways calls it: its name, and that it is on standby
+    /// if it is.
+    pub label: String,
+    /// What its label on the ground says while nothing can use it; otherwise
+    /// empty.
     pub notice: String,
     /// Whether the user closed it, and so can reopen it early.
     #[wasm_bindgen(js_name = canReopen)]
@@ -581,6 +585,7 @@ impl From<play::view::Airfield> for Airfield {
                     closed_until_s: r.closed_until_s,
                     inspection_until_s: r.inspection_until_s,
                     approaches: r.approaches,
+                    label: r.label,
                     notice: r.notice,
                     can_reopen: r.can_reopen,
                 })

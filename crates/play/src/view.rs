@@ -247,7 +247,10 @@ pub struct RunwayState {
     pub inspection_until_s: Option<u32>,
     /// Planes on final approach to it.
     pub approaches: u32,
-    /// What its label says while nothing can use it, such as "09L/27R
+    /// What a list of runways calls it: its name, and that it is on standby
+    /// if it is.
+    pub label: String,
+    /// What its label on the ground says while nothing can use it, such as "09L/27R
     /// closed until 10:15"; otherwise empty.
     pub notice: String,
     /// Whether the user closed it, and so can reopen it early.
@@ -330,6 +333,10 @@ impl Airfield {
                         .flatten(),
                     inspection_until_s: r.inspection_until_ms.filter(|&t| t > now).map(seconds),
                     approaches: u32::try_from(r.approaches.len()).unwrap_or(u32::MAX),
+                    label: match r.mode {
+                        RunwayMode::Standby => format!("{} on standby", r.name),
+                        _ => r.name.clone(),
+                    },
                     notice: runway_notice(r, now).unwrap_or_default(),
                     can_reopen: r.closures.contains(&Reason::Other),
                 })
