@@ -4052,7 +4052,7 @@ fn nothing_uses_a_runway_on_standby_not_even_an_emergency() {
 }
 
 #[test]
-fn with_every_runway_on_standby_arrivals_divert_but_an_approach_lands() {
+fn with_every_runway_on_standby_arrivals_hold_but_an_approach_lands() {
     let mut a = parallels(1_500);
     send(
         &mut a,
@@ -4074,24 +4074,44 @@ fn with_every_runway_on_standby_arrivals_divert_but_an_approach_lands() {
         movements(&out),
         [("A", "09L", 200_000), ("B", "09R", 200_000)]
     );
-    assert_eq!(diverted(&out), [("C", 100_000)]);
+    // C holds until a runway comes into use again, then flies its approach.
+    assert_eq!(diverted(&out), []);
+    let out = send(&mut a, &[mode("09R", RunwayMode::Landings)]);
+    assert_eq!(diverted(&out), []);
+    let out = advance(&mut a, 2 * MS_PER_HOUR, 1_000);
+    assert_eq!(movements(&out), [("C", "09R", MS_PER_HOUR + 157_665)]);
 }
 
 #[test]
-fn a_plane_that_must_break_off_with_only_standby_runways_left_diverts() {
+fn a_plane_whose_runway_closes_goes_round_and_lands_on_the_one_on_standby() {
     let mut a = parallels(1_500);
-    send(&mut a, &[land("A", "A320", 200_000)]);
-    advance(&mut a, 60_000, 1_000);
     send(
         &mut a,
         &[
-            mode("09L", RunwayMode::Standby),
             mode("09R", RunwayMode::Standby),
+            land("A", "A320", 200_000),
+            land("B", "A320", 300_000),
         ],
     );
-    let out = send(&mut a, &[stop(Reason::Storm)]);
-    assert_eq!(diverted(&out), [("A", 60_000)]);
-    assert_eq!(went_around(&out), []);
+    // Each approach takes 157 665 ms, so both have begun.
+    let out = advance(&mut a, 150_000, 1_000);
+    assert_eq!(movements(&out), []);
+    let out = send(
+        &mut a,
+        &[
+            close("09L", Reason::Incident),
+            use_runways(&[("09R", RunwayMode::Mixed)]),
+        ],
+    );
+    assert_eq!(diverted(&out), []);
+    assert_eq!(went_around(&out).len(), 2);
+    // Each may land again 12 minutes later, in the order they asked, a gap
+    // of 78 833 ms apart.
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(
+        movements(&out),
+        [("A", "09R", 870_000), ("B", "09R", 870_000 + 78_833)]
+    );
 }
 
 /// "Use these ends for these jobs."

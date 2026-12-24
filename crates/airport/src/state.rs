@@ -1331,22 +1331,22 @@ impl Airport {
         available >= self.needs_m(index, kind) || self.short_field(index)
     }
 
-    /// Whether an arrival of type `index` has a runway it could land on.
+    /// Whether an arrival of type `index` has a runway it could land on,
+    /// whatever the runway is used for now: one on standby may come into use.
     fn has_runway(&self, index: u16) -> bool {
         assert!(
             usize::from(index) < AIRCRAFT_TYPES.len(),
             "has_runway: type {index}"
         );
         (0..self.runways.len()).any(|r| {
-            self.runways[r].mode != RunwayMode::Standby
-                && self.open_to_wind(r)
+            self.open_to_wind(r)
                 && self.long_enough((r, self.runways[r].high_end), index, Kind::Arrival)
         })
     }
 
     /// Whether a plane on approach to runway `r` has somewhere to land: the
-    /// end it is heading for, even if the runway has since gone on standby
-    /// or turned round, or any other runway.
+    /// end it is heading for, even if the runway has since turned round, or
+    /// any other runway.
     fn can_land(&self, r: usize, approach: &Approach) -> bool {
         assert!(r < self.runways.len(), "can_land: runway {r}");
         let index = approach.flight.aircraft;
@@ -1904,8 +1904,8 @@ impl Airport {
     /// hold limit, it has burnt the fuel it would need to go elsewhere, so
     /// it declares a pan-pan and rejoins ahead of ordinary traffic.
     ///
-    /// It diverts instead if the runway it leaves was the last it could
-    /// land on, because every other is on standby.
+    /// It diverts instead if the end it leaves was the last it could land
+    /// on, because its runway has turned round and is too short that way.
     fn go_around(&mut self, r: usize, id: &str, reason: GoAroundReason, out: &mut Vec<Output>) {
         assert!(r < self.runways.len(), "go_around: runway {r}");
         let end = self.runways[r]

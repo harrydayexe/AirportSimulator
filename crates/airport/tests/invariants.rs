@@ -1563,7 +1563,6 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                                 let r = config.runway_index(end).unwrap();
                                 runways[r].open_since.is_some()
                                     && long_enough(config, end, ty, true, surface)
-                                    && runway_modes[r] != RunwayMode::Standby
                             }) {
                                 fail("diverted with a runway to use", &(output, end));
                             }

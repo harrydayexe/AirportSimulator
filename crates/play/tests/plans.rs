@@ -4,7 +4,7 @@
 use airport::MS_PER_MINUTE;
 use airport::command::{RunwayMode, StopScope};
 use play::demand::TrafficLevel;
-use play::surprise::SurpriseLevel;
+use play::surprise::{SurpriseKind, SurpriseLevel};
 use play::{Preset, Session, SessionOptions};
 
 /// An airport's code, the wind, the ends that land and the ends that take
@@ -154,6 +154,52 @@ fn closing_a_runway_at_gatwick_brings_the_other_into_use_until_it_reopens() {
     session.skip(5);
     assert!(session.open_runway("08R/26L").accepted);
     assert_uses(&session, &["26L"], &["26L"]);
+}
+
+/// A session at ten in the morning, stopped at a minute when `coming`
+/// planes or more are on approach.
+fn with_planes_on_approach(preset: Preset, coming: usize) -> Session {
+    let mut session = Session::new(SessionOptions {
+        seed: 1,
+        preset,
+        surprises: SurpriseLevel::Off,
+        ..SessionOptions::default()
+    });
+    session.skip(90);
+    for _ in 0..120 {
+        let runways = session.snapshot().runways;
+        if runways.iter().map(|r| r.approaches.len()).sum::<usize>() >= coming {
+            return session;
+        }
+        session.skip(1);
+    }
+    panic!("{preset:?} never has {coming} planes on approach");
+}
+
+/// How many planes have diverted once those now on approach have had the
+/// time to fly round and land.
+fn diverted_after(mut session: Session) -> u64 {
+    session.skip(30);
+    session.snapshot().stats.diverted
+}
+
+#[test]
+fn closing_the_runway_in_use_at_gatwick_sends_planes_round_to_the_other() {
+    let mut session = with_planes_on_approach(Preset::Gatwick, 2);
+    assert!(session.close_runway("08R/26L", 60).accepted);
+    assert_eq!(diverted_after(session), 0);
+    let mut session = with_planes_on_approach(Preset::Gatwick, 2);
+    assert!(session.trigger(SurpriseKind::Incident).accepted);
+    assert_eq!(diverted_after(session), 0);
+}
+
+#[test]
+fn a_wind_that_needs_other_runways_at_kennedy_sends_planes_round_to_them() {
+    for from in [0, 40, 180, 220] {
+        let mut session = with_planes_on_approach(Preset::Kennedy, 2);
+        assert!(session.set_wind(from, 30, None).accepted);
+        assert_eq!(diverted_after(session), 0, "wind from {from}");
+    }
 }
 
 #[test]

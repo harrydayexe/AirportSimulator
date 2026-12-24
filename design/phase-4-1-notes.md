@@ -29,8 +29,9 @@ number that was tuned.
 **T3, runway modes**
 - A runway that goes on standby finishes the approaches already under way. It is still open, so it
   doesn't count as closed.
-- An arrival that only a standby runway could take diverts. An onward flight that couldn't take off
-  again is refused as `no_suitable_runway`.
+- An arrival that only a standby runway could take holds, up to its limit, in case the runway comes
+  into use. So when Gatwick closes its runway, planes on approach go around and land on the other one.
+  An onward flight that couldn't take off again is refused as `no_suitable_runway`.
 - The taxi table replaces both the straight measure and 3-4's detour.
 - A displaced threshold may be at most half the runway.
 - A runway in a plan turns round only for its own tailwind.
