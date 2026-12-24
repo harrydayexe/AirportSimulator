@@ -30,7 +30,7 @@ pub const LENGTHS_M: (i32, i32) = (1_500, 4_000);
 /// How far along from the terminal the middle of a runway may be.
 const MOST_ALONG_M: i32 = 1_500;
 /// How far out from the terminal a runway may be.
-const MOST_OUT_M: i32 = 2_500;
+pub const MOST_OUT_M: i32 = 2_500;
 /// Runways lie on a grid this fine along their own length and across it.
 const ALONG_STEP_M: i32 = 50;
 const OUT_STEP_M: i32 = 10;

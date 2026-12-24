@@ -334,9 +334,12 @@ export function changeDesign(code: string, change: (design: Design) => Design): 
   }
 }
 
-/** The south and north edge, in decimetres, of each band where no runway may go, or where runway `moving` may not. */
+/** The south and north edge, in decimetres, of each band where no runway may go, or where runway `moving` may not, short of `furthestOut`. */
 export const takenBands = (code: string, moving?: number): [number, number][] =>
   withDesign(code, (design) => spots(design.taken(moving)));
+
+/** The furthest north or south of the terminal that any runway may be, in decimetres. */
+export const furthestOut = (): number => Design.furthestOut();
 
 export function copyAirfield(session: Session): PlainAirfield {
   const a: Airfield = session.airfield();

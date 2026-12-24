@@ -148,6 +148,13 @@ impl Design {
             .collect()
     }
 
+    /// The furthest north or south of the terminal that any runway may be.
+    #[wasm_bindgen(js_name = furthestOut)]
+    #[must_use]
+    pub fn furthest_out() -> i32 {
+        play::design::MOST_OUT_M * 10
+    }
+
     /// The layout of the airport, as its session would give it.
     #[must_use]
     pub fn layout(&self) -> Layout {

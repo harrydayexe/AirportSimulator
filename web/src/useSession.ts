@@ -107,6 +107,8 @@ interface SessionHandle {
   start(options: Start): void;
   setSpeed(speed: Speed): void;
   command(run: (session: Session) => CommandResult): Outcome | undefined;
+  /** Ends the simulation, because `e` left WebAssembly unable to run. */
+  stop(e: unknown): void;
 }
 
 function open(session: Session, { airport, seed }: Start): Live {
@@ -299,5 +301,6 @@ export function useSession({
     start,
     setSpeed,
     command,
+    stop,
   };
 }

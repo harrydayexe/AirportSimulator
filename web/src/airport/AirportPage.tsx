@@ -111,6 +111,8 @@ export function AirportPage({
   const [drawn, setDrawn] = useState<Airport | undefined>();
   /** Where the airport was chosen, if on a page, which stays until its picture is ready. */
   const [chosenOn, setChosenOn] = useState<Chooser | undefined>();
+  /** The code of the last design drawn. */
+  const [design, setDesign] = useState<string | undefined>();
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
@@ -387,6 +389,8 @@ export function AirportPage({
         showing={active && cover === "drawing"}
         opening={opening}
         problem={problem}
+        onDesign={setDesign}
+        onPanic={session.stop}
       />
       <div
         ref={rootRef}

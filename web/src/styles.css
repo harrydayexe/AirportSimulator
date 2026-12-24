@@ -1175,6 +1175,200 @@ th {
   height: 100%;
   background: var(--series-1);
 }
+.drawing {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  padding: 16px;
+}
+.drawing h1:focus-visible {
+  outline: none;
+}
+.drawing header .back {
+  margin-left: auto;
+  padding: 5px 0;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.drawing-board {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 12px;
+  min-height: 0;
+}
+.plan-holder {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+.plan {
+  --hatch: #6f7d55;
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #b7c79c;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.plan path {
+  fill-rule: nonzero;
+  stroke-linejoin: round;
+}
+.plan path[stroke]:not([fill]) {
+  fill: none;
+  stroke-linecap: round;
+}
+.plan .taken {
+  opacity: 0.25;
+}
+.plan.placing .taken {
+  opacity: 0.7;
+}
+.plan pattern line {
+  stroke: var(--hatch);
+}
+.plan .runway {
+  cursor: grab;
+}
+.plan.placing,
+.plan.placing .runway {
+  cursor: grabbing;
+}
+.plan .runway:focus-visible {
+  outline: none;
+}
+.plan .ring {
+  stroke: none;
+}
+.plan .selected .ring {
+  stroke: var(--series-1);
+}
+.plan .runway:focus-visible .ring {
+  stroke: var(--text-primary);
+}
+.plan .reach {
+  fill: transparent;
+  stroke: transparent;
+  pointer-events: all;
+}
+.plan .handle {
+  cursor: ew-resize;
+}
+.plan .handle circle:first-child {
+  fill: var(--surface-1);
+  stroke: var(--series-1);
+}
+.plan .names {
+  fill: var(--text-primary);
+  stroke: var(--surface-1);
+  stroke-linejoin: round;
+  paint-order: stroke;
+  text-anchor: middle;
+  pointer-events: none;
+}
+.plan tspan {
+  font-weight: 700;
+}
+.plan-holder .refusal {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--text-primary);
+  color: var(--surface-1);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.plan-holder .refusal:empty {
+  display: none;
+}
+.plan-holder .opening {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--surface-1);
+  font-weight: 600;
+  transform: translate(-50%, -50%);
+}
+.drawing-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  align-self: start;
+  max-height: 100%;
+  padding: 14px;
+  overflow-y: auto;
+}
+.drawing-panel section {
+  display: grid;
+  gap: 8px;
+}
+.drawing-panel h2 {
+  margin: 0;
+  font-size: 14px;
+}
+.drawing-panel .buttons button {
+  flex: 1;
+}
+.drawing-panel ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.drawing-panel li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 4px 4px 10px;
+  border: 1px solid var(--grid);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.drawing-panel li.selected {
+  border-color: var(--series-1);
+}
+.drawing-panel li strong {
+  flex: 1;
+}
+.drawing-panel .comes-to {
+  gap: 4px;
+}
+.drawing-panel .open {
+  padding: 9px 18px;
+  border-radius: 6px;
+  background: var(--series-1);
+  color: #fff;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+@media (max-width: 800px) {
+  .drawing {
+    height: auto;
+  }
+  .drawing-board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .plan {
+    height: auto;
+    aspect-ratio: 80 / 54;
+  }
+  .drawing-panel {
+    align-self: stretch;
+    max-height: none;
+  }
+}
 .page-menu .attribution {
   max-width: 240px;
   margin-top: 6px;
