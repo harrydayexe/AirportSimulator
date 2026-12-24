@@ -6,6 +6,7 @@
 //! threads. Positions are integer decimetres (see [`geom`]). It never
 //! depends on `host`; the browser reaches it through `play-wasm`.
 
+pub mod airports;
 pub mod approach;
 pub mod card;
 pub mod demand;

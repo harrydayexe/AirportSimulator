@@ -64,8 +64,10 @@ options for seeds:
 options for play:
   --seed N        seed of the session (default 1)
   --preset P      parallels_and_crossing (default), single_runway,
-                  close_parallels or midfield_terminal; a sweep takes turns
-                  unless given
+                  close_parallels, midfield_terminal, heathrow, gatwick,
+                  london_city, charles_de_gaulle, dubai, hong_kong,
+                  kennedy, o_hare, atlanta or san_francisco; a sweep takes
+                  turns unless given
   --hours N       sim hours to run (default 24)
   --surprises L   off, occasional (default) or frequent
   --traffic L     quiet, normal (default) or busy

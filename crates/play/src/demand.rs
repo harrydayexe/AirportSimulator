@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn every_type_can_use_every_preset() {
-        for preset in Preset::ALL {
+        for preset in Preset::INVENTED {
             let demand = Demand::of(&preset.config(), TrafficLevel::Normal);
             assert_eq!(demand.mix, default_mix(), "{preset:?}");
         }

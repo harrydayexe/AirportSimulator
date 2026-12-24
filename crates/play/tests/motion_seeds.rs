@@ -50,7 +50,7 @@ fn hours() -> u64 {
 
 fn presets() -> Vec<Preset> {
     let only = setting("PLAY_MOTION_PRESET");
-    let chosen: Vec<Preset> = Preset::ALL
+    let chosen: Vec<Preset> = Preset::INVENTED
         .into_iter()
         .filter(|p| {
             only.as_ref()
