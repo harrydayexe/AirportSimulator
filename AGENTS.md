@@ -141,7 +141,7 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just setup` | Install the wasm target, the pinned `wasm-bindgen` CLI and web deps |
 | `just build` | Build the Rust workspace, the wasm bundle and the web app |
 | `just test` | The quick tests, as CI runs them (`just test-rust`, `just test-web`) |
-| `just sims` | Every simulation, in release builds: the tests marked `#[ignore]` (`just sims-rust`), every web seed (`just sims-web`), `seeds` and `play-seeds 300`. CI runs them only when started by hand |
+| `just sims` | Every simulation, in release builds: the tests marked `#[ignore]` (`just sims-rust`), every web seed (`just sims-web`), `seeds`, and `play-seeds` on the invented and the real airports. CI runs them only when started by hand |
 | `just check` | `rustfmt --check`, clippy (native + wasm32), TypeScript typecheck, `check-ban`, `check-layers`, `check-no-mistakes` |
 | `just check-ban` | Clippy on `tests/ban-canary/`, which must report every banned item |
 | `just check-layers` | Fails if `det`, `airport`, `raft`, `node` or `play` depends on `host` |
