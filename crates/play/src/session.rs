@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::card::Card;
 use crate::describe::{hour_and_minute, refusal_text};
+use crate::disruptions::{Disruption, Disruptions};
 use crate::events::{EventKind, EventLine, Severity, line_for, seconds};
 use crate::feed::{Feed, TAG_SCENE, TAG_SURPRISES, TAG_TRIGGERS, TrafficLevel};
 use crate::motion::{FrameColumns, Planner, RosterEntry};
@@ -157,6 +158,7 @@ pub struct Session {
     now: Ms,
     next_sample: Ms,
     tally: Tally,
+    disruptions: Disruptions,
     events: VecDeque<EventLine>,
     airfield: Airfield,
     airfield_stale: bool,
@@ -224,6 +226,7 @@ impl Session {
             now: 0,
             next_sample: 0,
             tally: Tally::default(),
+            disruptions: Disruptions::default(),
             events: VecDeque::new(),
             airfield,
             airfield_stale: false,
@@ -390,12 +393,14 @@ impl Session {
         self.take_outputs(&outputs);
         self.planner.settle(t);
         self.tally.prune(t);
+        self.disruptions.prune(t);
     }
 
     fn take_outputs(&mut self, outputs: &[Output]) {
         for output in outputs {
             self.planner.observe_output(output);
             self.tally.observe(output);
+            self.disruptions.observe(output);
             if changes_airfield(output) {
                 self.airfield_stale = true;
             }
@@ -442,7 +447,7 @@ impl Session {
         self.airfield_stale = true;
         if let Some(alert) = fired.alert {
             if alert.kind == SurpriseKind::WindShift {
-                self.tally.mark(self.now, "Wind shift".to_owned());
+                self.disruptions.wind_shift(self.now);
             }
             self.push_event(EventLine {
                 at_s: seconds(self.now),
@@ -631,6 +636,13 @@ impl Session {
     #[must_use]
     pub fn history(&self) -> History {
         self.tally.history()
+    }
+
+    /// The disruptions of the last day: those that last first, then the
+    /// latest to end.
+    #[must_use]
+    pub fn disruptions(&self) -> Vec<Disruption> {
+        self.disruptions.list(&self.airfield)
     }
 
     /// Closes `runway` for `minutes`, at most a day.

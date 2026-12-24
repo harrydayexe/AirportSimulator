@@ -6,6 +6,7 @@ use airport::command::{Emergency, StopScope, Surface, Visibility};
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
 use det::Rng;
 use play::Preset;
+use play::disruptions::DisruptionKind;
 use play::events::{EventKind, EventLine};
 use play::feed::TrafficLevel;
 use play::motion::FrameColumns;
@@ -600,6 +601,53 @@ fn a_card_says_what_an_aircraft_is_doing_until_it_has_gone() {
 }
 
 #[test]
+fn a_card_gives_the_gate_or_runway_and_the_onward_flight() {
+    let mut session = Session::new(options(4, Preset::MidfieldTerminal, SurpriseLevel::Off));
+    session.skip(60);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..240 {
+        session.advance_to(session.now_ms() + 30_000);
+        let airfield = session.airport().snapshot();
+        for (row, id) in session.frame().ids.iter().enumerate() {
+            let card = session.card(*id).expect("a plane in the frame has a card");
+            let phase = Phase::ALL[usize::from(session.frame().phase[row])];
+            let ends = ["Runway 09L", "Runway 09R", "Runway 27L", "Runway 27R"];
+            match phase {
+                Phase::TaxiIn | Phase::AtGate => {
+                    let gates = airfield.ground.as_ref().unwrap().terminals[0].gates.iter();
+                    let gate = gates
+                        .clone()
+                        .find(|g| g.flight == card.flight)
+                        .expect("the airport has it at a gate");
+                    assert_eq!(card.place, format!("Gate {}", gate.gate));
+                    let leaves = gate.onward.as_ref().expect("every arrival leaves again");
+                    assert!(
+                        card.onward
+                            .starts_with(&format!("Leaves as {leaves}, due ")),
+                        "{}",
+                        card.onward
+                    );
+                }
+                Phase::Rollout | Phase::Approach => {
+                    assert!(ends.contains(&card.place.as_str()), "{}", card.place);
+                    assert!(!card.onward.is_empty());
+                }
+                Phase::TaxiOut | Phase::HoldingShort | Phase::TakeOffRoll | Phase::Climb => {
+                    assert!(ends.contains(&card.place.as_str()), "{}", card.place);
+                    assert_eq!(card.onward, "", "it already left as this flight");
+                }
+                Phase::Holding | Phase::Inbound | Phase::GoAround => assert_eq!(card.place, ""),
+                _ => {}
+            }
+            seen.insert(phase as u8);
+        }
+    }
+    for phase in [Phase::TaxiIn, Phase::Rollout, Phase::TakeOffRoll] {
+        assert!(seen.contains(&(phase as u8)), "never saw {phase:?}");
+    }
+}
+
+#[test]
 fn the_airfield_version_changes_exactly_when_the_airfield_does() {
     let mut session = Session::new(options(
         6,
@@ -619,12 +667,23 @@ fn the_airfield_version_changes_exactly_when_the_airfield_does() {
 }
 
 #[test]
-fn the_chart_marks_when_each_disruption_began() {
+fn the_session_lists_its_disruptions_as_they_begin_and_end() {
     let mut session = Session::new(options(2, Preset::MidfieldTerminal, SurpriseLevel::Off));
     session.skip(90);
     let runway = session.scene().runways[0].name.clone();
     assert!(session.close_runway(&runway, 30).accepted);
+    let rows = |session: &Session| -> Vec<(u32, Option<u32>, String, String)> {
+        session
+            .disruptions()
+            .into_iter()
+            .filter(|d| d.kind != DisruptionKind::PanPan)
+            .map(|d| (d.at_s, d.ended_s, d.text, d.detail))
+            .collect()
+    };
+    let closed = |ended, detail: &str| (5_400, ended, "09L/27R closed".into(), detail.into());
+    assert_eq!(rows(&session), [closed(None, "Until 08:00")]);
     session.skip(40);
+    assert_eq!(rows(&session), [closed(Some(7_200), "Lasted 30 min")]);
     for kind in [
         SurpriseKind::Fog,
         SurpriseKind::WindShift,
@@ -633,21 +692,28 @@ fn the_chart_marks_when_each_disruption_began() {
         assert!(session.trigger(kind).accepted, "{kind:?}");
         session.skip(1);
     }
-    let history = session.history();
-    let marks: Vec<(u32, &str)> = history
-        .mark_s
-        .iter()
-        .copied()
-        .zip(history.mark_text.iter().map(String::as_str))
-        .filter(|(_, text)| !text.starts_with("Pan-pan"))
+    let begun: Vec<(u32, bool, String)> = rows(&session)
+        .into_iter()
+        .map(|(at_s, ended_s, text, _)| (at_s, ended_s.is_some(), text))
         .collect();
     assert_eq!(
-        marks,
+        begun,
         [
-            (5_400, "09L/27R closed"),
-            (7_800, "Fog"),
-            (7_860, "Wind shift"),
-            (7_920, "Thunderstorm")
+            (7_920, false, "Thunderstorm".into()),
+            (7_800, false, "Fog".into()),
+            (7_860, true, "Wind shift".into()),
+            (5_400, true, "09L/27R closed".into()),
         ]
     );
+    let until = |session: &Session, text: &str| {
+        let rows = rows(session);
+        rows.into_iter().find(|r| r.2 == text).expect("a row").3
+    };
+    for text in ["Fog", "Thunderstorm"] {
+        assert!(until(&session, text).starts_with("Until "), "{text}");
+    }
+    session.skip(5 * 60);
+    for text in ["Fog", "Thunderstorm"] {
+        assert!(until(&session, text).starts_with("Lasted "), "{text}");
+    }
 }

@@ -36,7 +36,7 @@ export function AirspaceMap({ ref, onPick }: { ref: Ref<AirspaceHandle>; onPick:
       <canvas
         ref={canvasRef}
         role="img"
-        aria-label="Map of the planes in the air, with north at the top. Find a plane in the panel picks one by name."
+        aria-label="Map of the planes in the air, with north at the top. Find a plane, in the strip at the top, picks one by name."
         onPointerUp={pick}
       />
       <figcaption>Airspace</figcaption>

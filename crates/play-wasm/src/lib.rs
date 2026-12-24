@@ -13,14 +13,15 @@ mod enums;
 mod values;
 
 pub use enums::{
-    BuildingKind, Emergency, EventKind, Phase, Preset, Reason, RunwayMode, Severity, Shape, Speed,
-    StopScope, Surface, SurpriseKind, SurpriseLevel, TrafficLevel, Visibility, WakeClass,
+    BuildingKind, DisruptionKind, Emergency, EventKind, Phase, Preset, Reason, RunwayMode,
+    Severity, Shape, Speed, StopScope, Surface, SurpriseKind, SurpriseLevel, TrafficLevel,
+    Visibility, WakeClass,
 };
 
 pub use values::{
-    Airfield, BuildingLayout, Card, CommandResult, EventLine, FixLayout, GatesState, History,
-    Layout, RectLayout, RosterEntry, RunwayLayout, RunwayState, StandLayout, Stats, StopState,
-    TerminalLayout,
+    Airfield, BuildingLayout, Card, CommandResult, Disruption, EventLine, FixLayout, GatesState,
+    History, Layout, RectLayout, RosterEntry, RunwayLayout, RunwayState, StandLayout, Stats,
+    StopState, TerminalLayout,
 };
 
 /// Whole sim seconds as the user reads them, as [`Session::clock_text`]
@@ -261,6 +262,17 @@ impl Session {
     #[must_use]
     pub fn history(&self) -> History {
         self.inner.history().into()
+    }
+
+    /// The disruptions of the last day: those that last first, then the
+    /// latest to end.
+    #[must_use]
+    pub fn disruptions(&self) -> Vec<Disruption> {
+        self.inner
+            .disruptions()
+            .into_iter()
+            .map(Disruption::from)
+            .collect()
     }
 
     /// The airport's fingerprint now, in hex.

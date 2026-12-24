@@ -599,16 +599,13 @@ th {
   stroke: var(--text-secondary);
   stroke-dasharray: 3 3;
 }
+.recovery .mark.highlighted {
+  stroke: var(--series-2);
+  stroke-width: 3;
+  stroke-dasharray: none;
+}
 .recovery .hair {
   stroke: var(--text-primary);
-}
-.recovery .marks {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.recovery .table-scroll {
-  max-height: 180px;
 }
 .commands {
   display: grid;
@@ -725,8 +722,14 @@ th {
   pointer-events: auto;
 }
 .overlay .top {
-  z-index: 3;
+  z-index: 4;
   grid-column: 1 / -1;
+}
+.overlay .chosen {
+  z-index: 3;
+  grid-area: 2 / 1;
+  justify-self: start;
+  min-height: 0;
 }
 .overlay .side {
   z-index: 2;
@@ -753,7 +756,7 @@ th {
   font-variant-numeric: tabular-nums;
 }
 .top-strip .headline {
-  flex: 1 1 220px;
+  flex: 1 1 110px;
 }
 .top-strip .fact {
   display: inline-flex;
@@ -815,7 +818,7 @@ th {
   border-block: 1px solid var(--grid);
 }
 .options label,
-.side-panel .find {
+.find {
   display: grid;
   gap: 3px;
   font-size: 12px;
@@ -888,22 +891,66 @@ th {
 .side-panel .stats.compact dt {
   font-size: 11px;
 }
-.side-panel .events {
-  flex: 1 0 160px;
+.side-panel > * {
+  flex: none;
+}
+.disruption-list ul {
+  display: grid;
+  gap: 4px;
+  max-height: 306px;
+  margin: 6px -4px -4px;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+}
+.disruption-list p {
+  margin: 4px 0 0;
+}
+.disruption-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 4px 8px;
+  border: 1px solid var(--grid);
+  border-radius: 8px;
+}
+.disruption-list li.lasting {
+  border-color: var(--series-2);
+  background: color-mix(in srgb, var(--series-2) 14%, var(--surface-1));
+}
+.disruption-list li.highlighted {
+  box-shadow: 0 0 0 1px var(--text-primary);
+}
+.disruption-list .what {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.disruption-list .what .sub {
+  font-size: 12px;
+}
+.disruption-list .mono {
+  font-variant-numeric: tabular-nums;
+}
+.disruption-list svg {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.find {
+  width: 180px;
 }
 .plane-card {
-  position: absolute;
-  top: 0;
-  left: 0;
   display: grid;
   gap: 4px;
   width: 250px;
+  max-height: 100%;
   padding: 10px 12px;
-}
-.plane-card.adrift {
-  top: auto;
-  bottom: 170px;
-  left: 12px;
+  overflow-y: auto;
 }
 .plane-card .plane-title {
   display: flex;

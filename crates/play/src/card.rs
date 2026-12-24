@@ -4,6 +4,7 @@ use airport::command::Emergency;
 use airport::{MS_PER_MINUTE, Ms};
 use serde::{Deserialize, Serialize};
 
+use crate::describe::hour_and_minute;
 use crate::looks::look_of;
 use crate::motion::Track;
 use crate::scene::Scene;
@@ -20,6 +21,12 @@ pub struct Card {
     pub doing: String,
     /// How late it is in words, such as "12 min late".
     pub delay: String,
+    /// Its gate or runway in words, such as "Gate 14" or "Runway 27L";
+    /// empty while it has neither.
+    pub place: String,
+    /// The flight it leaves as and when, such as "Leaves as BAW12, due
+    /// 10:15"; empty if there is none.
+    pub onward: String,
     /// Whether it can declare an emergency, or a worse one.
     pub can_declare: bool,
     /// Whether it can declare the lesser emergency, a pan-pan.
@@ -45,6 +52,10 @@ impl Card {
                 .to_owned(),
             doing: doing(track, scene, phase),
             delay: lateness(track.late_ms(t)),
+            place: place(track, scene, phase),
+            onward: track.leaves_as().map_or_else(String::new, |(flight, due)| {
+                format!("Leaves as {flight}, due {}", hour_and_minute(due))
+            }),
             can_declare: !declarable.is_empty(),
             can_pan_pan: declarable.contains(&Emergency::PanPan),
         };
@@ -60,6 +71,40 @@ fn lateness(ms: Ms) -> String {
         0 => "On time".to_owned(),
         minutes => format!("{minutes} min late"),
     }
+}
+
+/// The gate `track` is at or bound for in `phase`, or else the runway end
+/// it is using or bound for.
+fn place(track: &Track, scene: &Scene, phase: Phase) -> String {
+    let runway = || {
+        let on = track.end_name(scene);
+        on.map_or_else(String::new, |end| format!("Runway {end}"))
+    };
+    let place = match phase {
+        Phase::TaxiIn | Phase::AtGate | Phase::AtStand | Phase::Pushback => {
+            track.gate(scene).map_or_else(String::new, |gate| {
+                let (first, rest) = gate.split_at(1);
+                first.to_uppercase() + rest
+            })
+        }
+        Phase::Approach
+        | Phase::Rollout
+        | Phase::TaxiOut
+        | Phase::HoldingShort
+        | Phase::TakeOffRoll
+        | Phase::Climb => runway(),
+        Phase::Inbound
+        | Phase::Holding
+        | Phase::GoAround
+        | Phase::WaitingForGate
+        | Phase::Diverting => String::new(),
+    };
+    assert!(
+        phase != Phase::AtGate || !place.is_empty(),
+        "card: {} is at a gate with no number",
+        track.flight
+    );
+    place
 }
 
 /// What `track` is doing in `phase`, with the runway end or gate it is

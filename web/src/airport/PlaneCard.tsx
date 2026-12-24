@@ -1,26 +1,20 @@
-import type { Ref } from "react";
 import { type CommandResult, Emergency, type Session } from "../wasm/airport_play_wasm.js";
 import type { PlainCard } from "../live";
 
-/** What is known about the selected plane, beside it. */
+/** What is known about the selected plane, in a fixed place. */
 export function PlaneCard({
-  ref,
   id,
   card,
-  adrift,
   command,
   onClose,
 }: {
-  ref: Ref<HTMLDivElement>;
   id: number;
   card: PlainCard;
-  /** Whether there is no scene to place it in. */
-  adrift: boolean;
   command: (run: (session: Session) => CommandResult) => void;
   onClose: () => void;
 }) {
   return (
-    <div ref={ref} className={adrift ? "card plane-card adrift" : "card plane-card"} role="group" aria-label={`Flight ${card.flight}`}>
+    <div className="card plane-card" role="group" aria-label={`Flight ${card.flight}`}>
       <div className="plane-title">
         <strong>{card.flight}</strong>
         <span className="sub">{card.aircraft}</span>
@@ -30,6 +24,8 @@ export function PlaneCard({
       </div>
       <div>{card.doing}</div>
       <div className="sub">{card.delay}</div>
+      {card.place && <div>{card.place}</div>}
+      {card.onward && <div>{card.onward}</div>}
       {card.canDeclare && (
         <div className="buttons">
           {card.canPanPan && (

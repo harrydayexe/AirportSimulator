@@ -11,6 +11,7 @@ import init, {
   type Session,
   type Stats,
   BuildingKind,
+  DisruptionKind,
   Emergency,
   EventKind,
   Phase,
@@ -242,8 +243,6 @@ export interface PlainHistory {
   waiting: Uint32Array;
   movements: Uint32Array;
   diversions: Uint32Array;
-  markS: Uint32Array;
-  markText: string[];
 }
 
 export function copyHistory(session: Session): PlainHistory {
@@ -254,11 +253,32 @@ export function copyHistory(session: Session): PlainHistory {
     waiting: Uint32Array.from(h.waiting),
     movements: Uint32Array.from(h.movements),
     diversions: Uint32Array.from(h.diversions),
-    markS: Uint32Array.from(h.markS),
-    markText: Array.from(h.markText),
   };
   h.free();
   return plain;
+}
+
+/** One disruption: what it is, when it began and ended, and its words. */
+export interface PlainDisruption {
+  number: number;
+  kind: DisruptionKind;
+  atS: number;
+  /** Nothing while it lasts. */
+  endedS: number | undefined;
+  text: string;
+  detail: string;
+}
+
+/** The disruptions: those that last first, then the latest to end. */
+export function copyDisruptions(session: Session): PlainDisruption[] {
+  return each(session.disruptions(), (d) => ({
+    number: d.number,
+    kind: d.kind,
+    atS: d.atS,
+    endedS: d.endedS,
+    text: d.text,
+    detail: d.detail,
+  }));
 }
 
 /** A plain copy of one aircraft's card. */
@@ -267,6 +287,10 @@ export interface PlainCard {
   aircraft: string;
   doing: string;
   delay: string;
+  /** Empty while it has neither gate nor runway. */
+  place: string;
+  /** Empty if it leaves as no other flight. */
+  onward: string;
   canDeclare: boolean;
   canPanPan: boolean;
 }
@@ -279,6 +303,8 @@ export function copyCard(session: Session, id: number): PlainCard | undefined {
     aircraft: c.aircraft,
     doing: c.doing,
     delay: c.delay,
+    place: c.place,
+    onward: c.onward,
     canDeclare: c.canDeclare,
     canPanPan: c.canPanPan,
   };

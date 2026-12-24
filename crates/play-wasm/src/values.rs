@@ -5,8 +5,8 @@
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::{
-    BuildingKind, Emergency, EventKind, Reason, RunwayMode, Severity, Shape, StopScope, Surface,
-    Visibility, WakeClass,
+    BuildingKind, DisruptionKind, Emergency, EventKind, Reason, RunwayMode, Severity, Shape,
+    StopScope, Surface, Visibility, WakeClass,
 };
 
 /// A count as a `u32`, saturating.
@@ -69,6 +69,10 @@ pub struct Card {
     pub doing: String,
     /// How late it is, in words.
     pub delay: String,
+    /// Its gate or runway, in words; empty while it has neither.
+    pub place: String,
+    /// The flight it leaves as and when, in words; empty if there is none.
+    pub onward: String,
     /// Whether it can declare an emergency, or a worse one.
     #[wasm_bindgen(js_name = canDeclare)]
     pub can_declare: bool,
@@ -84,6 +88,8 @@ impl From<play::card::Card> for Card {
             aircraft: c.aircraft,
             doing: c.doing,
             delay: c.delay,
+            place: c.place,
+            onward: c.onward,
             can_declare: c.can_declare,
             can_pan_pan: c.can_pan_pan,
         }
@@ -211,12 +217,6 @@ pub struct History {
     pub movements: Vec<u32>,
     /// Diversions over the hour before.
     pub diversions: Vec<u32>,
-    /// Sim seconds when each disruption began, in order.
-    #[wasm_bindgen(js_name = markS)]
-    pub mark_s: Vec<u32>,
-    /// What each of those disruptions is, in words.
-    #[wasm_bindgen(js_name = markText)]
-    pub mark_text: Vec<String>,
 }
 
 impl From<play::stats::History> for History {
@@ -227,8 +227,39 @@ impl From<play::stats::History> for History {
             waiting: h.waiting,
             movements: h.movements,
             diversions: h.diversions,
-            mark_s: h.mark_s,
-            mark_text: h.mark_text,
+        }
+    }
+}
+
+/// One disruption of the airport.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disruption {
+    /// Its place in the order the session's disruptions began, from 1.
+    pub number: u32,
+    /// What it is.
+    pub kind: DisruptionKind,
+    /// Sim seconds when it began.
+    #[wasm_bindgen(js_name = atS)]
+    pub at_s: u32,
+    /// Sim seconds when it ended; nothing while it lasts.
+    #[wasm_bindgen(js_name = endedS)]
+    pub ended_s: Option<u32>,
+    /// What it is, in words.
+    pub text: String,
+    /// How long it lasted or will last, in words; empty for a moment.
+    pub detail: String,
+}
+
+impl From<play::disruptions::Disruption> for Disruption {
+    fn from(d: play::disruptions::Disruption) -> Self {
+        Self {
+            number: d.number,
+            kind: d.kind.into(),
+            at_s: d.at_s,
+            ended_s: d.ended_s,
+            text: d.text,
+            detail: d.detail,
         }
     }
 }

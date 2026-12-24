@@ -207,7 +207,9 @@ pub struct Track {
     onward_due_ms: Option<Ms>,
     landing_delay_ms: Option<Ms>,
     hold: Option<(usize, u32)>,
-    runway: Option<usize>,
+    /// The runway end it is on or last used.
+    used_end: Option<usize>,
+    /// The runway end it is bound for.
     end: Option<usize>,
     stand: Option<StandRef>,
     spot: Option<usize>,
@@ -302,13 +304,25 @@ impl Track {
         late
     }
 
-    /// The runway end it is bound for or using, if any.
+    /// The runway it is on or last used, if any.
+    fn used_runway(&self, scene: &Scene) -> Option<usize> {
+        let runway = scene.ends[self.used_end?].runway;
+        assert!(
+            runway < scene.runways.len(),
+            "used_runway: {} on runway {runway}",
+            self.flight
+        );
+        Some(runway)
+    }
+
+    /// The runway end it is bound for, or else the one it is on or last
+    /// used, if any.
     ///
     /// # Panics
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn end_name<'a>(&self, scene: &'a Scene) -> Option<&'a str> {
-        let end = &scene.ends[self.end?];
+        let end = &scene.ends[self.end.or(self.used_end)?];
         assert!(!end.name.is_empty(), "end_name: a runway end with no name");
         Some(&end.name)
     }
@@ -328,6 +342,22 @@ impl Track {
             [_] => format!("gate {gate}"),
             terminals => format!("{} gate {gate}", terminals[t].name),
         })
+    }
+
+    /// The flight it leaves as and the earliest it may push back, while it
+    /// is still the arrival.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own state fails, which would be a bug here.
+    #[must_use]
+    pub fn leaves_as(&self) -> Option<(&str, Ms)> {
+        let onward = self.onward.as_deref()?;
+        assert!(
+            self.arriving && onward != self.flight,
+            "leaves_as: {} leaves as {onward}",
+            self.flight
+        );
+        Some((onward, self.onward_due_ms?))
     }
 
     /// Drops every plan from `t` on: legs that start then or later go, and
@@ -806,7 +836,7 @@ impl Planner {
             onward_due_ms: request.onward.as_ref().map(|o| o.1),
             landing_delay_ms: None,
             hold: None,
-            runway: None,
+            used_end: None,
             end: None,
             stand: None,
             spot: None,
@@ -1007,7 +1037,7 @@ impl Planner {
         let track = self.tracks.get_mut(&id).expect("a track");
         let old = track.legs.iter().rev().find(|l| l.start_ms <= at).cloned();
         track.cut(at);
-        track.runway = Some(end.runway);
+        track.used_end = Some(e);
         track.end = Some(e);
         let mut planned = Leg::new(
             Phase::Approach,
@@ -1139,7 +1169,6 @@ impl Planner {
         let threshold = ground(end.threshold);
         let centre = ground(self.scene.runways[end.runway].centre);
         let heading = end.heading_dd;
-        let r = end.runway;
         let seen = self.tracks[&id].seen_before(at);
         let p0 = if seen { p0 } else { threshold };
         if p0 != threshold {
@@ -1147,7 +1176,7 @@ impl Planner {
         }
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(at);
-        track.runway = Some(r);
+        track.used_end = Some(e);
         track.end = None;
         track.landing_delay_ms = Some(delay);
         track.push_on_course(Leg::new(
@@ -1171,7 +1200,7 @@ impl Planner {
         let Some(&id) = self.by_flight.get(flight) else {
             return;
         };
-        let Some(r) = self.tracks[&id].runway else {
+        let Some(r) = self.tracks[&id].used_runway(&self.scene) else {
             return;
         };
         let i = (0..=self.spots[r].len())
@@ -1212,7 +1241,7 @@ impl Planner {
         let Some(&id) = self.by_flight.get(flight) else {
             return;
         };
-        let Some(r) = self.tracks[&id].runway else {
+        let Some(r) = self.tracks[&id].used_runway(&self.scene) else {
             return;
         };
         let p0 = flat(self.position(id, at).0);
@@ -1626,7 +1655,7 @@ impl Planner {
         );
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(at);
-        track.runway = Some(end.runway);
+        track.used_end = Some(e);
         track.line_key = None;
         track.line_place = None;
         if forced {
@@ -1941,7 +1970,8 @@ impl Planner {
         }
         let moving = !matches!(leg.motion, Motion::Still { .. });
         let named = |r: usize| {
-            track.runway == Some(r) || track.end.is_some_and(|e| self.scene.ends[e].runway == r)
+            track.used_runway(&self.scene) == Some(r)
+                || track.end.is_some_and(|e| self.scene.ends[e].runway == r)
         };
         let on_named = self.scene.runways_under(flat(p)).any(named);
         for r in self.scene.runways_under(flat(p)) {

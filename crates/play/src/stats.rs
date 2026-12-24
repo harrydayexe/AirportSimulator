@@ -3,12 +3,10 @@
 
 use std::collections::VecDeque;
 
-use airport::command::{Reason, Visibility};
 use airport::state::Kind;
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms, Output, Snapshot};
 use serde::{Deserialize, Serialize};
 
-use crate::describe::emergency_name;
 use crate::events::seconds;
 
 /// How often the history takes a sample.
@@ -57,10 +55,6 @@ pub struct History {
     pub movements: Vec<u32>,
     /// Diversions over the hour before.
     pub diversions: Vec<u32>,
-    /// Sim seconds when each disruption of those hours began, in order.
-    pub mark_s: Vec<u32>,
-    /// What each of those disruptions is, in words.
-    pub mark_text: Vec<String>,
 }
 
 /// One sample of the history.
@@ -80,8 +74,6 @@ pub struct Tally {
     movements: VecDeque<(Ms, Ms)>,
     diversions: VecDeque<Ms>,
     samples: VecDeque<Sample>,
-    marks: VecDeque<(u32, String)>,
-    foggy: bool,
 }
 
 fn count(n: usize) -> u32 {
@@ -105,61 +97,9 @@ impl Tally {
             Output::Diverted { at_ms, .. } => self.diversions.push_back(*at_ms),
             _ => {}
         }
-        let mark = self.disruption(output);
-        if let Some((at, text)) = mark {
-            self.mark(at, text);
-        }
         assert!(
             self.movements.len() + self.diversions.len() <= before + 1,
             "tally: counted twice"
-        );
-    }
-
-    /// The disruption `output` begins, if it begins one.
-    fn disruption(&mut self, output: &Output) -> Option<(Ms, String)> {
-        let (at, text) = match output {
-            Output::RunwayClosed { runway, at_ms, .. } => (*at_ms, format!("{runway} closed")),
-            Output::GroundStopStarted { at_ms, reason, .. } => {
-                let text = match reason {
-                    Reason::Storm => "Thunderstorm",
-                    _ => "Ground stop",
-                };
-                (*at_ms, text.to_owned())
-            }
-            Output::EmergencyDeclared {
-                flight,
-                at_ms,
-                kind,
-            } => (*at_ms, format!("{} {flight}", emergency_name(*kind))),
-            Output::ConditionsChanged {
-                at_ms, visibility, ..
-            } => {
-                let was = std::mem::replace(&mut self.foggy, *visibility == Visibility::Low);
-                if was || !self.foggy {
-                    return None;
-                }
-                (*at_ms, "Fog".to_owned())
-            }
-            _ => return None,
-        };
-        assert!(!text.is_empty(), "tally: a disruption with no name");
-        Some((at, text))
-    }
-
-    /// Notes a disruption that began at `at`, for the recovery chart.
-    ///
-    /// # Panics
-    /// If `text` is empty.
-    pub fn mark(&mut self, at: Ms, text: String) {
-        assert!(!text.is_empty(), "tally: a mark with no words");
-        self.marks.push_back((seconds(at), text));
-        while self.marks.len() > SAMPLES_KEPT {
-            self.marks.pop_front();
-        }
-        assert!(
-            self.marks.len() <= SAMPLES_KEPT,
-            "tally: {} marks",
-            self.marks.len()
         );
     }
 
@@ -240,11 +180,6 @@ impl Tally {
             history.movements.push(s.movements);
             history.diversions.push(s.diversions);
         }
-        let since = history.time_s.first().copied().unwrap_or(0);
-        for (at_s, text) in self.marks.iter().filter(|(at_s, _)| *at_s >= since) {
-            history.mark_s.push(*at_s);
-            history.mark_text.push(text.clone());
-        }
         history
     }
 
@@ -294,7 +229,7 @@ mod tests {
     use super::*;
     use crate::preset::Preset;
     use airport::Airport;
-    use airport::command::{Command, StopScope};
+    use airport::command::{Command, Reason, StopScope};
 
     fn landing(flight: &str, earliest_ms: Ms, hold_ms: Option<Ms>) -> Command {
         Command::RequestLanding {
@@ -384,6 +319,5 @@ mod tests {
         assert_eq!(history.time_s, vec![6_000]);
         assert_eq!(history.diversions, vec![1]);
         assert_eq!(history.movements, vec![3]);
-        assert_eq!(history.mark_s, Vec::<u32>::new(), "before the sample");
     }
 }

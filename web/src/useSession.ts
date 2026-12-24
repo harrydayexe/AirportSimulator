@@ -16,11 +16,13 @@ import {
   type Event,
   type Frame,
   type PlainAirfield,
+  type PlainDisruption,
   type PlainHistory,
   type PlainLayout,
   type PlainStats,
   applyRoster,
   copyAirfield,
+  copyDisruptions,
   copyFrame,
   copyHistory,
   copyLayout,
@@ -80,6 +82,7 @@ export interface Panel {
   clock: string;
   stats: PlainStats;
   events: Event[];
+  disruptions: PlainDisruption[];
   aircraft: [number, string][];
   surprises: SurpriseLevel;
 }
@@ -119,6 +122,7 @@ function panelOf(live: Live): Panel {
     clock: live.session.clockText(),
     stats: copyStats(live.session),
     events: live.events,
+    disruptions: copyDisruptions(live.session),
     aircraft: Array.from(live.roster, ([id, a]) => [id, a.flight]),
     surprises: live.session.surpriseLevel(),
   };

@@ -8,6 +8,7 @@
 
 pub mod card;
 pub mod describe;
+pub mod disruptions;
 pub mod events;
 pub mod feed;
 pub mod geom;

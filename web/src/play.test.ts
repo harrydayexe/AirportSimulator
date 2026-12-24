@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import init, {
+  DisruptionKind,
   Preset,
   RunwayMode,
   Session,
@@ -37,11 +38,22 @@ interface Frame {
   flags: number[];
 }
 
+/** One disruption as `airport-sim play` prints it. */
+interface Disruption {
+  number: number;
+  kind: string;
+  at_s: number;
+  ended_s: number | null;
+  text: string;
+  detail: string;
+}
+
 /** What `airport-sim play` prints. */
 interface Summary {
   end_ms: number;
   fingerprint: string;
   frames: Frame[];
+  disruptions: Disruption[];
 }
 
 /** The session's frame now, in the shape the native summary prints. */
@@ -56,6 +68,18 @@ function frameOf(session: Session): Frame {
     phase: Array.from(session.aircraftPhase()),
     flags: Array.from(session.aircraftFlags()),
   };
+}
+
+/** The session's disruptions now, in the shape the native summary prints. */
+function disruptionsOf(session: Session): Disruption[] {
+  return session.disruptions().map((d) => ({
+    number: d.number,
+    kind: DisruptionKind[d.kind].replace(/(?<=[a-z])(?=[A-Z])/g, "_").toLowerCase(),
+    at_s: d.atS,
+    ended_s: d.endedS ?? null,
+    text: d.text,
+    detail: d.detail,
+  }));
 }
 
 /** Ticks a session at 120x in 250 ms steps (30 sim seconds each) up to `endS`, taking a frame at each of `times`. */
@@ -103,6 +127,8 @@ test.each(["0", "1", "2", "7", "18446744073709551615"])(
     );
     expect(frames).toEqual(summary.frames);
     expect(session.fingerprint()).toBe(summary.fingerprint);
+    expect(summary.disruptions.length).toBeGreaterThan(0);
+    expect(disruptionsOf(session)).toEqual(summary.disruptions);
     session.free();
   },
   300_000,

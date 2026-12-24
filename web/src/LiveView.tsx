@@ -166,7 +166,7 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
           {panel && (
             <StatsList stats={panel.stats} />
           )}
-          <RecoveryChart history={history} />
+          <RecoveryChart history={history} disruptions={panel?.disruptions ?? []} />
 
           {airfield && (
             <p className="sub">

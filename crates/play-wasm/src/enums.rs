@@ -322,6 +322,26 @@ mirror! {
 }
 
 mirror! {
+    /// What a disruption is.
+    DisruptionKind = play::disruptions::DisruptionKind {
+        /// A runway closed.
+        RunwayClosed = 0,
+        /// Movements stopped.
+        GroundStop = 1,
+        /// Movements stopped by a thunderstorm.
+        Thunderstorm = 2,
+        /// Low visibility.
+        Fog = 3,
+        /// The wind turned.
+        WindShift = 4,
+        /// A flight declared a mayday.
+        Mayday = 5,
+        /// A flight declared a pan-pan.
+        PanPan = 6,
+    }
+}
+
+mirror! {
     /// The size of model an aircraft is drawn with.
     Shape = play::looks::Shape {
         /// A small single-engined plane.

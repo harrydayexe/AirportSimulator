@@ -11,10 +11,11 @@ import {
   SurpriseKind,
 } from "../wasm/airport_play_wasm.js";
 import { type Event as PlaneEvent, type PlainCard, copyCard } from "../live";
-import { DEFAULT_START, type Live, type Start, useSession } from "../useSession";
+import { DEFAULT_START, type Live, type Panel, type Start, useSession } from "../useSession";
 import type { View } from "./camera";
 import { AirspaceMap, type AirspaceHandle } from "./AirspaceMap";
 import { DisruptionBar } from "./DisruptionBar";
+import { FindPlane } from "./FindPlane";
 import { type Label, Labels, labelsFor } from "./labels";
 import { Options } from "./Options";
 import { PlaneCard } from "./PlaneCard";
@@ -47,13 +48,9 @@ const MESSAGE_MS = 6_000;
 const CLICK_PIXELS = 5;
 const PAN_PIXELS = 80;
 const ZOOM_STEP = 1.25;
-const CARD_GAP = 18;
-/** How far the card starts above its plane, clear of the plane's own label. */
-const CARD_RISE = 14;
 /** How far a label floats above what it names. */
 const LABEL_LIFT = 20;
 const WIDE_ENOUGH = "(min-width: 1024px)";
-const NONE = new Uint32Array();
 
 /** A mayday the user asked for, whose plane is not in the scene yet. */
 interface Mayday {
@@ -76,7 +73,6 @@ export function AirportPage({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<AirspaceHandle>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<AirportScene | undefined>(undefined);
   const selectedRef = useRef<number | undefined>(undefined);
   const pressRef = useRef<{ x: number; y: number } | undefined>(undefined);
@@ -127,22 +123,6 @@ export function AirportPage({
     else if (live.frame.ids.includes(id)) select(id, live);
   };
 
-  const placeCard = (scene: AirportScene, { frame }: Live) => {
-    const [canvas, element] = [canvasRef.current, cardRef.current];
-    const row = selectedRef.current === undefined ? -1 : frame.ids.indexOf(selectedRef.current);
-    if (!canvas || !element || row < 0) return;
-    const { x, y } = scene.pixelOf(frame, row);
-    const { top, right, bottom, left } = scene.insets;
-    const [w, h] = [element.offsetWidth, element.offsetHeight];
-    const beside = x + CARD_GAP + w > canvas.clientWidth - right ? x - CARD_GAP - w : x + CARD_GAP;
-    const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(high, v));
-    const at = {
-      x: clamp(beside, left + 12, canvas.clientWidth - right - w - 12),
-      y: clamp(y - CARD_RISE, top + 12, canvas.clientHeight - bottom - h - 12),
-    };
-    element.style.transform = `translate(${at.x}px, ${at.y}px)`;
-  };
-
   const placeLabels = (scene: AirportScene, { frame }: Live) => {
     labels.forEach((label, i) => {
       const element = labelsRef.current?.children[i] as HTMLElement | undefined;
@@ -175,7 +155,6 @@ export function AirportPage({
       framesRef.current.count++;
       if (!scene) return;
       scene.update(live.frame, live.roster);
-      placeCard(scene, live);
       placeLabels(scene, live);
     },
     onPanel: (live) => {
@@ -312,9 +291,6 @@ export function AirportPage({
       />
       <div className={airfield && AirportScene.foggy(airfield) ? "haze on" : "haze"} />
       <Labels labels={labels} ref={labelsRef} />
-      {selected !== undefined && card && (
-        <PlaneCard ref={cardRef} id={selected} card={card} adrift={blind !== undefined} command={command} onClose={() => select(undefined, undefined)} />
-      )}
       <div className="overlay">
         <div className="top" data-covers="top">
           <TopStrip clock={panel?.clock} airfield={airfield} speed={speed} onSpeed={changeSpeed} onPause={togglePause}>
@@ -328,6 +304,35 @@ export function AirportPage({
             <button type="button" aria-pressed={panelOpen} onClick={() => setPanelOpen(!panelOpen)}>
               Panel
             </button>
+            {panel && (
+              <Popover
+                side="below"
+                align="end"
+                name="Find a plane"
+                label={
+                  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                    <path
+                      d="M7 2a5 5 0 1 0 0 10A5 5 0 1 0 7 2zM10.6 10.6L14 14"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                }
+              >
+                {(close) => (
+                  <FindPlane
+                    aircraft={planesInView(panel, live.current)}
+                    selected={selected}
+                    onChoose={(id) => {
+                      select(id, live.current);
+                      close();
+                    }}
+                  />
+                )}
+              </Popover>
+            )}
             {layout && airfield && (
               <Popover side="below" align="end" label="Options">
                 {(close) => (
@@ -362,16 +367,13 @@ export function AirportPage({
             </p>
           )}
         </div>
-        <div className="side" data-covers="right">
-          {panelOpen && panel && (
-            <SidePanel
-              panel={panel}
-              history={history}
-              visible={live.current?.frame.ids ?? NONE}
-              selected={selected}
-              onSelect={(id) => select(id, live.current)}
-            />
+        <div className="chosen" data-covers="left">
+          {selected !== undefined && card && (
+            <PlaneCard id={selected} card={card} command={command} onClose={() => select(undefined, undefined)} />
           )}
+        </div>
+        <div className="side" data-covers="right">
+          {panelOpen && panel && <SidePanel panel={panel} history={history} />}
         </div>
         <div className="bottom">
           <DisruptionBar airfield={airfield} message={message} command={command} onMayday={mayday} />
@@ -396,15 +398,20 @@ const MOVES: Record<string, [number, number, number]> = {
   "-": [0, 0, 1 / ZOOM_STEP],
 };
 
+/** The planes in the scene now, by name. */
+function planesInView({ aircraft }: Panel, live: Live | undefined): [number, string][] {
+  return aircraft.filter(([id]) => live?.frame.ids.includes(id)).sort((a, b) => a[1].localeCompare(b[1]));
+}
+
 /** How much of the page's edges the controls cover. */
 function insetsOf(root: HTMLElement) {
   const page = root.getBoundingClientRect();
   const of = (edge: string) => root.querySelector(`[data-covers="${edge}"]`)?.getBoundingClientRect();
-  const [top, right, bottom] = [of("top"), of("right"), of("bottom")];
+  const [top, right, bottom, left] = [of("top"), of("right"), of("bottom"), of("left")];
   return {
     top: top ? top.bottom - page.top : 0,
     right: right && right.width > 0 ? page.right - right.left : 0,
     bottom: bottom ? page.bottom - bottom.top : 0,
-    left: 0,
+    left: left && left.width > 0 ? left.right - page.left : 0,
   };
 }
