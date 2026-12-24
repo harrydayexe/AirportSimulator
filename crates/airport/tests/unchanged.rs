@@ -130,6 +130,7 @@ fn outputs(config: &AirportConfig, timed: Vec<Timed>, end_ms: Ms) -> Vec<Output>
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn an_airport_with_the_default_settings_decides_what_it_always_did() {
     let digests: Vec<u64> = [
         (AirportConfig::demo(), false),

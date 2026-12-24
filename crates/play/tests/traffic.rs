@@ -20,6 +20,7 @@ fn first_day(preset: Preset, level: TrafficLevel, rush_hours: bool) -> Vec<Comma
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_normal_day_has_as_many_arrivals_as_in_life() {
     for preset in Preset::REAL {
         let asked = preset.operations().unwrap().arrivals_a_day;
@@ -106,6 +107,7 @@ fn calm_days(preset: Preset) {
 macro_rules! copes_with_a_normal_day {
     ($($name:ident: $preset:ident),* $(,)?) => {
         $(#[test]
+        #[ignore = "simulation: run by `just sims`"]
         fn $name() {
             calm_days(Preset::$preset);
         })*
@@ -126,6 +128,7 @@ copes_with_a_normal_day! {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_real_airport_opens_at_half_past_eight_with_planes_at_its_gates() {
     for preset in Preset::REAL {
         let mut session = Session::new(SessionOptions {

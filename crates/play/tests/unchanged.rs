@@ -37,6 +37,7 @@ fn digest(preset: Preset, seed: u64) -> u64 {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_invented_airports_play_the_same_days_as_before() {
     let days = Preset::INVENTED.map(|preset| [1, 2].map(|seed| digest(preset, seed)));
     assert_eq!(
