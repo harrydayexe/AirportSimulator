@@ -85,3 +85,5 @@ every way that passes another runway's queue, and every way much longer than the
 - **HKG.** Nothing to change.
 - **CDG.** Landings on 27R went down the road where 27L's queue stands. A second road beside it takes
   them.
+- **JFK.** Nothing to change.
+- **ORD.** Planes for 22L drove through 28R's queue. Each now has a taxiway of its own.
