@@ -47,10 +47,12 @@ import {
   tarmac,
 } from "./ground";
 import { SIZES, yawOf } from "./models";
+import { scatterer } from "./random";
+import { type Scattered, blockShape, land, placed, scatter, treeShape } from "./surroundings";
 import { Planes, placeOf, scaleOf } from "./planes";
 
 /** How high each flat layer lies, in units, so that none flickers against another. */
-const LAYER = { tarmac: 0.02, runway: 0.05, shadows: 0.09, paint: 0.07 } as const;
+const LAYER = { land: 0.01, tarmac: 0.02, runway: 0.05, shadows: 0.09, paint: 0.07 } as const;
 
 const DIM_MS = 1_000;
 const STORM_LIGHT = 0.55;
@@ -86,9 +88,6 @@ export class AirportScene {
   private readonly view: SceneCamera;
   private readonly sky = new HemisphereLight("#ffffff", "#cfd8bd", SKY_LIGHT);
   private readonly sun = new DirectionalLight("#fffaf0", SUN_LIGHT);
-  private readonly background = new Color(colours.GRASS);
-  private readonly fair = new Color(colours.GRASS);
-  private readonly stormy = new Color(colours.STORM_GRASS);
   private readonly materials: Material[] = [];
   private readonly tarmac: MeshLambertMaterial;
   private readonly runways: MeshLambertMaterial[];
@@ -123,11 +122,15 @@ export class AirportScene {
     private readonly layout: PlainLayout,
   ) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, stencil: true });
-    this.scene.background = this.background;
     const fall = shadowFall(layout.viewDeg);
     this.sun.position.set(-fall[0], 1, fall[1]).multiplyScalar(100);
     this.scene.add(this.sky, this.sun);
 
+    const underAll = { vertexColors: true, depthTest: false, depthWrite: false };
+    const ground = new Mesh(land(layout, LAYER.land), this.keep(new MeshLambertMaterial(underAll)));
+    ground.renderOrder = -1;
+    this.scene.add(ground);
+    this.addScattered();
     this.tarmac = this.lambert(colours.TARMAC);
     this.scene.add(new Mesh(tarmac(layout, LAYER.tarmac), this.tarmac));
     this.runways = layout.runways.map((r) => {
@@ -194,6 +197,30 @@ export class AirportScene {
     return this.keep(new MeshLambertMaterial({ color: colour }));
   }
 
+  /** Houses and trees round the airport, as copies of two shapes. */
+  private addScattered(): void {
+    const { surroundings, viewDeg } = this.layout;
+    if (!surroundings) return;
+    const all = scatter(surroundings);
+    const add = (shape: BufferGeometry, things: Scattered[]) => {
+      const mesh = new InstancedMesh(shape, this.lambert("#ffffff"), Math.max(1, things.length));
+      mesh.count = things.length;
+      things.forEach((thing, i) => {
+        mesh.setMatrixAt(i, placed(thing, viewDeg));
+        mesh.setColorAt(i, new Color(colours.SCATTERED[thing.kind]));
+      });
+      this.scene.add(mesh);
+    };
+    add(
+      blockShape(),
+      all.filter((thing) => thing.kind !== "tree"),
+    );
+    add(
+      treeShape(),
+      all.filter((thing) => thing.kind === "tree"),
+    );
+  }
+
   private addStands(): InstancedMesh {
     const stands = [...this.layout.terminals.flatMap((t) => t.stands), ...this.layout.remoteStands];
     const mesh = new InstancedMesh(standMark(LAYER.paint), this.lambert("#ffffff"), Math.max(1, stands.length));
@@ -213,11 +240,7 @@ export class AirportScene {
   /** Slanting lines over the canvas, two canvases tall so that they can fall for ever. */
   private addRain(): LineSegments {
     const points: number[] = [];
-    let seed = 1;
-    const random = () => {
-      seed = (seed * 16_807) % 2_147_483_647;
-      return seed / 2_147_483_647;
-    };
+    const random = scatterer();
     for (let i = 0; i < RAIN_LINES; i++) {
       const [x, y] = [random() - 0.5, random()];
       const length = 0.02 + random() * 0.03;
@@ -289,7 +312,8 @@ export class AirportScene {
       const partWay: Spot = [near[0] + (far[0] - near[0]) * 0.22, near[1] + (far[1] - near[1]) * 0.22];
       return { spots: [near, partWay], margin: 26, height: 6 };
     }
-    return { spots: [...this.runwayEnds(), ...l.buildings.flatMap((b) => b.corners)], margin: 6, height: 0 };
+    const paved = [...l.buildings.flatMap((b) => b.corners), ...l.aprons.flat()];
+    return { spots: [...this.runwayEnds(), ...paved], margin: 6, height: 0 };
   }
 
   setView(view: View): void {
@@ -381,7 +405,6 @@ export class AirportScene {
     const light = 1 - (1 - STORM_LIGHT) * this.dim;
     this.sky.intensity = SKY_LIGHT * (1 - (1 - STORM_LIGHT) * 0.6 * this.dim);
     this.sun.intensity = SUN_LIGHT * light * (1 - 0.35 * this.dim);
-    this.background.copy(this.fair).lerp(this.stormy, this.dim);
     this.rain.visible = this.dim > 0.01;
     if (!this.rain.visible) return;
     const { camera } = this.view;
@@ -440,6 +463,19 @@ export class AirportScene {
     return this.pixel(
       this.position.set((r.lowX + r.highX) / 2 / DM_PER_UNIT, 0, -(r.lowY + r.highY) / 2 / DM_PER_UNIT),
     );
+  }
+
+  /** Where on the canvas a point on the ground is, in decimetres. */
+  pixelOfGround(x: number, y: number): Pixel {
+    return this.pixel(this.position.set(x / DM_PER_UNIT, 0, -y / DM_PER_UNIT));
+  }
+
+  /** How far clockwise from straight up in the picture something on `bearingDeg` is, in degrees. */
+  slantOf(bearingDeg: number): number {
+    const here = this.pixelOfGround(0, 0);
+    const bearing = (bearingDeg * Math.PI) / 180;
+    const there = this.pixelOfGround(Math.sin(bearing) * 1e5, Math.cos(bearing) * 1e5);
+    return (Math.atan2(there.x - here.x, here.y - there.y) * 180) / Math.PI;
   }
 
   private pixel(at: Vector3): Pixel {

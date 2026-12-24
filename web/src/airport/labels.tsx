@@ -1,7 +1,7 @@
-// The labels over the scene: closed runways and emergencies. React writes
-// their words a few times a second, and the frame loop moves them.
+// The labels over the scene: closed runways, emergencies and the names of
+// places. React writes their words, and the frame loop moves them.
 import type { Ref } from "react";
-import type { Aircraft, PlainAirfield } from "../live";
+import type { Aircraft, PlainAirfield, PlainName } from "../live";
 import { Emergency } from "../wasm/airport_play_wasm.js";
 
 export interface Label {
@@ -39,4 +39,27 @@ export function Labels({ labels, ref }: { labels: Label[]; ref: Ref<HTMLDivEleme
       ))}
     </div>
   );
+}
+
+/** The names of places round the airport, in order; those too far away to see have an arrow towards them. */
+export function Places({ names, ref }: { names: PlainName[]; ref: Ref<HTMLDivElement> }) {
+  return (
+    <div className="labels" aria-hidden="true" ref={ref}>
+      {names.map((n, i) => (
+        <span key={i} className="place">
+          {n.text}
+          {n.bearingDeg !== undefined && (
+            <svg viewBox="0 0 12 12" width="12" height="12">
+              <path d="M6 11V2M2.5 5.5L6 1.5l3.5 4" fill="none" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+          )}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Whether boxes `a` and `b` touch. */
+export function overlaps(a: DOMRectReadOnly, b: DOMRectReadOnly): boolean {
+  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 }

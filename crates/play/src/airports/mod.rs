@@ -1,6 +1,8 @@
 //! The real airports, as data. Positions are whole metres on the airport's
 //! own grid: how far along `grid_deg`, then how far to the left of it.
 
+use serde::{Deserialize, Serialize};
+
 #[rustfmt::skip]
 mod layouts;
 #[rustfmt::skip]
@@ -143,7 +145,8 @@ pub struct AirportData {
 }
 
 /// What covers the ground everywhere that nothing else does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Ground {
     /// Farmland.
     Fields,
@@ -160,7 +163,8 @@ pub enum Ground {
 }
 
 /// What a patch of ground is, in the order to draw them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Area {
     /// Sea, lake, dock or reservoir.
     Water,
@@ -181,7 +185,8 @@ pub enum Area {
 }
 
 /// What a line on the ground is, in the order to draw them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Line {
     /// A river too narrow to have banks.
     River,

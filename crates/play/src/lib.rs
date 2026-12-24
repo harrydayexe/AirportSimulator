@@ -26,6 +26,7 @@ pub mod session;
 pub mod stats;
 pub mod stops;
 pub mod surprise;
+pub mod surroundings;
 pub mod taxi;
 pub mod track;
 pub mod view;

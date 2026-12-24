@@ -5,8 +5,8 @@
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::{
-    BuildingKind, DisruptionKind, Emergency, EventKind, Reason, RunwayMode, Severity, Shape,
-    StopScope, Surface, Visibility, WakeClass,
+    AreaKind, BuildingKind, DisruptionKind, Emergency, EventKind, GroundKind, LineKind, Reason,
+    RunwayMode, Severity, Shape, StopScope, Surface, Visibility, WakeClass,
 };
 
 /// A count as a `u32`, saturating.
@@ -366,6 +366,92 @@ pub struct BuildingLayout {
     pub height_dm: i32,
 }
 
+/// A patch of ground round an airport.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchLayout {
+    /// What is on it.
+    pub kind: AreaKind,
+    /// Its corners in order, flat: x then y.
+    pub corners: Vec<i32>,
+}
+
+/// A road, railway or river.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineLayout {
+    /// Which it is.
+    pub kind: LineKind,
+    /// Where it runs, flat: x then y.
+    pub points: Vec<i32>,
+}
+
+/// The name of a place round an airport.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameLayout {
+    /// What to write.
+    pub text: String,
+    /// Where to write it, decimetres east.
+    pub x: i32,
+    /// Where to write it, decimetres north.
+    pub y: i32,
+    /// The true bearing of the place in degrees, if it is too far to see.
+    #[wasm_bindgen(js_name = bearingDeg)]
+    pub bearing_deg: Option<u16>,
+}
+
+/// What is round a real airport.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurroundingsLayout {
+    /// What covers the ground where nothing else does.
+    pub ground: GroundKind,
+    /// The corners of the airport's own ground, flat: x then y.
+    pub fence: Vec<i32>,
+    /// Patches of ground, in the order to draw them.
+    pub patches: Vec<PatchLayout>,
+    /// Lines over them, in the order to draw them.
+    pub lines: Vec<LineLayout>,
+    /// Names of places.
+    pub names: Vec<NameLayout>,
+}
+
+impl From<play::surroundings::SurroundingsLayout> for SurroundingsLayout {
+    fn from(s: play::surroundings::SurroundingsLayout) -> Self {
+        Self {
+            ground: s.ground.into(),
+            fence: flat(&s.fence),
+            patches: s
+                .patches
+                .into_iter()
+                .map(|p| PatchLayout {
+                    kind: p.kind.into(),
+                    corners: flat(&p.corners),
+                })
+                .collect(),
+            lines: s
+                .lines
+                .into_iter()
+                .map(|l| LineLayout {
+                    kind: l.kind.into(),
+                    points: flat(&l.points),
+                })
+                .collect(),
+            names: s
+                .names
+                .into_iter()
+                .map(|n| NameLayout {
+                    text: n.text,
+                    x: n.point.0,
+                    y: n.point.1,
+                    bearing_deg: n.bearing_deg,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// The fixed layout of the scene.
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -403,6 +489,8 @@ pub struct Layout {
     /// How large planes are drawn, as a percentage.
     #[wasm_bindgen(js_name = planePercent)]
     pub plane_percent: u16,
+    /// What is round a real airport; an invented one stands on grass.
+    pub surroundings: Option<SurroundingsLayout>,
     /// The centre of the ring planes wait on, decimetres east.
     #[wasm_bindgen(js_name = ringX)]
     pub ring_x: i32,
@@ -487,6 +575,7 @@ impl From<play::view::Layout> for Layout {
             taxiway_width_dm: l.taxiway_width_dm,
             view_deg: l.view_deg,
             plane_percent: l.plane_percent,
+            surroundings: l.surroundings.map(SurroundingsLayout::from),
             ring_x: l.ring.centre.0,
             ring_y: l.ring.centre.1,
             ring_radius: l.ring.radius,

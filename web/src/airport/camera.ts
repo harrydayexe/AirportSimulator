@@ -25,6 +25,9 @@ export interface Insets {
 
 /** From what the camera looks at to the camera, in a view along east. */
 const FROM_TARGET = { east: 300, up: 480, north: -560 } as const;
+/** How far behind and in front of the camera there may be ground in the picture, in units. */
+const NEARER = 5_000;
+const FURTHER = 7_000;
 const GLIDE_MS = 500;
 const MAX_ZOOM = 14;
 const MARGIN = 1.04;
@@ -32,7 +35,7 @@ const MARGIN = 1.04;
 const eased = (t: number) => t * t * (3 - 2 * t);
 
 export class SceneCamera {
-  readonly camera = new OrthographicCamera(-1, 1, 1, -1, 1, 6_000);
+  readonly camera = new OrthographicCamera(-1, 1, 1, -1, -NEARER, FURTHER);
   private readonly controls: MapControls;
   private readonly fromTarget: Vector3;
   /** Which way over the ground is up in the picture. */
