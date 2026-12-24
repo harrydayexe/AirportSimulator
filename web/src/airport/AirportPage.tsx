@@ -4,19 +4,19 @@ import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useMemo,
 import {
   type CommandResult,
   EventKind,
-  type Preset,
   type Session,
   Severity,
   Speed,
   SurpriseKind,
 } from "../wasm/airport_play_wasm.js";
-import { type Event as PlaneEvent, type PlainCard, copyCard, copyCatalogue } from "../live";
-import { airportAt, asksForAirport } from "../pages";
-import { DEFAULT_START, type Live, type Panel, type Start, useSession } from "../useSession";
+import { type Event as PlaneEvent, type PlainAirportCard, type PlainCard, copyCard, copyCatalogue, isTrap, readDesign } from "../live";
+import { airportAt, asksForAirport, designAt } from "../pages";
+import { type Airport, DEFAULT_START, type Live, type Panel, type Start, useSession } from "../useSession";
 import type { View } from "./camera";
-import { AirportPicker } from "./AirportPicker";
+import { AirportPicker, type Chosen } from "./AirportPicker";
 import { AirspaceMap, type AirspaceHandle } from "./AirspaceMap";
 import { DisruptionBar } from "./DisruptionBar";
+import { type Asked, DrawPage } from "./DrawPage";
 import { FindPlane } from "./FindPlane";
 import { type Label, Labels, Places, labelsFor, overlaps } from "./labels";
 import { Options } from "./Options";
@@ -28,13 +28,14 @@ import { SidePanel } from "./SidePanel";
 import { TopStrip } from "./TopStrip";
 
 /** How the first airport chosen starts: busy from the first frame. */
-const START: Omit<Start, "preset"> = {
+const START: Omit<Start, "airport"> = {
   ...DEFAULT_START,
   speed: Speed.X10,
   underWay: true,
 };
 
 const APP_NAME = "Airport Simulator";
+const DESIGN_NAME = "Your airport";
 
 const VIEWS: [View, string][] = [
   ["airport", "Airport"],
@@ -63,6 +64,21 @@ interface Mayday {
   flight?: string;
 }
 
+/** The pages an airport is chosen on. */
+type Chooser = "cards" | "drawing";
+
+/** What the address asks for of a design, if it asks for one: the one the drawing page opens on if there is none. */
+function askedFor(hash: string): Asked | undefined {
+  const asked = designAt(hash);
+  if (!asked) return undefined;
+  try {
+    return { design: readDesign(asked.code), playing: asked.playing && asked.code !== undefined, reason: undefined };
+  } catch (e: unknown) {
+    if (isTrap(e) || !(e instanceof Error)) return { design: undefined, playing: false, reason: String(e) };
+    return { design: readDesign(), playing: false, reason: e.message };
+  }
+}
+
 /** Runs `work` once the page has been painted as it is now. Returns how to call it off. */
 function afterPaint(work: () => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -78,22 +94,23 @@ function afterPaint(work: () => void): () => void {
 export function AirportPage({
   ready,
   active,
-  hash,
+  address,
   loadError,
 }: {
   ready: boolean;
   active: boolean;
-  /** The address's `#`, which says which airport to show. */
-  hash: string;
+  /** Whose `#` says which airport to show: another object each time that the address changes. */
+  address: { hash: string };
   loadError: string | undefined;
 }) {
   const cards = useMemo(() => (ready ? copyCatalogue() : []), [ready]);
-  const chosen = active ? airportAt(hash, cards) : undefined;
-  const choosing = ready ? chosen === undefined : !asksForAirport(hash);
+  const asked = useMemo(() => (ready ? askedFor(address.hash) : undefined), [ready, address]);
+  const chosen = active ? chosenAt(address.hash, cards, asked) : undefined;
+  const choosing = chosen || (!ready && asksToPlay(address.hash)) ? undefined : chooserAt(address.hash);
   /** The airport whose picture is in the scene. */
-  const [drawn, setDrawn] = useState<Preset | undefined>();
-  /** Whether the airport was chosen from the cards, which stay until its picture is ready. */
-  const [picked, setPicked] = useState(false);
+  const [drawn, setDrawn] = useState<Airport | undefined>();
+  /** Where the airport was chosen, if on a page, which stays until its picture is ready. */
+  const [chosenOn, setChosenOn] = useState<Chooser | undefined>();
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
@@ -104,7 +121,7 @@ export function AirportPage({
   const pressRef = useRef<{ x: number; y: number } | undefined>(undefined);
   const maydayRef = useRef<Mayday | undefined>(undefined);
   const resumeRef = useRef<Speed>(START.speed);
-  const [start, setStart] = useState<Omit<Start, "preset">>(START);
+  const [start, setStart] = useState<Omit<Start, "airport">>(START);
   const [selected, setSelected] = useState<number | undefined>();
   const [card, setCard] = useState<PlainCard | undefined>();
   const [labels, setLabels] = useState<Label[]>([]);
@@ -204,7 +221,7 @@ export function AirportPage({
         scene.update(live.frame, live.roster);
         placeLabels(scene, live);
       } else if (blind === undefined) return;
-      if (drawn !== live.preset) setDrawn(live.preset);
+      if (drawn !== live.airport) setDrawn(live.airport);
     },
     onPanel: (live) => {
       setLabels(labelsFor(live.airfield, live.roster));
@@ -215,19 +232,21 @@ export function AirportPage({
   });
   const { live, layout, airfield, panel, history, speed, stopped, error } = session;
   const problem = loadError ?? (stopped && `${stopped}. Reload the page to start afresh.`) ?? error;
-  const elsewhere = drawn !== chosen?.preset;
-  const waiting = picked && elsewhere && !problem;
-  // An airport that can't open leaves the picker up, not another airport under its name.
+  const elsewhere = drawn !== chosen?.airport;
+  const waiting = chosenOn !== undefined && elsewhere && !problem;
+  // An airport that can't open leaves the page it was chosen on up, not another airport under its name.
   const stuck = problem !== undefined && drawn !== undefined && elsewhere;
-  const picking = choosing || waiting || stuck;
+  /** The page that covers the airport. */
+  const cover = choosing ?? (waiting || stuck ? (chosenOn ?? chooserAt(address.hash)) : undefined);
+  const opening = waiting && !choosing ? chosen : undefined;
 
   useEffect(() => {
-    if (choosing) setPicked(true);
-    else if (picked && !picking) {
-      setPicked(false);
+    if (choosing) setChosenOn(choosing);
+    else if (chosenOn && !cover) {
+      setChosenOn(undefined);
       canvasRef.current?.focus();
     }
-  }, [choosing, picking, picked]);
+  }, [choosing, cover, chosenOn]);
 
   /** Starts a session, at the speed there is now. */
   const begin = (from: Start) => {
@@ -236,15 +255,15 @@ export function AirportPage({
     session.start(next);
   };
   /** Goes to another airport, with everything else as it is now. */
-  const moveTo = (preset: Preset) => begin({ ...start, surprises: panel?.surprises ?? start.surprises, preset });
+  const moveTo = (airport: Airport) => begin({ ...start, surprises: panel?.surprises ?? start.surprises, airport });
   const moveToRef = useRef(moveTo);
   moveToRef.current = moveTo;
 
-  const preset = chosen?.preset;
+  const airport = chosen?.airport;
   useEffect(() => {
-    if (preset === undefined || live.current?.preset === preset) return;
-    return afterPaint(() => moveToRef.current(preset));
-  }, [preset, live]);
+    if (airport === undefined || live.current?.airport === airport) return;
+    return afterPaint(() => moveToRef.current(airport));
+  }, [airport, live]);
 
   useEffect(() => {
     const [canvas, root] = [canvasRef.current, rootRef.current];
@@ -288,7 +307,7 @@ export function AirportPage({
 
   useEffect(() => {
     document.title = chosen ? `${chosen.name}, ${APP_NAME}` : APP_NAME;
-  }, [chosen]);
+  }, [chosen?.name]);
 
   useEffect(() => {
     if (message === undefined) return;
@@ -315,7 +334,7 @@ export function AirportPage({
   const togglePause = () => changeSpeed(speed === Speed.Paused ? resumeRef.current : Speed.Paused);
 
   useEffect(() => {
-    if (picking) return;
+    if (cover) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       const inControl = (e.target as Element).closest?.("button, input, select, a, summary");
       if (e.key === " " && !inControl) {
@@ -358,16 +377,22 @@ export function AirportPage({
     <>
       <AirportPicker
         cards={cards}
-        showing={active && picking}
-        opening={waiting && !choosing ? preset : undefined}
+        showing={active && cover === "cards"}
+        opening={opening}
         last={drawn}
+        problem={problem}
+      />
+      <DrawPage
+        asked={asked}
+        showing={active && cover === "drawing"}
+        opening={opening}
         problem={problem}
       />
       <div
         ref={rootRef}
         className="airport"
-        hidden={choosing}
-        inert={picking}
+        hidden={choosing !== undefined}
+        inert={cover !== undefined}
         onMouseDown={(e) => {
           if ((e.target as Element).closest("button")) e.preventDefault();
         }}
@@ -436,14 +461,14 @@ export function AirportPage({
                   )}
                 </Popover>
               )}
-              {layout && airfield && preset !== undefined && (
+              {layout && airfield && airport !== undefined && (
                 <Popover side="below" align="end" label="Options">
                   {(close) => (
                     <Options
                       stopped={stopped !== undefined}
                       layout={layout}
                       airfield={airfield}
-                      start={{ ...start, preset }}
+                      start={{ ...start, airport }}
                       level={panel?.surprises ?? start.surprises}
                       command={command}
                       onStart={(from) => {
@@ -488,6 +513,22 @@ export function AirportPage({
     </>
   );
 }
+
+/** The airport the address asks to play, if there is one, and its name. */
+function chosenAt(hash: string, cards: readonly PlainAirportCard[], asked: Asked | undefined): Chosen | undefined {
+  if (asked?.playing && asked.design) return { airport: asked.design.code, name: DESIGN_NAME };
+  const card = airportAt(hash, cards);
+  return card && { airport: card.preset, name: card.name };
+}
+
+/** Whether the address asks to play an airport, known or not. */
+function asksToPlay(hash: string): boolean {
+  const design = designAt(hash);
+  return design ? design.playing && design.code !== undefined : asksForAirport(hash);
+}
+
+/** The page to choose an airport on that goes with the address. */
+const chooserAt = (hash: string): Chooser => (designAt(hash) ? "drawing" : "cards");
 
 /** An arrow to the north, because the picture is turned to suit the runways. */
 function North({ slant }: { slant: number }) {

@@ -1,9 +1,15 @@
 import { useState } from "react";
 import { type CommandResult, type Session, SurpriseLevel, TrafficLevel, trafficWords } from "../wasm/airport_play_wasm.js";
-import type { PlainAirfield, PlainLayout } from "../live";
+import { type PlainAirfield, type PlainLayout, withDesign } from "../live";
 import { EnumSelect } from "../parts";
 import { parseSeed } from "../sim";
-import type { Start } from "../useSession";
+import type { Airport, Start } from "../useSession";
+
+/** How busy `airport` is at `level`, in words. */
+const trafficAt = (airport: Airport, level: TrafficLevel): string =>
+  typeof airport === "string"
+    ? withDesign(airport, (design) => design.trafficWords(level))
+    : trafficWords(airport, level);
 
 /** What a person changes now and then: surprises, gates and the seed. */
 export function Options({
@@ -65,7 +71,7 @@ export function Options({
           label="Traffic"
           e={TrafficLevel}
           value={traffic}
-          words={(level) => trafficWords(start.preset, level)}
+          words={(level) => trafficAt(start.airport, level)}
           onChange={setTraffic}
         />
         <label>

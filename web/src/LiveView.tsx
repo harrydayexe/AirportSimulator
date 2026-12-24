@@ -39,7 +39,7 @@ const SPEEDS: [Speed, string][] = [
 export function LivePage({ ready, active }: { ready: boolean; active: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [seedText, setSeedText] = useState(String(DEFAULT_START.seed));
-  const [preset, setPreset] = useState<number>(DEFAULT_START.preset);
+  const [preset, setPreset] = useState<number>(DEFAULT_START.airport as Preset);
   const [traffic, setTraffic] = useState<number>(DEFAULT_START.traffic);
   const [rush, setRush] = useState(DEFAULT_START.rushHours);
   const [surprises, setSurprises] = useState<number>(DEFAULT_START.surprises);
@@ -78,7 +78,7 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
     begin({
       ...DEFAULT_START,
       seed,
-      preset,
+      airport: preset,
       traffic,
       rushHours: rush,
       surprises,

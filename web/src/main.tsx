@@ -181,14 +181,14 @@ function useLoaded(load: () => Promise<void>, wanted: boolean, onError: (e: unkn
 
 function App() {
   const [error, setError] = useState<string | undefined>();
-  const [hash, setHash] = useState(() => window.location.hash);
-  const page: Page = pageOf(hash);
+  const [address, setAddress] = useState(() => ({ hash: window.location.hash }));
+  const page: Page = pageOf(address.hash);
   const failed = useCallback((e: unknown) => setError(`Failed to load the simulator: ${String(e)}`), []);
   const ready = useLoaded(loadSim, page === "#runways" || page === "#replicas", failed);
   const playReady = useLoaded(loadPlay, page === "#airport" || page === "#live", failed);
 
   useEffect(() => {
-    const onHash = () => setHash(window.location.hash);
+    const onHash = () => setAddress({ hash: window.location.hash });
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -197,7 +197,7 @@ function App() {
   return (
     <>
       <div hidden={page !== "#airport"}>
-        <AirportPage ready={playReady} active={page === "#airport"} hash={hash} loadError={error} />
+        <AirportPage ready={playReady} active={page === "#airport"} address={address} loadError={error} />
       </div>
       <main hidden={page === "#airport"}>
         <header>

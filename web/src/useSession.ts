@@ -27,17 +27,22 @@ import {
   copyHistory,
   copyLayout,
   copyStats,
+  isTrap,
   takeEvents,
+  withDesign,
 } from "./live";
 
 const EVENTS_SHOWN = 200;
 const PANEL_MS = 250;
 const CHART_MS = 1_000;
 
+/** Where a session is played: a preset, or the code of a design. */
+export type Airport = Preset | string;
+
 /** How to start a session. */
 export interface Start {
   seed: bigint;
-  preset: Preset;
+  airport: Airport;
   traffic: TrafficLevel;
   rushHours: boolean;
   surprises: SurpriseLevel;
@@ -49,7 +54,7 @@ export interface Start {
 /** The debug page's start, and what other starts change. */
 export const DEFAULT_START: Start = {
   seed: 1n,
-  preset: Preset.ParallelsAndCrossing,
+  airport: Preset.ParallelsAndCrossing,
   traffic: TrafficLevel.Normal,
   rushHours: true,
   surprises: SurpriseLevel.Occasional,
@@ -60,7 +65,7 @@ export const DEFAULT_START: Start = {
 /** A running session and the latest of what it returned, kept outside React. */
 export interface Live {
   session: Session;
-  preset: Preset;
+  airport: Airport;
   seed: string;
   layout: PlainLayout;
   roster: Map<number, Aircraft>;
@@ -104,10 +109,10 @@ interface SessionHandle {
   command(run: (session: Session) => CommandResult): Outcome | undefined;
 }
 
-function open(session: Session, { preset, seed }: Start): Live {
+function open(session: Session, { airport, seed }: Start): Live {
   return {
     session,
-    preset,
+    airport,
     seed: String(seed),
     layout: copyLayout(session),
     roster: new Map(),
@@ -117,6 +122,13 @@ function open(session: Session, { preset, seed }: Start): Live {
     events: [],
     stopped: false,
   };
+}
+
+/** A new session with these options at `airport`. */
+function sessionAt(airport: Airport, options: SessionOptions): Session {
+  if (typeof airport === "string") return withDesign(airport, (design) => Session.ofDesign(design, options));
+  options.preset = airport;
+  return new Session(options);
 }
 
 function panelOf(live: Live): Panel {
@@ -129,9 +141,6 @@ function panelOf(live: Live): Panel {
     surprises: live.session.surpriseLevel(),
   };
 }
-
-/** Whether `e` came from a panic, not from an error the session returned. */
-const isTrap = (e: unknown) => e instanceof WebAssembly.RuntimeError;
 
 /** Moves `live` on by `elapsedMs` of real time and stores what changed. */
 function advance(live: Live, elapsedMs: number): void {
@@ -189,13 +198,12 @@ export function useSession({
       if (stoppedRef.current) return;
       const options = new SessionOptions();
       options.seed = from.seed;
-      options.preset = from.preset;
       options.traffic = from.traffic;
       options.rushHours = from.rushHours;
       options.surprises = from.surprises;
       options.speed = from.speed;
       try {
-        const session = new Session(options);
+        const session = sessionAt(from.airport, options);
         if (from.underWay) session.skipToOpening();
         options.free();
         const old = liveRef.current;

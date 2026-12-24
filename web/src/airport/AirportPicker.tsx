@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { type PlainAirportCard, copyLayoutOf } from "../live";
 import { addressOf } from "../pages";
-import type { Preset } from "../wasm/airport_play_wasm.js";
+import type { Airport } from "../useSession";
 import { Attribution, PageMenu } from "./PageMenu";
 import { Previewer } from "./previews";
+
+/** An airport to play, and its name. */
+export interface Chosen {
+  airport: Airport;
+  name: string;
+}
 
 /** The airports to choose from, each a link to its own address. */
 export function AirportPicker({
@@ -16,19 +22,20 @@ export function AirportPicker({
   cards: PlainAirportCard[];
   showing: boolean;
   /** The airport chosen, until its first frame. */
-  opening: Preset | undefined;
+  opening: Chosen | undefined;
   /** The airport last left, to go on from with the keyboard. */
-  last: Preset | undefined;
+  last: Airport | undefined;
   /** Why there is nothing to choose from, if there isn't. */
   problem: string | undefined;
 }) {
-  const links = useRef(new Map<Preset, HTMLAnchorElement>());
-  const pictures = useRef(new Map<Preset, HTMLCanvasElement>());
-  const [drawn, setDrawn] = useState<ReadonlySet<Preset>>(new Set());
-  const drawnRef = useRef(new Set<Preset>());
+  const links = useRef(new Map<Airport, HTMLAnchorElement>());
+  const pictures = useRef(new Map<Airport, HTMLCanvasElement>());
+  const [drawn, setDrawn] = useState<ReadonlySet<Airport>>(new Set());
+  const drawnRef = useRef(new Set<Airport>());
 
+  const busy = opening !== undefined;
   useEffect(() => {
-    if (!showing || opening !== undefined) return;
+    if (!showing || busy) return;
     const waiting = cards.map((c) => c.preset).filter((p) => !drawnRef.current.has(p));
     if (waiting.length === 0) return;
     const previewer = new Previewer();
@@ -47,11 +54,11 @@ export function AirportPicker({
       cancelAnimationFrame(request);
       previewer.dispose();
     };
-  }, [cards, showing, opening]);
+  }, [cards, showing, busy]);
 
   useEffect(() => {
-    if (showing && opening === undefined && last !== undefined) links.current.get(last)?.focus();
-  }, [showing, opening, last]);
+    if (showing && !busy && last !== undefined) links.current.get(last)?.focus();
+  }, [showing, busy, last]);
 
   return (
     <div className="airport picker" hidden={!showing}>
@@ -85,7 +92,7 @@ export function AirportPicker({
                       if (canvas) pictures.current.set(card.preset, canvas);
                     }}
                   />
-                  {opening === card.preset && <span className="opening">Opening {card.name}…</span>}
+                  {opening?.airport === card.preset && <span className="opening">Opening {card.name}…</span>}
                 </span>
                 <span className="facts">
                   <span className="both">
@@ -105,7 +112,7 @@ export function AirportPicker({
           ))}
         </ul>
         <p className="visually-hidden" role="status">
-          {opening !== undefined && `Opening ${cards.find((c) => c.preset === opening)?.name}…`}
+          {opening && `Opening ${opening.name}…`}
         </p>
         <Attribution />
       </div>
