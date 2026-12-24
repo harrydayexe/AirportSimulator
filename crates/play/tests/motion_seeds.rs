@@ -4,7 +4,8 @@
 //! `PLAY_MOTION_HOURS` (24 for whole days) run more, best with
 //! `--release`; `PLAY_MOTION_PRESET` keeps to one preset, by its serde
 //! name; `PLAY_MOTION_VERBOSE` prints each run's count. The default, six
-//! hours of one seed, is small enough for a debug build.
+//! hours of one seed, is small enough for a debug build. `PLAY_DESIGNS` is
+//! how many airports drawn at random to play as well, one for each seed.
 //!
 //! Forced blends are held to 2% of movements, not the plan's 1%: on a
 //! runway shared by landings and take-offs the airport sends whichever
@@ -12,7 +13,7 @@
 //! without the airport's own plan. Over whole days they run near 0.5% at
 //! `ParallelsAndCrossing` and 1.5% to 2% at the other invented airports.
 //! Four real ones, where planes queue across or beside busy runways, have
-//! limits of their own: see [`most_forced`].
+//! limits of their own: see [`most_forced`]. So do designs, taken together.
 
 mod designs;
 

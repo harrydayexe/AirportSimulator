@@ -69,6 +69,11 @@ options for play:
                   london_city, charles_de_gaulle, dubai, hong_kong,
                   kennedy, o_hare, atlanta or san_francisco; a sweep takes
                   turns unless given
+  --design CODE   in place of --preset, an airport as the drawing page writes
+                  one: a terminal (small, medium or large, -long or -wide),
+                  then for each runway how far east and north of it the
+                  middle is and its length, in metres, such as
+                  medium-wide/0.670.3000/-300.-680.2800
   --airports A    which take turns in a sweep: all (default), invented or real
   --hours N       sim hours to run (default 24)
   --surprises L   off, occasional (default) or frequent
@@ -98,6 +103,7 @@ const TAKEN_BY: &[(&str, &[&str])] = &[
     ("--mistake", &["seeds", "replay"]),
     ("--seeds", &["seeds", "play"]),
     ("--preset", &["play"]),
+    ("--design", &["play"]),
     ("--airports", &["play"]),
     ("--surprises", &["play"]),
     ("--traffic", &["play"]),
@@ -226,13 +232,17 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 options.demo.hours = small(hours)?;
                 options.play.hours = Some(hours);
             }
-            "--preset" | "--airports" | "--surprises" | "--traffic" => {
+            "--preset" | "--design" | "--airports" | "--surprises" | "--traffic" => {
                 let value = args
                     .next()
                     .ok_or_else(|| format!("{arg} needs a value\n\n{USAGE}"))?;
                 match arg.as_str() {
                     "--preset" => {
-                        options.play.preset = Some(play_cmd::parse_name("preset", value)?);
+                        let preset: play::Preset = play_cmd::parse_name("preset", value)?;
+                        options.play.site = Some(preset.into());
+                    }
+                    "--design" => {
+                        options.play.site = Some(play::Design::parse(value)?.into());
                     }
                     "--airports" => {
                         options.play.airports = play_cmd::parse_name("set of airports", value)?;
@@ -296,6 +306,14 @@ fn check_taken(command: &str, options: &Options) -> Result<(), String> {
         if !takes {
             return Err(format!("{command} does not take {given}\n\n{USAGE}"));
         }
+    }
+    if ["--preset", "--design"]
+        .iter()
+        .all(|option| options.given.contains(option))
+    {
+        return Err(format!(
+            "{command} takes --preset or --design, not both\n\n{USAGE}"
+        ));
     }
     Ok(())
 }
@@ -1333,6 +1351,48 @@ mod tests {
         assert_eq!(summary["rejected"], 0);
         assert!(run(&args(&["play", "--preset", "nowhere"])).is_err());
         assert!(run(&args(&["play", "--hours", "0"])).is_err());
+    }
+
+    #[test]
+    fn play_plays_a_design() {
+        let code = "large-wide/0.670.3000/-300.-680.2800";
+        let play = |more: &[&str]| run(&args(&[&["play", "--hours", "1"], more].concat()));
+        let printed = play(&["--design", code]).unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&printed.text).unwrap();
+        assert_eq!(
+            summary["options"]["site"]["design"],
+            serde_json::json!({
+                "terminal": "large_wide",
+                "runways": [
+                    { "along_m": 0, "out_m": 670, "length_m": 3000 },
+                    { "along_m": -300, "out_m": -680, "length_m": 2800 },
+                    null,
+                    null,
+                ],
+            })
+        );
+        assert_eq!(summary["rejected"], 0);
+        let sweep = play(&["--design", code, "--seeds", "0..2"]).unwrap();
+        assert!(sweep.passed, "{}", sweep.text);
+    }
+
+    #[test]
+    fn a_bad_design_or_one_beside_a_preset_is_refused() {
+        let play = |more: &[&str]| run(&args(&[&["play"], more].concat())).unwrap_err();
+        assert_eq!(
+            play(&["--design", "huge/0.670.3000"]),
+            "That address isn't of an airport anyone could draw here"
+        );
+        assert!(play(&["--design"]).starts_with("--design needs a value\n"));
+        let design = ["--design", "medium-wide/0.670.3000"];
+        let preset = ["--preset", "heathrow"];
+        for both in [[design, preset], [preset, design]] {
+            assert!(
+                play(&both.concat()).starts_with("play takes --preset or --design, not both\n")
+            );
+        }
+        let elsewhere = run(&args(&[&["seeds"], &design[..]].concat())).unwrap_err();
+        assert!(elsewhere.starts_with("seeds does not take --design\n"));
     }
 
     #[test]

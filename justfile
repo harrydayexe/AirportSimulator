@@ -122,11 +122,18 @@ play-motion seeds="0..1000" hours="24":
     PLAY_MOTION_SEEDS="{{ seeds }}" PLAY_MOTION_HOURS={{ hours }} \
         cargo test --release -p play --features paranoid --test motion_seeds -- --ignored
 
-# Press the airport page's buttons at random over many seeds, on every preset, to see that nothing stops the session
+# Press the airport page's buttons at random over many seeds, on every preset and ten designs each, to see that nothing stops the session
 [group("test")]
 play-buttons seeds="0..500" hours="10":
     PLAY_BUTTON_SEEDS="{{ seeds }}" PLAY_BUTTON_HOURS={{ hours }} \
         cargo test --release -p play --features paranoid --test buttons -- --ignored
+
+# Check the same motion invariants at airports drawn at random, one for each seed
+[group("test")]
+play-designs count="200" hours="24":
+    PLAY_DESIGNS={{ count }} PLAY_MOTION_HOURS={{ hours }} \
+        cargo test --release -p play --features paranoid --test motion_seeds -- \
+        --ignored the_planner_invariants_hold_at_any_design
 
 # Play seeds under faults until one fails or you stop it (Ctrl-C), e.g. overnight
 [group("test")]

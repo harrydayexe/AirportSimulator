@@ -3,10 +3,10 @@
 
 use std::fmt::Write as _;
 
-use play::Preset;
 use play::demand::TrafficLevel;
 use play::session::{Session, SessionOptions};
 use play::surprise::SurpriseLevel;
+use play::{Preset, Site};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -45,9 +45,9 @@ impl Airports {
 /// What `play` was asked to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayOptions {
-    /// The preset, if given; a sweep otherwise takes turns.
-    pub preset: Option<Preset>,
-    /// The airports that take turns in a sweep without a preset.
+    /// The preset or the design, if given; a sweep otherwise takes turns.
+    pub site: Option<Site>,
+    /// The airports that take turns in a sweep without one.
     pub airports: Airports,
     /// Traffic level, if given.
     pub traffic: Option<TrafficLevel>,
@@ -126,17 +126,23 @@ fn name(value: &impl Serialize) -> String {
     to_text(value).trim().trim_matches('"').to_owned()
 }
 
+/// The option that names `site`, and its name there.
+fn site_args(site: Site) -> (&'static str, String) {
+    match site {
+        Site::Preset(preset) => ("--preset", name(&preset)),
+        Site::Design(design) => ("--design", design.code()),
+    }
+}
+
 /// The arguments that play `seed` again as a sweep with `options` did: as a
 /// sweep of one, since only a sweep checks for refusals and for one stride
 /// reaching the same end.
-fn replay_args(seed: u64, preset: Preset, hours: u64, options: &PlayOptions) -> String {
+fn replay_args(seed: u64, site: Site, hours: u64, options: &PlayOptions) -> String {
     let end = seed
         .checked_add(1)
         .map_or_else(String::new, |end| end.to_string());
-    let mut args = format!(
-        "play --seeds {seed}..{end} --preset {} --hours {hours}",
-        name(&preset)
-    );
+    let (option, site) = site_args(site);
+    let mut args = format!("play --seeds {seed}..{end} {option} {site} --hours {hours}");
     if let Some(traffic) = &options.traffic {
         let _ = write!(args, " --traffic {}", name(traffic));
     }
@@ -146,13 +152,13 @@ fn replay_args(seed: u64, preset: Preset, hours: u64, options: &PlayOptions) -> 
     args
 }
 
-/// The session options for `seed` from `options`, with the preset given
-/// or `fallback`.
+/// The session options for `seed` from `options`, at the airport given or
+/// `fallback`.
 fn session_options(seed: u64, options: &PlayOptions, fallback: Preset) -> SessionOptions {
     let defaults = SessionOptions::default();
     SessionOptions {
         seed,
-        site: options.preset.unwrap_or(fallback).into(),
+        site: options.site.unwrap_or(fallback.into()),
         traffic: options.traffic.unwrap_or(defaults.traffic),
         surprises: options.surprises.unwrap_or(defaults.surprises),
         ..defaults
@@ -173,7 +179,7 @@ pub fn run(seed: u64, options: &PlayOptions) -> Result<Printed, String> {
     Ok(Printed::ok(to_text(&summary(&session, &frames))))
 }
 
-/// Plays the seeds of `seeds` in turn, each on its preset (taking turns
+/// Plays the seeds of `seeds` in turn, each at its airport (taking turns
 /// unless one is given), stopping at the first that an assertion stops,
 /// that has a request refused, or that ends elsewhere when
 /// its time passes in one stride instead of by the minute.
@@ -185,7 +191,6 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
         let presets = options.airports.presets();
         let turn = seed % u64::try_from(presets.len()).expect("a few presets");
         let fallback = presets[usize::try_from(turn).expect("a few presets")];
-        let preset = options.preset.unwrap_or(fallback);
         let session_options = session_options(seed, options, fallback);
         let outcome = unless_stopped(|| {
             let mut session = Session::new(session_options);
@@ -208,14 +213,15 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
             Err(message) => Some(format!("stopped by an assertion in the code: {message}")),
         };
         if let Some(message) = failure {
-            let mut text = format!("seed {seed} failed ({}): {message}\n", name(&preset));
+            let (_, site) = site_args(session_options.site);
+            let mut text = format!("seed {seed} failed ({site}): {message}\n");
             if seed > first {
                 let _ = writeln!(text, "seeds {first} to {} passed before it", seed - 1);
             }
             let _ = writeln!(
                 text,
                 "\nreplay it: cargo run --release -p airport-sim --features paranoid -- {}",
-                replay_args(seed, preset, hours, options)
+                replay_args(seed, session_options.site, hours, options)
             );
             return Printed {
                 text,
@@ -237,24 +243,31 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
 
 #[cfg(test)]
 mod tests {
+    use play::Design;
+
     use super::*;
 
     #[test]
     fn a_failing_seed_is_replayed_as_the_sweep_played_it() {
         let mut options = PlayOptions::default();
         assert_eq!(
-            replay_args(412, Preset::SingleRunway, 24, &options),
+            replay_args(412, Preset::SingleRunway.into(), 24, &options),
             "play --seeds 412..413 --preset single_runway --hours 24"
         );
         options.traffic = Some(TrafficLevel::Busy);
         options.surprises = Some(SurpriseLevel::Frequent);
         assert_eq!(
-            replay_args(u64::MAX, Preset::MidfieldTerminal, 6, &options),
+            replay_args(u64::MAX, Preset::MidfieldTerminal.into(), 6, &options),
             format!(
                 "play --seeds {}.. --preset midfield_terminal --hours 6 --traffic busy \
                  --surprises frequent",
                 u64::MAX
             )
+        );
+        let design = Design::parse("large-wide/0.670.3000/-300.-680.2800").unwrap();
+        assert_eq!(
+            replay_args(7, design.into(), 3, &PlayOptions::default()),
+            "play --seeds 7..8 --design large-wide/0.670.3000/-300.-680.2800 --hours 3"
         );
     }
 }
