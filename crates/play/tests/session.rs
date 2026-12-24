@@ -315,7 +315,7 @@ fn surprise_lines(session: &mut Session) -> Vec<EventLine> {
 #[test]
 #[ignore = "simulation: run by `just sims`"]
 fn the_same_triggers_reach_the_same_fingerprint_however_time_passes() {
-    for preset in Preset::INVENTED {
+    for preset in Preset::ALL {
         let play = |step: Ms| {
             let mut session = Session::new(options(21, preset, SurpriseLevel::Occasional));
             for (i, kind) in TRIGGERS.into_iter().enumerate() {

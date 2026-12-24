@@ -170,8 +170,8 @@ mod tests {
     use crate::scene::{HOLD_LEVELS, Scene};
 
     /// How long the airport gives a type for its final approach.
-    fn span(preset: Preset, aircraft_type: u16) -> Ms {
-        let final_m = u64::from(preset.config().final_approach_nm) * METRES_PER_NM;
+    fn span(final_approach_nm: u32, aircraft_type: u16) -> Ms {
+        let final_m = u64::from(final_approach_nm) * METRES_PER_NM;
         let kt = u64::from(aircraft(aircraft_type).approach_speed_kt);
         final_m * 3_600_000 / (kt * METRES_PER_NM)
     }
@@ -179,8 +179,9 @@ mod tests {
     #[test]
     #[ignore = "simulation: run by `just sims`"]
     fn every_way_down_from_the_ring_can_be_flown_and_ends_along_the_runway() {
-        for preset in Preset::INVENTED {
+        for preset in Preset::ALL {
             let scene = Scene::of(preset);
+            let final_nm = preset.config().final_approach_nm;
             for (end, degree) in scene
                 .ends
                 .iter()
@@ -190,7 +191,7 @@ mod tests {
                     let i = u16::try_from(i).unwrap();
                     let level = u32::from(degree) % HOLD_LEVELS;
                     let from = scene.ring_point(degree * 10, level);
-                    let way = way_down(from, end, i, span(preset, i));
+                    let way = way_down(from, end, i, span(final_nm, i));
                     let said = format!("{preset:?} {} {} from {degree}", end.name, i);
                     assert!(way.fits(), "{said}: {} dm/s", way.speed_dm_s);
                     let [.., join, threshold] = way.points[..] else {
