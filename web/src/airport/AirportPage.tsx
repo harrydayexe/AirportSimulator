@@ -214,17 +214,20 @@ export function AirportPage({
     },
   });
   const { live, layout, airfield, panel, history, speed, stopped, error } = session;
-  const problem = loadError ?? stopped ?? error;
-  const waiting = picked && drawn !== chosen?.preset && !problem;
-  const picking = choosing || waiting;
+  const problem = loadError ?? (stopped && `${stopped}. Reload the page to start afresh.`) ?? error;
+  const elsewhere = drawn !== chosen?.preset;
+  const waiting = picked && elsewhere && !problem;
+  // An airport that can't open leaves the picker up, not another airport under its name.
+  const stuck = problem !== undefined && drawn !== undefined && elsewhere;
+  const picking = choosing || waiting || stuck;
 
   useEffect(() => {
     if (choosing) setPicked(true);
-    else if (picked && !waiting) {
+    else if (picked && !picking) {
       setPicked(false);
       canvasRef.current?.focus();
     }
-  }, [choosing, waiting, picked]);
+  }, [choosing, picking, picked]);
 
   /** Starts a session, at the speed there is now. */
   const begin = (from: Start) => {
@@ -461,7 +464,6 @@ export function AirportPage({
             {problem && (
               <p className="card notice" role="alert">
                 {problem}
-                {stopped && " Reload the page to start afresh."}
               </p>
             )}
           </div>
