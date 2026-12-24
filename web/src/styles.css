@@ -731,6 +731,17 @@ th {
   justify-self: start;
   min-height: 0;
 }
+.overlay .north {
+  grid-area: 2 / 1;
+  align-self: end;
+  justify-self: start;
+  display: grid;
+  justify-items: center;
+  color: #3d3d38;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+}
 .overlay .side {
   z-index: 2;
   grid-area: 2 / 2 / -1 / 3;
@@ -748,8 +759,13 @@ th {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 14px;
-  padding: 8px 12px;
+  gap: 6px 11px;
+  padding: 8px 10px;
+}
+.top-strip > button,
+.top-strip .buttons button,
+.top-strip .popover > button {
+  padding-inline: 8px;
 }
 .top-strip .clock {
   font-size: 18px;
@@ -762,6 +778,15 @@ th {
   line-height: 1.2;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
+}
+.top-strip .airport-name {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.top-strip .use {
+  flex: 0 1 auto;
+  max-width: 200px;
+  line-height: 1.2;
 }
 .top-strip .fact {
   display: inline-flex;
@@ -803,13 +828,13 @@ th {
   display: grid;
   min-width: 160px;
 }
-.page-menu a {
+.page-menu > a {
   padding: 8px 10px;
   border-radius: 6px;
   color: var(--text-primary);
   text-decoration: none;
 }
-.page-menu a:hover {
+.page-menu > a:hover {
   background: var(--surface-2);
 }
 .options,
@@ -879,7 +904,9 @@ th {
   gap: 6px;
 }
 .closures strong {
+  flex: 1;
   min-width: 5em;
+  white-space: nowrap;
 }
 .side-panel {
   display: flex;
@@ -969,7 +996,7 @@ th {
 .airspace {
   position: relative;
   flex: 0 1 312px;
-  min-width: 190px;
+  min-width: 180px;
   height: 126px;
   margin: 0 0 0 auto;
   padding: 6px;
@@ -1147,6 +1174,12 @@ th {
   display: block;
   height: 100%;
   background: var(--series-1);
+}
+.page-menu .attribution {
+  max-width: 240px;
+  margin-top: 6px;
+  padding: 8px 10px 2px;
+  border-top: 1px solid var(--grid);
 }
 .attribution {
   color: var(--text-secondary);

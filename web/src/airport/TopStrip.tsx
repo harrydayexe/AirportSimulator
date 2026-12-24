@@ -11,8 +11,9 @@ const SPEEDS: [Speed, string][] = [
   [Speed.X60, "60×"],
 ];
 
-/** The time, what is happening, the wind, the runways in use and the speed. */
+/** The airport, the time, what is happening, the wind, the runways in use and the speed. */
 export function TopStrip({
+  name,
   clock,
   airfield,
   speed,
@@ -20,6 +21,8 @@ export function TopStrip({
   onPause,
   children,
 }: {
+  /** The airport's name, which leads back to the others. */
+  name: string | undefined;
   clock: string | undefined;
   airfield: PlainAirfield | undefined;
   speed: Speed;
@@ -31,6 +34,11 @@ export function TopStrip({
   return (
     <div className="card top-strip">
       <PageMenu />
+      {name && (
+        <a className="airport-name" href="#airport" title="Choose another airport">
+          {name}
+        </a>
+      )}
       <strong className="clock">{clock ?? "--:--"}</strong>
       <strong className="headline" role="status" title={airfield?.headline}>
         {airfield?.headline}
@@ -38,7 +46,7 @@ export function TopStrip({
       {airfield && (
         <>
           <Wind airfield={airfield} />
-          <span className="fact">{airfield.runwayUse}</span>
+          <span className="fact use">{airfield.runwayUse}</span>
         </>
       )}
       <div className="buttons" role="group" aria-label="Speed">

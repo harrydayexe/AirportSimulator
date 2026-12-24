@@ -44,7 +44,7 @@ export function Options({
       />
       {layout.terminals.map((t, i) => (
         <label key={t.name}>
-          Gates open
+          Gates open, {t.name}
           <select
             value={airfield.gates[i]?.open ?? 0}
             onChange={(e) => command((s) => s.setGates(t.name, Number(e.target.value)))}

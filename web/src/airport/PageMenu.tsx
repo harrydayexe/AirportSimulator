@@ -20,6 +20,7 @@ export function PageMenu() {
               {p.label}
             </a>
           ))}
+          <Attribution />
         </nav>
       )}
     </Popover>
