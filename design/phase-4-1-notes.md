@@ -1,0 +1,75 @@
+# Phase 4-1: notes from building it
+
+What was decided while building `phase-4-1-presets.md`, where the design left a choice open, and every
+number that was tuned.
+
+## How it was built
+
+- **Branch.** `phase-4`, as asked, not `phase-4-1`. No pull request was opened.
+- **Commits.** One for each ticket, two fixes that T5 and T6 needed, and one for each airport that
+  changed in T11.
+
+## Choices
+
+**T1, the data**
+- `SURROUNDINGS` has no code to match an airport by. A test checks the order instead: each fence must
+  go round its own airport's runways.
+
+**T2, the ground**
+- Each terminal stands at the middle of its own stands.
+- A departure that no arriving plane brings waits in the shared parking. When the parking is full,
+  planes stand in line beyond the last row and then in further rows, which may be on grass.
+- A queue goes back along the shortest way to the nearest gate, then on along the taxiways, then
+  straight on.
+- Where a landing leaves its runway is worked out in one place, `airport::layout::exit_point`.
+
+**T3, runway modes**
+- A runway that goes on standby finishes the approaches already under way. It is still open, so it
+  doesn't count as closed.
+- An arrival that only a standby runway could take diverts. An onward flight that couldn't take off
+  again is refused as `no_suitable_runway`.
+- The taxi table replaces both the straight measure and 3-4's detour.
+- A displaced threshold may be at most half the runway.
+- A runway in a plan turns round only for its own tailwind.
+
+**T4, plans and winds**
+- Plans are scored on the steady wind, and their tailwind and crosswind limits are checked on gusts.
+- The plan is looked at again after every command and every whole minute.
+- Setting a runway's mode by hand stops the planning for the rest of the session.
+
+**T5, surprises**
+- If no other usual wind is more than 60° away, any other one is used.
+- A shift that would end during a storm ends when the storm lifts.
+- Pressing Close runway with nothing left to close says "Every runway in use is already closed".
+
+**T7, drawing**
+- "Airport" fits the runways, buildings and aprons. "Gates" fits the busiest terminal's stands.
+- Planes are drawn at most 72 m wide.
+
+**T8, surroundings**
+- A far place's name stands 800 m outside the fence.
+- The ground is one mesh, drawn first and without a depth test, because its layers flickered.
+
+**T9 and T10, the picker**
+- The catalogue draws layouts without measuring taxi distances, so that it opens quickly.
+- Choosing another airport while paused starts it at the last running speed, as "New session" does.
+- The top strip's runway use may wrap to two lines, or three at O'Hare and Atlanta.
+
+## Numbers that were tuned
+
+| What | From | To | Why |
+|---|---|---|---|
+| SFO arrivals a day | 570 | 540 | At 570 a calm day's average delay reached 22 minutes. The limit is 15 |
+| Dubai's forced moves | 2% | 6% | Disrupted day, seed 0: 4.8% |
+| Heathrow's, Kennedy's and SFO's forced moves | 2% | 4% | Disrupted day, seed 0: 2.8%, 2.7% and 3.1% |
+
+Worst average delay on a calm day, over three seeds: LCY 40 s, ATL 113 s, HKG 116 s, CDG 160 s,
+LGW 197 s, DXB 224 s, JFK 316 s, ORD 327 s, LHR 492 s, SFO 685 s. None diverted a plane.
+
+## T11, looking at each airport
+
+Each was played for 100 minutes on Normal at 60× (what ten minutes at 10× shows), then Close runway,
+Wind shift, Fog and Mayday were pressed in turn, with pictures of every view. A script also listed
+every way that passes another runway's queue, and every way much longer than the straight line.
+
+- **LGW.** Two exits at the west end ran almost on top of each other. They now join.
