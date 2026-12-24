@@ -2,10 +2,10 @@
 //! worked out by hand from the presets' layouts rather than from the
 //! planner's own geometry.
 
-use airport::command::{Command, Onward, Output, Reason, StopScope};
+use airport::command::{Command, Emergency, Onward, Output, Reason, StopScope};
 use airport::{Airport, Ms};
 use play::Preset;
-use play::motion::{FrameColumns, Planner};
+use play::motion::{FLAG_MAYDAY, FLAG_PAN_PAN, FrameColumns, Planner};
 use play::scene::Scene;
 use play::track::Phase;
 
@@ -70,6 +70,15 @@ impl Rig {
             .expect("aircraft in the frame");
         let phase = Phase::ALL[usize::from(columns.phase[row])];
         (columns.x[row], columns.y[row], columns.z[row], phase)
+    }
+
+    /// The flags of aircraft `id` at `t`, or `None` once it has left.
+    fn flags(&mut self, id: u32, t: Ms) -> Option<u8> {
+        self.to(t);
+        let mut columns = FrameColumns::default();
+        self.planner.frame(t, &mut columns);
+        let row = columns.ids.iter().position(|i| *i == id)?;
+        Some(columns.flags[row])
     }
 
     fn find<T>(&self, pick: impl Fn(&Output) -> Option<T>) -> T {
@@ -406,4 +415,98 @@ fn a_reroute_while_about_to_move_up_the_line_is_continuous() {
         }
         rig.to(rig.clock + 1_000);
     }
+}
+
+#[test]
+fn a_mayday_is_flagged_until_the_plane_parks_and_not_after() {
+    let mut rig = Rig::new(Preset::SingleRunway);
+    rig.send(
+        0,
+        &Command::RequestLanding {
+            flight: "BAW1".into(),
+            aircraft: "A320".into(),
+            earliest_ms: 300_000,
+            onward: Some(Onward {
+                flight: "BAW2".into(),
+                earliest_ms: 3_600_000,
+            }),
+            hold_ms: None,
+        },
+    );
+    let id = rig.planner.id_of("BAW1").unwrap();
+    rig.send(
+        100_000,
+        &Command::DeclareEmergency {
+            flight: "BAW1".into(),
+            kind: Emergency::Mayday,
+        },
+    );
+    rig.planner.take_roster();
+    rig.to(360_000);
+    let parks = rig.find(|o| match o {
+        Output::GateAssigned { parks_ms, .. } => Some(*parks_ms),
+        _ => None,
+    });
+    let mayday = |flags: Option<u8>| flags.unwrap() & FLAG_MAYDAY != 0;
+    assert!(mayday(rig.flags(id, parks - 1)));
+    assert!(rig.planner.take_roster().is_empty());
+    assert!(!mayday(rig.flags(id, parks)));
+    let roster = rig.planner.take_roster();
+    assert_eq!(roster.len(), 1);
+    assert_eq!((roster[0].id, roster[0].emergency), (id, None));
+    assert_eq!(roster[0].notice, "");
+    let pushed = 3_600_000 + parks;
+    assert!(!mayday(rig.flags(id, pushed + 60_000)));
+    assert_eq!(rig.planner.flight_of(id), Some("BAW2"));
+    let roster = rig.planner.take_roster();
+    assert_eq!(roster.len(), 1);
+    assert_eq!(roster[0].emergency, None);
+}
+
+#[test]
+fn parking_without_an_emergency_changes_nothing_in_the_roster() {
+    let mut rig = Rig::new(Preset::SingleRunway);
+    rig.send(0, &landing("BAW1", 300_000));
+    rig.planner.take_roster();
+    rig.to(900_000);
+    assert!(
+        rig.outputs
+            .iter()
+            .any(|o| matches!(o, Output::Parked { .. }))
+    );
+    assert!(rig.planner.take_roster().is_empty());
+}
+
+#[test]
+fn a_departures_pan_pan_lasts_until_it_leaves_the_scene() {
+    let mut rig = Rig::new(Preset::SingleRunway);
+    rig.send(
+        0,
+        &Command::RequestDeparture {
+            flight: "EZY1".into(),
+            aircraft: "A320".into(),
+            earliest_ms: 60_000,
+        },
+    );
+    let id = rig.planner.id_of("EZY1").unwrap();
+    rig.send(
+        120_000,
+        &Command::DeclareEmergency {
+            flight: "EZY1".into(),
+            kind: Emergency::PanPan,
+        },
+    );
+    let mut t = 120_000;
+    let mut seen = 0;
+    while let Some(flags) = rig.flags(id, t) {
+        assert_ne!(flags & FLAG_PAN_PAN, 0, "at {t}");
+        seen += 1;
+        t += 5_000;
+    }
+    assert!(seen > 60, "in the scene for only {seen} checks");
+    assert!(
+        rig.outputs
+            .iter()
+            .any(|o| matches!(o, Output::Departed { .. }))
+    );
 }

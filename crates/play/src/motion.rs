@@ -734,6 +734,7 @@ impl Planner {
                 at_ms,
                 parks_ms,
             } => self.gate_assigned(flight, terminal, *gate, *at_ms, *parks_ms),
+            Output::Parked { flight, .. } => self.end_emergency(flight),
             Output::LeftGate { flight, at_ms, .. } => self.left_gate(flight, *at_ms),
             Output::PushedBack {
                 flight,
@@ -968,6 +969,26 @@ impl Planner {
         if let Some(e) = end {
             self.relay_line(e, at);
         }
+    }
+
+    /// Ends the emergency of `flight`, now at its gate.
+    fn end_emergency(&mut self, flight: &str) {
+        let Some(track) = self.track(flight) else {
+            return;
+        };
+        assert!(
+            track.arriving,
+            "end_emergency: {flight} parked as a departure"
+        );
+        if track.emergency.take().is_none() {
+            return;
+        }
+        let entry = Self::entry(track);
+        assert!(
+            entry.notice.is_empty(),
+            "end_emergency: {flight} still has a label"
+        );
+        self.roster.push(entry);
     }
 
     fn approach(&mut self, flight: &str, runway: &str, at: Ms, lands: Ms) {
