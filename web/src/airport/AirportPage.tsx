@@ -16,7 +16,7 @@ import type { View } from "./camera";
 import { AirspaceMap, type AirspaceHandle } from "./AirspaceMap";
 import { DisruptionBar } from "./DisruptionBar";
 import { FindPlane } from "./FindPlane";
-import { type Label, Labels, labelsFor } from "./labels";
+import { type Label, Labels, Places, labelsFor, overlaps } from "./labels";
 import { Options } from "./Options";
 import { PlaneCard } from "./PlaneCard";
 import { nearest } from "./pick";
@@ -72,6 +72,7 @@ export function AirportPage({
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
+  const placesRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<AirspaceHandle>(null);
   const sceneRef = useRef<AirportScene | undefined>(undefined);
   const selectedRef = useRef<number | undefined>(undefined);
@@ -123,7 +124,9 @@ export function AirportPage({
     else if (live.frame.ids.includes(id)) select(id, live);
   };
 
-  const placeLabels = (scene: AirportScene, { frame, roster }: Live) => {
+  /** Moves the labels, then the names of places, which give way to them and to each other. */
+  const placeLabels = (scene: AirportScene, { frame, roster, layout }: Live) => {
+    const taken: DOMRectReadOnly[] = [];
     labels.forEach((label, i) => {
       const element = labelsRef.current?.children[i] as HTMLElement | undefined;
       if (!element) return;
@@ -133,7 +136,23 @@ export function AirportPage({
       element.hidden = at === undefined;
       const shape = label.aircraft === undefined ? undefined : roster.get(label.aircraft)?.shape;
       const lift = shape === undefined ? LABEL_LIFT : Math.max(LABEL_LIFT, scene.ringPixels(shape));
-      if (at) element.style.transform = `translate(${at.x}px, ${at.y - lift}px) translate(-50%, -100%)`;
+      if (!at) return;
+      const { offsetWidth: width, offsetHeight: height } = element;
+      const box = new DOMRectReadOnly(at.x - width / 2, at.y - lift - height, width, height);
+      element.style.transform = `translate(${box.x}px, ${box.y}px)`;
+      taken.push(box);
+    });
+    layout.surroundings?.names.forEach((name, i) => {
+      const element = placesRef.current?.children[i] as HTMLElement | undefined;
+      if (!element) return;
+      const at = scene.pixelOfGround(name.x, name.y);
+      const { offsetWidth: width, offsetHeight: height } = element;
+      const box = new DOMRectReadOnly(at.x - width / 2, at.y - height / 2, width, height);
+      const covered = taken.some((other) => overlaps(box, other));
+      element.style.visibility = covered ? "hidden" : "visible";
+      element.style.transform = `translate(${box.x}px, ${box.y}px)`;
+      if (name.bearingDeg !== undefined) element.style.setProperty("--way", `${scene.slantOf(name.bearingDeg)}deg`);
+      if (!covered) taken.push(box);
     });
   };
 
@@ -292,6 +311,7 @@ export function AirportPage({
         onPointerUp={release}
       />
       <div className={airfield && AirportScene.foggy(airfield) ? "haze on" : "haze"} />
+      <Places names={layout?.surroundings?.names ?? []} ref={placesRef} />
       <Labels labels={labels} ref={labelsRef} />
       <div className="overlay">
         <div className="top" data-covers="top">

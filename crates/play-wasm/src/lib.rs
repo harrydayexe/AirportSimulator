@@ -13,14 +13,15 @@ mod enums;
 mod values;
 
 pub use enums::{
-    BuildingKind, DisruptionKind, Emergency, EventKind, Phase, Preset, Reason, RunwayMode,
-    Severity, Shape, Speed, StopScope, Surface, SurpriseKind, SurpriseLevel, TrafficLevel,
-    Visibility, WakeClass,
+    AreaKind, BuildingKind, DisruptionKind, Emergency, EventKind, GroundKind, LineKind, Phase,
+    Preset, Reason, RunwayMode, Severity, Shape, Speed, StopScope, Surface, SurpriseKind,
+    SurpriseLevel, TrafficLevel, Visibility, WakeClass,
 };
 
 pub use values::{
     Airfield, BuildingLayout, Card, CommandResult, Disruption, EventLine, GatesState, History,
-    Layout, RosterEntry, RunwayLayout, RunwayState, StandLayout, Stats, StopState, TerminalLayout,
+    Layout, LineLayout, NameLayout, PatchLayout, RosterEntry, RunwayLayout, RunwayState,
+    StandLayout, Stats, StopState, SurroundingsLayout, TerminalLayout,
 };
 
 /// Whole sim seconds as the user reads them, as [`Session::clock_text`]

@@ -6,14 +6,17 @@ use airport::state::RunwaySnapshot;
 use airport::{Ms, Snapshot};
 use serde::{Deserialize, Serialize};
 
+use crate::airports::{LAYOUTS, SURROUNDINGS};
 use crate::describe::{hour_and_minute, stopped_on};
 use crate::events::seconds;
+use crate::field::Field;
 use crate::geom::distance;
 use crate::scene::{Bounds, BuildingKind, Scene};
 use crate::surprise::storming;
+use crate::surroundings::SurroundingsLayout;
 
 /// A point in decimetres east and north of the origin.
-fn xy(p: (i64, i64)) -> (i32, i32) {
+pub(crate) fn xy(p: (i64, i64)) -> (i32, i32) {
     let x = i32::try_from(p.0).expect("scene points fit an i32");
     let y = i32::try_from(p.1).expect("scene points fit an i32");
     (x, y)
@@ -115,6 +118,8 @@ pub struct Layout {
     /// How large planes are drawn, as a percentage of the size that suits
     /// an invented airport, whose runways are far apart.
     pub plane_percent: u16,
+    /// What is round a real airport; an invented one stands on grass.
+    pub surroundings: Option<SurroundingsLayout>,
     /// Westmost, southmost, eastmost and northmost edges.
     pub bounds: (i32, i32, i32, i32),
     /// The ground alone, with a margin: runways, taxi lines and stands, as
@@ -163,7 +168,12 @@ impl Layout {
             taxi_offsets.push(u32::try_from(taxi_points.len() / 2).expect("few points"));
         }
         let (min_x, min_y, max_x, max_y) = edges(&scene.bounds);
-        let real = scene.field().map(crate::field::Field::airport);
+        let real = scene.field().map(Field::airport);
+        let surroundings = real.and_then(|airport| {
+            let row = LAYOUTS.iter().position(|a| a.code == airport.code)?;
+            let middle = scene.ring.centre;
+            Some(SurroundingsLayout::of(airport, SURROUNDINGS[row], middle))
+        });
         let layout = Self {
             runways: scene
                 .runways
@@ -209,6 +219,7 @@ impl Layout {
             taxiway_width_dm: real.map_or(TAXIWAY_WIDTHS_DM.1, |_| TAXIWAY_WIDTHS_DM.0),
             view_deg: real.map_or(INVENTED_VIEW_DEG, |airport| airport.grid_deg),
             plane_percent: real.map_or(100, |_| REAL_PLANE_PERCENT),
+            surroundings,
             bounds: (min_x, min_y, max_x, max_y),
             airfield_bounds: (0, 0, 0, 0),
         };

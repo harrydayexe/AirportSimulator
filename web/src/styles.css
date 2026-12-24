@@ -1018,6 +1018,19 @@ th {
   font-weight: 600;
   white-space: nowrap;
 }
+.place {
+  position: absolute;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  color: #5a5a52;
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.place svg {
+  transform: rotate(var(--way));
+}
 .label.closed,
 .label.mayday {
   border-color: #b8201f;

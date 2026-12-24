@@ -92,6 +92,60 @@ mirror! {
 }
 
 mirror! {
+    /// What covers the ground round an airport.
+    GroundKind = play::airports::Ground {
+        /// Farmland.
+        Fields = 0,
+        /// Dense streets and blocks.
+        City = 1,
+        /// Suburban streets.
+        Houses = 2,
+        /// Sand.
+        Sand = 3,
+        /// Open water.
+        Sea = 4,
+        /// Woodland.
+        Trees = 5,
+    }
+}
+
+mirror! {
+    /// What a patch of ground is, in the order to draw them.
+    AreaKind = play::airports::Area {
+        /// Sea, lake, dock or reservoir.
+        Water = 0,
+        /// Land in the sea.
+        Land = 1,
+        /// High ground.
+        Hills = 2,
+        /// Marsh.
+        Marsh = 3,
+        /// Woods and parks.
+        Woods = 4,
+        /// Suburban streets.
+        Houses = 5,
+        /// Dense streets and blocks.
+        City = 6,
+        /// Warehouses and yards.
+        Works = 7,
+    }
+}
+
+mirror! {
+    /// What a line on the ground is, in the order to draw them.
+    LineKind = play::airports::Line {
+        /// A river too narrow to have banks.
+        River = 0,
+        /// A railway.
+        Railway = 1,
+        /// A main road.
+        Road = 2,
+        /// A motorway.
+        Motorway = 3,
+    }
+}
+
+mirror! {
     /// How fast sim time runs.
     Speed = play::Speed {
         /// Stopped.

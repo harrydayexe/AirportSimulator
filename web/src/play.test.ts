@@ -2,8 +2,11 @@ import { beforeAll, expect, test } from "bun:test";
 import { type PlainLayout, type Spot, copyLayout } from "./live";
 import { seedsToPlay } from "./sims";
 import init, {
+  AreaKind,
   BuildingKind,
   DisruptionKind,
+  GroundKind,
+  LineKind,
   Preset,
   RunwayMode,
   Session,
@@ -81,6 +84,13 @@ interface Layout {
   taxiway_width_dm: number;
   view_deg: number;
   plane_percent: number;
+  surroundings: {
+    ground: string;
+    fence: Spot[];
+    patches: { kind: string; corners: Spot[] }[];
+    lines: { kind: string; points: Spot[] }[];
+    names: { text: string; point: Spot; bearing_deg: number | null }[];
+  };
   bounds: Edges;
   airfield_bounds: Edges;
 }
@@ -130,6 +140,18 @@ function plain(l: Layout): PlainLayout {
     taxiwayWidthDm: l.taxiway_width_dm,
     viewDeg: l.view_deg,
     planePercent: l.plane_percent,
+    surroundings: {
+      ground: member(GroundKind, l.surroundings.ground),
+      fence: l.surroundings.fence,
+      patches: l.surroundings.patches.map((p) => ({ kind: member(AreaKind, p.kind), corners: p.corners })),
+      lines: l.surroundings.lines.map((line) => ({ kind: member(LineKind, line.kind), points: line.points })),
+      names: l.surroundings.names.map(({ text, point: [x, y], bearing_deg }) => ({
+        text,
+        x,
+        y,
+        bearingDeg: bearing_deg ?? undefined,
+      })),
+    },
     ring: { x: l.ring.centre[0], y: l.ring.centre[1], radius: l.ring.radius },
     minX,
     minY,

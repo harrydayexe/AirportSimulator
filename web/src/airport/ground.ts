@@ -2,7 +2,7 @@
 // patches of ground, painted markings, buildings and their shadows. Layout
 // points are decimetres east and north; scene points are units of 10 m with
 // east +x, up +y and north -z.
-import { BufferAttribute, BufferGeometry } from "three";
+import { BufferAttribute, BufferGeometry, ShapeUtils, Vector2 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { PlainLayout, Spot } from "../live";
 import { BuildingKind } from "../wasm/airport_play_wasm.js";
@@ -39,6 +39,17 @@ export class Flat {
       for (const [x, y] of [corners[0]!, corners[i - 1]!, corners[i]!]) {
         this.points.push(x / DM_PER_UNIT, this.height, -y / DM_PER_UNIT);
       }
+    }
+    return this;
+  }
+
+  /** A patch of any shape, its corners in order either way round. */
+  shape(corners: Spot[]): this {
+    const outline = corners.map(([x, y]) => new Vector2(x, y));
+    for (const face of ShapeUtils.triangulateShape(outline, [])) {
+      const [a, b, c] = face.map((i) => corners[i]!) as [Spot, Spot, Spot];
+      const left = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) > 0;
+      this.patch(left ? [a, b, c] : [a, c, b]);
     }
     return this;
   }
@@ -220,7 +231,8 @@ export function cross(height: number): BufferGeometry {
   return new Flat(height).strip([-300, -300], [300, 300], 110).strip([-300, 300], [300, -300], 110).build();
 }
 
-function joined(parts: BufferGeometry[]): BufferGeometry {
+/** `parts` as one shape, which replaces them. */
+export function joined(parts: BufferGeometry[]): BufferGeometry {
   const geometry = mergeGeometries(parts);
   for (const part of parts) part.dispose();
   return geometry;

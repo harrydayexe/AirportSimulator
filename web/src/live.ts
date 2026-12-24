@@ -10,10 +10,14 @@ import init, {
   type RosterEntry,
   type Session,
   type Stats,
+  type SurroundingsLayout,
+  AreaKind,
   BuildingKind,
   DisruptionKind,
   Emergency,
   EventKind,
+  GroundKind,
+  LineKind,
   Phase,
   Severity,
   Shape,
@@ -78,6 +82,23 @@ export interface Event {
 /** A point on the ground, in decimetres east and north. */
 export type Spot = [number, number];
 
+/** A plain copy of what is round an airport. */
+export interface PlainSurroundings {
+  ground: GroundKind;
+  fence: Spot[];
+  patches: { kind: AreaKind; corners: Spot[] }[];
+  lines: { kind: LineKind; points: Spot[] }[];
+  names: PlainName[];
+}
+
+/** The name of a place, and the bearing it is on if it is too far to see. */
+export interface PlainName {
+  text: string;
+  x: number;
+  y: number;
+  bearingDeg: number | undefined;
+}
+
 /** A plain copy of the layout, drawn once per session. */
 export interface PlainLayout {
   runways: {
@@ -103,6 +124,8 @@ export interface PlainLayout {
   viewDeg: number;
   /** How large planes are drawn. */
   planePercent: number;
+  /** What is round a real airport. */
+  surroundings: PlainSurroundings | undefined;
   /** The circle planes wait on. */
   ring: { x: number; y: number; radius: number };
   minX: number;
@@ -163,6 +186,19 @@ function shapes(points: Int32Array, offsets: Uint32Array): Spot[][] {
   return Array.from(offsets.subarray(1), (end, i) => spots(points.subarray(2 * offsets[i]!, 2 * end)));
 }
 
+function copySurroundings(s: SurroundingsLayout | undefined): PlainSurroundings | undefined {
+  if (!s) return undefined;
+  const plain = {
+    ground: s.ground,
+    fence: spots(s.fence),
+    patches: each(s.patches, (p) => ({ kind: p.kind, corners: spots(p.corners) })),
+    lines: each(s.lines, (l) => ({ kind: l.kind, points: spots(l.points) })),
+    names: each(s.names, (n) => ({ text: n.text, x: n.x, y: n.y, bearingDeg: n.bearingDeg })),
+  };
+  s.free();
+  return plain;
+}
+
 export function copyLayout(session: Session): PlainLayout {
   const l: Layout = session.layout();
   const stand = (s: { x: number; y: number; heading: number }) => ({ x: s.x, y: s.y, heading: s.heading });
@@ -188,6 +224,7 @@ export function copyLayout(session: Session): PlainLayout {
     taxiwayWidthDm: l.taxiwayWidthDm,
     viewDeg: l.viewDeg,
     planePercent: l.planePercent,
+    surroundings: copySurroundings(l.surroundings),
     ring: { x: l.ringX, y: l.ringY, radius: l.ringRadius },
     minX: l.minX,
     minY: l.minY,
