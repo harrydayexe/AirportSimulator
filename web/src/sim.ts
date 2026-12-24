@@ -17,7 +17,7 @@ export function parseSeed(text: string): bigint | undefined {
 }
 
 export type Reason = "maintenance" | "storm" | "curfew" | "incident" | "other";
-export type RunwayMode = "mixed" | "landings" | "take_offs";
+export type RunwayMode = "mixed" | "landings" | "take_offs" | "standby";
 export type Emergency = "pan_pan" | "mayday";
 export type StopScope = "all" | "arrivals" | "departures";
 

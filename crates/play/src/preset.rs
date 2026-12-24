@@ -1,6 +1,7 @@
 //! The airports a session can be played at.
 
 use airport::config::Terminal;
+use airport::data::WakeScheme;
 use airport::{AirportConfig, GroundConfig, MS_PER_MINUTE, Ms, RunwayConfig};
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +10,7 @@ use crate::airports::{
 };
 use crate::geom::{DM_PER_M, Point};
 use crate::midfield::GATES;
+use crate::scene::Scene;
 use crate::stops::LONGEST_STOP_MS;
 
 /// How long a runway is inspected for after a mayday landing.
@@ -38,7 +40,8 @@ fn in_metres(point: Point) -> At {
 }
 
 /// The settings of the real airport laid out as `layout` and run as
-/// `operations`. Each terminal is at the middle of its stands.
+/// `operations`, but for its taxi table, which needs the scene. Each terminal
+/// is at the middle of its stands.
 fn real_config(layout: &AirportData, operations: &Operations) -> AirportConfig {
     assert_eq!(layout.code, operations.code, "real_config: two airports");
     let runways = layout
@@ -50,10 +53,19 @@ fn real_config(layout: &AirportData, operations: &Operations) -> AirportConfig {
                 RunwayConfig::new(strip.low, strip.high, strip.heading_deg, strip.length_m)
                     .at(x, y);
             runway.jet_exit_percent = Some(REAL_JET_EXIT_PERCENT);
+            runway.displaced_m = (strip.displaced_m.0.into(), strip.displaced_m.1.into());
             runway
         })
         .collect();
     let mut config = AirportConfig::new(operations.name, runways);
+    config.separate_landing_lengths = true;
+    config.wake = WakeScheme::Recat;
+    config.staggered_approaches = operations.staggered;
+    config.short_field = operations
+        .short_field
+        .iter()
+        .map(|&icao| icao.to_owned())
+        .collect();
     let mut ground = GroundConfig::new(&[], 0);
     ground.terminals = layout
         .terminals
@@ -183,10 +195,36 @@ impl Preset {
     /// The airport's configuration.
     ///
     /// # Panics
-    /// Never, unless the preset no longer has gates, which would be a bug
-    /// here.
+    /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn config(self) -> AirportConfig {
+        self.open().0
+    }
+
+    /// The airport's configuration and the scene of it, each worked out once.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own state fails, which would be a bug here.
+    #[must_use]
+    pub fn open(self) -> (AirportConfig, Scene) {
+        let mut config = self.settings();
+        let scene = Scene::laid_out(self, &config);
+        let ground = config.ground.as_mut().expect("a preset has gates");
+        ground.taxi = scene.field().map(|field| field.distances().clone());
+        assert!(
+            ground.taxi.is_some() == self.row().is_some(),
+            "open: {self:?} measured by the wrong rule"
+        );
+        assert!(
+            config.validate().is_ok(),
+            "open: {self:?} is no airport: {:?}",
+            config.validate()
+        );
+        (config, scene)
+    }
+
+    /// The airport's configuration without its taxi table.
+    fn settings(self) -> AirportConfig {
         let mut config = match self {
             Self::ParallelsAndCrossing => AirportConfig::demo_with_ground(),
             Self::SingleRunway => {

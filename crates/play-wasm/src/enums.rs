@@ -214,6 +214,8 @@ mirror! {
         Landings = 1,
         /// Take-offs only.
         TakeOffs = 2,
+        /// Nothing, not even an emergency.
+        Standby = 3,
     }
 }
 

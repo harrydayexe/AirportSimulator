@@ -11,8 +11,8 @@ use crate::data::{
     DEFAULT_CROSSWIND_LIMIT_KT, DEFAULT_FINAL_APPROACH_NM, DEFAULT_MAX_ARRIVAL_HOLD_MS,
     DEFAULT_MAYDAY_INSPECTION_MS, DEFAULT_TURNAROUND_MS, MAX_ARRIVAL_HOLD_MS, MAX_DETOUR_M,
     MAX_EXIT_EXTRA_MS, MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_MAYDAY_INSPECTION_MS,
-    MAX_MAYDAY_STOP_MS, MAX_POSITION_M, MAX_RUNWAY_LENGTH_M, MAX_TERMINALS, MAX_TURNAROUND_MS,
-    MIN_JET_EXIT_PERCENT, MIN_TURNAROUND_MS,
+    MAX_MAYDAY_STOP_MS, MAX_POSITION_M, MAX_RUNWAY_LENGTH_M, MAX_TAXI_M, MAX_TERMINALS,
+    MAX_TURNAROUND_MS, MIN_JET_EXIT_PERCENT, MIN_TURNAROUND_MS, WakeScheme, aircraft_index,
 };
 use crate::layout;
 
@@ -52,6 +52,11 @@ pub struct RunwayConfig {
     /// every other plane turns off.
     #[serde(default)]
     pub jet_exit_percent: Option<u8>,
+    /// How far in from the `low` end, and from the `high` end, planes touch
+    /// down, in metres: at most half the length. A landing has that much
+    /// less runway. Take-offs use all of it.
+    #[serde(default)]
+    pub displaced_m: (u32, u32),
 }
 
 fn default_crosswind_limit() -> u16 {
@@ -85,7 +90,49 @@ impl RunwayConfig {
             centre_m: None,
             mode: RunwayMode::Mixed,
             jet_exit_percent: None,
+            displaced_m: (0, 0),
         }
+    }
+
+    /// How far in from the end in use planes touch down, in metres.
+    ///
+    /// # Panics
+    /// Never at a valid airport: [`AirportConfig::validate`] refuses a
+    /// threshold past the centre.
+    #[must_use]
+    pub fn touchdown_m(&self, high: bool) -> u32 {
+        let metres = if high {
+            self.displaced_m.1
+        } else {
+            self.displaced_m.0
+        };
+        assert!(
+            metres <= self.length_m / 2,
+            "touchdown_m: {metres} m in from an end of {}",
+            self.name()
+        );
+        metres
+    }
+
+    /// How much runway there is from the `high` or low end, in metres: all
+    /// of it for a take-off, and what lies beyond the touchdown point for a
+    /// landing.
+    ///
+    /// # Panics
+    /// As [`RunwayConfig::touchdown_m`].
+    #[must_use]
+    pub fn available_m(&self, high: bool, landing: bool) -> u32 {
+        let metres = if landing {
+            self.length_m - self.touchdown_m(high)
+        } else {
+            self.length_m
+        };
+        assert!(
+            metres * 2 >= self.length_m,
+            "available_m: {metres} m of {}",
+            self.name()
+        );
+        metres
     }
 
     /// The same runway with its centre `x` metres east and `y` metres north
@@ -125,6 +172,35 @@ pub struct Terminal {
     pub gates: u16,
 }
 
+/// How far every taxi is, in metres, where a straight measure won't do. A
+/// runway's `low` end is number `2 * r`, where `r` is its place in the list
+/// of runways, and its `high` end `2 * r + 1`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TaxiTable {
+    /// `[end][terminal]`: from where a landing on the end leaves the runway.
+    pub to_terminals_m: Vec<Vec<u32>>,
+    /// `[terminal][end]`: to where a take-off from the end starts.
+    pub to_ends_m: Vec<Vec<u32>>,
+    /// `[end][end]`: from where a take-off from one end starts to the other.
+    pub between_ends_m: Vec<Vec<u32>>,
+}
+
+impl TaxiTable {
+    /// Whether the tables have a distance within the limits for each of
+    /// `ends` runway ends and `terminals` terminals.
+    fn fits(&self, ends: usize, terminals: usize) -> bool {
+        let covers = |table: &[Vec<u32>], rows: usize, columns: usize| {
+            table.len() == rows
+                && table.iter().all(|row| {
+                    row.len() == columns && row.iter().all(|m| u64::from(*m) <= MAX_TAXI_M)
+                })
+        };
+        covers(&self.to_terminals_m, ends, terminals)
+            && covers(&self.to_ends_m, terminals, ends)
+            && covers(&self.between_ends_m, ends, ends)
+    }
+}
+
 /// Gates, taxiing and turnarounds. Without it a flight's life ends when it
 /// lands or takes off.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -139,6 +215,11 @@ pub struct GroundConfig {
     /// both in and out.
     #[serde(default)]
     pub detour_m: u32,
+    /// How far every taxi is, in place of the straight measure and the
+    /// detour. A plane then goes to the terminal with the smallest share of
+    /// its open gates in use rather than to the nearest.
+    #[serde(default)]
+    pub taxi: Option<TaxiTable>,
 }
 
 impl GroundConfig {
@@ -158,6 +239,7 @@ impl GroundConfig {
                 .collect(),
             turnaround_ms: DEFAULT_TURNAROUND_MS,
             detour_m: 0,
+            taxi: None,
         }
     }
 
@@ -200,6 +282,21 @@ pub struct AirportConfig {
     /// Gates and taxiing. Needs every runway to have a position.
     #[serde(default)]
     pub ground: Option<GroundConfig>,
+    /// Whether a landing needs only its type's `landing_m` rather than the
+    /// `runway_m` of a take-off.
+    #[serde(default)]
+    pub separate_landing_lengths: bool,
+    /// Which wake separations apply on approach.
+    #[serde(default)]
+    pub wake: WakeScheme,
+    /// Whether planes landing on two close or medium parallels need only
+    /// half the usual gap between them while pilots can see far.
+    #[serde(default)]
+    pub staggered_approaches: bool,
+    /// Aircraft types, by ICAO designator, that may use any runway here
+    /// however short.
+    #[serde(default)]
+    pub short_field: Vec<String>,
 }
 
 /// What is wrong with an [`AirportConfig`].
@@ -231,6 +328,12 @@ pub enum ConfigError {
     GroundWithoutPositions,
     /// This terminal name is empty or used more than once.
     BadTerminalName(String),
+    /// The tables of taxi distances miss a runway end or a terminal, or hold
+    /// a distance longer than any taxi may be.
+    BadTaxiTable,
+    /// The list of short-field types names this one, which is not in the
+    /// table in `data.rs`.
+    UnknownAircraft(String),
 }
 
 impl fmt::Display for ConfigError {
@@ -258,6 +361,11 @@ impl fmt::Display for ConfigError {
             Self::BadTerminalName(n) => {
                 write!(f, "terminal name {n:?} is empty or used twice")
             }
+            Self::BadTaxiTable => write!(
+                f,
+                "taxi distances must cover every runway end and terminal, within limits"
+            ),
+            Self::UnknownAircraft(n) => write!(f, "unknown short-field aircraft type {n:?}"),
         }
     }
 }
@@ -286,6 +394,10 @@ impl AirportConfig {
             max_mayday_stop_ms: 0,
             max_arrival_hold_ms: Some(DEFAULT_MAX_ARRIVAL_HOLD_MS),
             ground: None,
+            separate_landing_lengths: false,
+            wake: WakeScheme::Doc4444,
+            staggered_approaches: false,
+            short_field: Vec::new(),
         }
     }
 
@@ -324,7 +436,7 @@ impl AirportConfig {
         self.runways.iter().position(|r| r.is_named(name))
     }
 
-    /// Checks the airport-wide numbers against their limits.
+    /// Checks the airport-wide settings against their limits.
     fn check_limits(&self) -> Result<(), ConfigError> {
         within(
             self.final_approach_nm <= MAX_FINAL_APPROACH_NM,
@@ -343,7 +455,14 @@ impl AirportConfig {
                 .is_none_or(|hold| hold <= MAX_ARRIVAL_HOLD_MS),
             "max_arrival_hold_ms",
         )?;
-        Ok(())
+        match self
+            .short_field
+            .iter()
+            .find(|t| aircraft_index(t).is_none())
+        {
+            Some(unknown) => Err(ConfigError::UnknownAircraft(unknown.clone())),
+            None => Ok(()),
+        }
     }
 
     /// For each runway, a bit mask of the runways that cross it.
@@ -375,6 +494,8 @@ impl AirportConfig {
                     .is_none_or(|p| (MIN_JET_EXIT_PERCENT..=100).contains(&p)),
                 "jet_exit_percent",
             )?;
+            let (low_m, high_m) = runway.displaced_m;
+            within(low_m.max(high_m) <= runway.length_m / 2, "displaced_m")?;
             for end in [&runway.low, &runway.high] {
                 if end.is_empty() || end.contains('/') {
                     return Err(ConfigError::BadRunwayName(end.clone()));
@@ -398,6 +519,11 @@ impl AirportConfig {
                 return Err(ConfigError::GroundWithoutPositions);
             }
             ground.validate(&within)?;
+            if let Some(table) = &ground.taxi
+                && !table.fits(2 * self.runways.len(), ground.terminals.len())
+            {
+                return Err(ConfigError::BadTaxiTable);
+            }
         }
         let masks = if positioned == 0 {
             self.hand_written_masks()?

@@ -36,20 +36,22 @@ use airport::data::{
     AIRCRAFT_TYPES, AircraftType, GO_AROUND_MS, LOW_VISIBILITY_SEPARATION_NM, MAX_ARRIVAL_HOLD_MS,
     MAX_CLOSURE_MS, MAX_DETOUR_M, MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_RUNWAY_LENGTH_M,
     MAX_TIME_MS, METRES_PER_NM, MIN_RADAR_SEPARATION_NM, SIN_E4, WET_EXTRA_OCCUPANCY_MS,
-    WET_LENGTH_PERCENT, aircraft, aircraft_index, approach_separation_nm, arrival_occupancy_ms,
-    departure_occupancy_ms, departure_separation_ms,
+    WET_LENGTH_PERCENT, WakeScheme, aircraft, aircraft_index, approach_separation_nm,
+    arrival_occupancy_ms, departure_occupancy_ms, departure_separation_ms,
 };
 use airport::rng::Rng;
 use airport::scenario::{Scenario, Timed, run, script};
 use airport::{
     Airport, AirportConfig, Command, Emergency, GroundConfig, MS_PER_HOUR, MS_PER_MINUTE, Ms,
-    Output, Reason, RunwayConfig, RunwayMode, StopScope, Surface, Visibility, policy,
+    Output, Reason, RunwayConfig, RunwayMode, RunwayUse, StopScope, Surface, TaxiTable, Visibility,
+    policy,
 };
 
-const MODES: [RunwayMode; 3] = [
+const MODES: [RunwayMode; 4] = [
     RunwayMode::Mixed,
     RunwayMode::Landings,
     RunwayMode::TakeOffs,
+    RunwayMode::Standby,
 ];
 
 const SCOPES: [StopScope; 3] = [StopScope::All, StopScope::Arrivals, StopScope::Departures];
@@ -79,40 +81,40 @@ fn index(rng: &mut Rng, len: usize) -> usize {
     below(rng, len as u64)
 }
 
+/// Near parallels at every spacing, so that close, medium and independent
+/// pairs all turn up, with now and then a runway across them.
+fn near_parallels(rng: &mut Rng) -> AirportConfig {
+    let heading = below::<u16>(rng, 180);
+    let mut runways = Vec::new();
+    let mut y = 0;
+    for i in 0..2 + rng.below(3) {
+        let mut runway = RunwayConfig::new(
+            &format!("P{i}"),
+            &format!("Q{i}"),
+            heading + below::<u16>(rng, 12),
+            2_000 + 500 * below::<u32>(rng, 4),
+        )
+        .at(below::<i32>(rng, 1_001) - 500, y);
+        runway.crosswind_limit_kt = 20 + below::<u16>(rng, 15);
+        runways.push(runway);
+        y -= 300 + below::<i32>(rng, 1_300);
+    }
+    if rng.below(3) == 0 {
+        runways.push(RunwayConfig::new("X1", "X2", (heading + 90) % 180, 3_000).at(0, y / 2));
+    }
+    let mut config = AirportConfig::new("Parallels", runways);
+    if rng.below(2) == 0 {
+        config.ground = Some(GroundConfig::new(&[(0, 1_500)], 1 + below::<u16>(rng, 12)));
+    }
+    config
+}
+
 fn random_airport(rng: &mut Rng) -> AirportConfig {
     let mut config = match rng.below(7) {
         0 => AirportConfig::single_runway(),
         1 => AirportConfig::demo(),
         2 => AirportConfig::demo_with_ground(),
-        3 => {
-            // Near parallels at every spacing, so that close, medium and
-            // independent pairs all turn up, with now and then a runway
-            // across them.
-            let heading = below::<u16>(rng, 180);
-            let mut runways = Vec::new();
-            let mut y = 0;
-            for i in 0..2 + rng.below(3) {
-                let mut runway = RunwayConfig::new(
-                    &format!("P{i}"),
-                    &format!("Q{i}"),
-                    heading + below::<u16>(rng, 12),
-                    2_000 + 500 * below::<u32>(rng, 4),
-                )
-                .at(below::<i32>(rng, 1_001) - 500, y);
-                runway.crosswind_limit_kt = 20 + below::<u16>(rng, 15);
-                runways.push(runway);
-                y -= 300 + below::<i32>(rng, 1_300);
-            }
-            if rng.below(3) == 0 {
-                runways
-                    .push(RunwayConfig::new("X1", "X2", (heading + 90) % 180, 3_000).at(0, y / 2));
-            }
-            let mut config = AirportConfig::new("Parallels", runways);
-            if rng.below(2) == 0 {
-                config.ground = Some(GroundConfig::new(&[(0, 1_500)], 1 + below::<u16>(rng, 12)));
-            }
-            config
-        }
+        3 => near_parallels(rng),
         _ => {
             // Up to the most an airport may have, so `reconfigure` searches
             // the largest sets it ever will.
@@ -185,7 +187,61 @@ fn random_airport(rng: &mut Rng) -> AirportConfig {
         0 => None,
         _ => Some((10 + rng.below(60)) * MS_PER_MINUTE),
     };
+    if rng.below(2) == 0 {
+        settle(rng, &mut config);
+    }
     config
+}
+
+/// Turns on some of the settings that real airports use.
+fn settle(rng: &mut Rng, config: &mut AirportConfig) {
+    config.separate_landing_lengths = rng.below(2) == 0;
+    config.staggered_approaches = rng.below(2) == 0;
+    if rng.below(2) == 0 {
+        config.wake = WakeScheme::Recat;
+    }
+    for _ in 0..rng.below(3) {
+        let ty = &AIRCRAFT_TYPES[index(rng, AIRCRAFT_TYPES.len())];
+        config.short_field.push(ty.icao.to_owned());
+    }
+    if rng.below(2) == 0 {
+        for runway in &mut config.runways {
+            let half = u64::from(runway.length_m / 2) + 1;
+            runway.displaced_m = (below(rng, half), below(rng, half));
+        }
+    }
+    let ends = 2 * config.runways.len();
+    if let Some(ground) = &mut config.ground
+        && rng.below(2) == 0
+    {
+        let terminals = ground.terminals.len();
+        let mut table = |rows: usize, columns: usize| -> Vec<Vec<u32>> {
+            (0..rows)
+                .map(|_| (0..columns).map(|_| below(rng, 9_000)).collect())
+                .collect()
+        };
+        ground.taxi = Some(TaxiTable {
+            to_terminals_m: table(ends, terminals),
+            to_ends_m: table(terminals, ends),
+            between_ends_m: table(ends, ends),
+        });
+    }
+}
+
+/// A plan for some of the runways of `airport`, now and then for none.
+fn random_plan(rng: &mut Rng, airport: &AirportConfig) -> Vec<RunwayUse> {
+    if rng.below(5) == 0 {
+        return Vec::new();
+    }
+    let mut plan = Vec::new();
+    for runway in &airport.runways {
+        if rng.below(3) != 0 {
+            let end = [&runway.low, &runway.high][index(rng, 2)].clone();
+            let mode = MODES[index(rng, MODES.len())];
+            plan.push(RunwayUse { end, mode });
+        }
+    }
+    plan
 }
 
 /// Every name a runway answers to, and every terminal's name.
@@ -215,6 +271,7 @@ fn stretch(rng: &mut Rng, config: &mut AirportConfig) {
             runway.centre_m = Some((far(rng), far(rng)));
         }
         runway.jet_exit_percent = (rng.below(2) == 0).then_some(100);
+        runway.displaced_m = (0, runway.length_m / 2);
     }
     if let Some(ground) = &mut config.ground {
         for terminal in &mut ground.terminals {
@@ -251,7 +308,10 @@ fn disruption(
     let mut timed = Vec::new();
     let runway = &airport.runways[index(rng, airport.runways.len())];
     let reason = REASONS[index(rng, REASONS.len())];
-    let command = match rng.below(12) {
+    let command = match rng.below(13) {
+        12 => Command::UseRunways {
+            plan: random_plan(rng, airport),
+        },
         0 | 1 => Command::CloseRunway {
             runway: runway.low.clone(),
             reason,
@@ -342,7 +402,23 @@ fn refusal(
     runway: &RunwayConfig,
     reason: Reason,
 ) -> Command {
-    match rng.below(9) {
+    match rng.below(10) {
+        9 => Command::UseRunways {
+            plan: [
+                runway.low.clone(),
+                match rng.below(3) {
+                    0 => runway.high.clone(),
+                    1 => runway.name(),
+                    _ => unknown_name(rng),
+                },
+            ]
+            .into_iter()
+            .map(|end| RunwayUse {
+                end,
+                mode: MODES[index(rng, MODES.len())],
+            })
+            .collect(),
+        },
         0 => Command::RequestLanding {
             flight: format!("X{}", rng.below(1_000)),
             aircraft: unknown_name(rng),
@@ -462,15 +538,10 @@ fn clearing(timed: &mut Vec<Timed>, airport: &AirportConfig, clear_ms: Ms) {
             });
         }
     }
-    for runway in &airport.runways {
-        timed.push(Timed {
-            at_ms: clear_ms,
-            command: Command::SetRunwayMode {
-                runway: runway.name(),
-                mode: RunwayMode::Mixed,
-            },
-        });
-    }
+    timed.push(Timed {
+        at_ms: clear_ms,
+        command: Command::UseRunways { plan: Vec::new() },
+    });
     timed.push(Timed {
         at_ms: clear_ms,
         command: Command::SetWind {
@@ -654,10 +725,38 @@ struct FlightRecord {
     ended: u32,
 }
 
+/// What sets the time between two arrivals now, beside their types.
+#[derive(Clone, Copy)]
+struct Spacing {
+    final_nm: u64,
+    min_nm: u32,
+    wake: WakeScheme,
+    /// Whether two close or medium parallels need only half the usual gap
+    /// between them.
+    staggered: bool,
+}
+
+impl Spacing {
+    fn now(config: &AirportConfig, visibility: Visibility) -> Self {
+        Self {
+            final_nm: u64::from(config.final_approach_nm),
+            min_nm: min_nm(visibility),
+            wake: config.wake,
+            staggered: config.staggered_approaches && visibility == Visibility::Good,
+        }
+    }
+}
+
 /// Required time between two arrivals, worked out from the tables without
 /// using the airport's own code.
-fn arrival_gap(leader: &AircraftType, follower: &AircraftType, final_nm: u64, min_nm: u32) -> Ms {
-    let sep = u64::from(approach_separation_nm(leader.wake, follower.wake, min_nm));
+fn arrival_gap(leader: &AircraftType, follower: &AircraftType, spacing: Spacing) -> Ms {
+    let final_nm = spacing.final_nm;
+    let sep = u64::from(approach_separation_nm(
+        spacing.wake,
+        leader.wake,
+        follower.wake,
+        spacing.min_nm,
+    ));
     let vl = u64::from(leader.approach_speed_kt);
     let vf = u64::from(follower.approach_speed_kt);
     // Milliseconds for `nm` at `kt`, as an exact fraction over `kt`.
@@ -686,19 +785,12 @@ fn approach_time(ty: &AircraftType, final_nm: u64) -> Ms {
 }
 
 /// Minimum time from `leader` using a runway to the next movement there,
-/// with landings `min_nm` apart. The leader keeps the runway until it
+/// with landings `spacing` apart. The leader keeps the runway until it
 /// vacates it, whatever the surface is now.
-fn gap_after(
-    config: &AirportConfig,
-    leader: &Moved,
-    landing: bool,
-    ty: &AircraftType,
-    min_nm: u32,
-) -> Ms {
-    let final_nm = u64::from(config.final_approach_nm);
+fn gap_after(leader: &Moved, landing: bool, ty: &AircraftType, spacing: Spacing) -> Ms {
     let occupancy = leader.vacated_ms - leader.at_ms;
     let separation = match (leader.landing, landing) {
-        (true, true) => arrival_gap(leader.ty, ty, final_nm, min_nm),
+        (true, true) => arrival_gap(leader.ty, ty, spacing),
         (false, false) => departure_separation_ms(leader.ty.wake, ty.wake),
         _ => 0,
     };
@@ -866,16 +958,17 @@ fn relations(config: &AirportConfig, crossing: &[u16]) -> Vec<Vec<Rel>> {
 /// Minimum time from `leader` on one runway to a movement on another
 /// related by `rel`. A crossing runway is free once the leader has vacated
 /// its own; its inspections are checked apart.
-fn related_gap(
-    rel: Rel,
-    leader: &Moved,
-    landing: bool,
-    ty: &AircraftType,
-    (final_nm, min_nm): (u64, u32),
-) -> Ms {
+fn related_gap(rel: Rel, leader: &Moved, landing: bool, ty: &AircraftType, spacing: Spacing) -> Ms {
     match (rel, leader.landing, landing) {
         (Rel::Crossing, ..) => leader.vacated_ms - leader.at_ms,
-        (Rel::Close | Rel::Medium, true, true) => arrival_gap(leader.ty, ty, final_nm, min_nm),
+        (Rel::Close | Rel::Medium, true, true) => {
+            let gap = arrival_gap(leader.ty, ty, spacing);
+            if spacing.staggered {
+                gap.div_ceil(2)
+            } else {
+                gap
+            }
+        }
         (Rel::Close, false, false) => departure_separation_ms(leader.ty.wake, ty.wake),
         (Rel::Close, false, true) => (2 * MS_PER_HOUR).div_ceil(u64::from(ty.approach_speed_kt)),
         _ => 0,
@@ -890,13 +983,59 @@ fn min_nm(visibility: Visibility) -> u32 {
     }
 }
 
-/// AL12: the runway length `ty` needs on `surface`: 15% more when wet,
-/// rounded up to the metre.
-fn length_needed(ty: &AircraftType, surface: Surface) -> u32 {
-    match surface {
-        Surface::Dry => ty.runway_m,
-        Surface::Wet => (ty.runway_m * WET_LENGTH_PERCENT).div_ceil(100),
+/// AL12: whether the runway end called `end` is long enough for `ty` to land
+/// on, or to take off from, on `surface`: 15% more when wet, rounded up to
+/// the metre. A landing loses what lies before a displaced threshold.
+fn long_enough(
+    config: &AirportConfig,
+    end: &str,
+    ty: &AircraftType,
+    landing: bool,
+    surface: Surface,
+) -> bool {
+    let runway = &config.runways[config.runway_index(end).unwrap()];
+    let dry = if landing && config.separate_landing_lengths {
+        ty.landing_m
+    } else {
+        ty.runway_m
+    };
+    let needs = match surface {
+        Surface::Dry => dry,
+        Surface::Wet => (dry * WET_LENGTH_PERCENT).div_ceil(100),
+    };
+    let lost = if landing { displaced(runway, end) } else { 0 };
+    needs + lost <= runway.length_m || config.short_field.iter().any(|t| t == ty.icao)
+}
+
+/// How far in from the end called `end` landings on `runway` start.
+fn displaced(runway: &RunwayConfig, end: &str) -> u32 {
+    if runway.high == end {
+        runway.displaced_m.1
+    } else {
+        runway.displaced_m.0
     }
+}
+
+/// Whether a flight may land on, or take off from, a runway used for `mode`:
+/// an emergency always may, unless the runway is on standby.
+fn admits(mode: RunwayMode, landing: bool, emergency: bool) -> bool {
+    match mode {
+        RunwayMode::Standby => false,
+        mode => emergency || mode.allows(landing),
+    }
+}
+
+/// `ends` as they stood before a plan was sent, had each runway in it been
+/// using the end it gives.
+fn as_planned(config: &AirportConfig, ends: &[String], plan: &[RunwayUse]) -> Vec<String> {
+    ends.iter()
+        .map(|end| {
+            let r = config.runway_index(end);
+            plan.iter()
+                .find(|u| config.runway_index(&u.end) == r)
+                .map_or_else(|| end.clone(), |u| u.end.clone())
+        })
+        .collect()
 }
 
 /// The tailwind, in knots times 10 000, on a runway end facing
@@ -910,12 +1049,14 @@ fn tailwind_e4(
 }
 
 /// AL9: the ends in use after a step, given the wind and the ends in use
-/// before it. A runway with no near-parallel runway listed before it uses
-/// an end with at most 5 kt behind it, and turns round only once the end
-/// it used had more; one with such a runway faces the way that runway
-/// does. No runway in use has a crosswind, gusts included, over its limit.
+/// before it. A runway with no near-parallel runway listed before it, or in
+/// a runway plan, uses an end with at most 5 kt behind it, and turns round
+/// only once the end it used had more; any other faces the way the first
+/// such runway does. No runway in use has a crosswind, gusts included, over
+/// its limit.
 fn check_ends(
     config: &AirportConfig,
+    planned: &[bool],
     wind: (u16, u16, Option<u16>),
     before: &[String],
     after: &[String],
@@ -943,7 +1084,7 @@ fn check_ends(
         }
         let leader = (0..r).find(|&l| {
             let apart = (config.runways[l].heading_deg % 180).abs_diff(runway.heading_deg % 180);
-            apart.min(180 - apart) <= 15
+            !planned[r] && apart.min(180 - apart) <= 15
         });
         if let Some(l) = leader {
             if let Some(leader_facing) = end_of(after, l) {
@@ -1008,6 +1149,8 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
     let mut wind: (u16, u16, Option<u16>) = (0, 0, None);
     let mut ground = GroundModel::new(config);
     let mut runway_modes: Vec<RunwayMode> = config.runways.iter().map(|r| r.mode).collect();
+    // Which runways were given their end by the last plan.
+    let mut planned = vec![false; config.runways.len()];
     // AL12: the conditions as last reported.
     let mut visibility = Visibility::Good;
     let mut surface = Surface::Dry;
@@ -1027,8 +1170,16 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
 
     for (step, (command, outputs)) in steps.iter().enumerate() {
         let clock_before = clock;
-        let active_before = active.clone();
+        let mut active_before = active.clone();
         let refused = outputs.iter().any(|o| matches!(o, Output::Rejected { .. }));
+        if let Command::UseRunways { plan } = command
+            && !refused
+        {
+            active_before = as_planned(config, &active, plan);
+            for (r, runway) in config.runways.iter().enumerate() {
+                planned[r] = plan.iter().any(|u| runway.is_named(&u.end));
+            }
+        }
         if let Command::AdvanceTime { now_ms } = command
             && !refused
         {
@@ -1294,14 +1445,11 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         fail("approach to a runway not in use", output);
                     }
                     let r = config.runway_index(runway).unwrap();
-                    if config.runways[r].length_m < length_needed(record.ty, surface) {
+                    if !long_enough(config, runway, record.ty, true, surface) {
                         fail("approach to a runway too short for it", output);
                     }
-                    if record.emergency.is_none() && !runway_modes[r].allows(true) {
-                        fail(
-                            "an ordinary approach to a runway not taking landings",
-                            output,
-                        );
+                    if !admits(runway_modes[r], true, record.emergency.is_some()) {
+                        fail("an approach to a runway not taking such landings", output);
                     }
                     if *at_ms < clock_before || *lands_ms < record.ready_ms {
                         fail("approach started in the past or lands too early", output);
@@ -1411,12 +1559,13 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                                 fail("diverted before it asked to land", output);
                             }
                             let ty = record.ty;
-                            if let Some(r) = (0..config.runways.len()).find(|&r| {
+                            if let Some(end) = active.iter().find(|end| {
+                                let r = config.runway_index(end).unwrap();
                                 runways[r].open_since.is_some()
-                                    && config.runways[r].length_m >= length_needed(ty, surface)
-                                    && active.iter().any(|end| config.runway_index(end) == Some(r))
+                                    && long_enough(config, end, ty, true, surface)
+                                    && runway_modes[r] != RunwayMode::Standby
                             }) {
-                                fail("diverted with a runway to use", &(output, r));
+                                fail("diverted with a runway to use", &(output, end));
                             }
                         }
                     }
@@ -1552,11 +1701,22 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                 }
                 Output::RunwayModeChanged { runway, mode, .. } => {
                     let r = config.runway_index(runway).unwrap();
-                    let asked = matches!(
-                        command,
-                        Command::SetRunwayMode { runway: name, mode: m }
-                            if config.runway_index(name) == Some(r) && m == mode
-                    );
+                    let asked = match command {
+                        Command::SetRunwayMode {
+                            runway: name,
+                            mode: m,
+                        } => config.runway_index(name) == Some(r) && m == mode,
+                        Command::UseRunways { plan } => {
+                            let job = plan.iter().find(|u| config.runways[r].is_named(&u.end));
+                            *mode
+                                == match job {
+                                    Some(job) => job.mode,
+                                    None if plan.is_empty() => RunwayMode::Mixed,
+                                    None => RunwayMode::Standby,
+                                }
+                        }
+                        _ => false,
+                    };
                     if !asked || runway_modes[r] == *mode {
                         fail("mode changed without being asked", output);
                     }
@@ -1658,11 +1818,11 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         departure_delay += delay_ms;
                     }
 
-                    if config.runways[r].length_m < length_needed(ty, surface) {
+                    if !long_enough(config, runway, ty, landing, surface) {
                         fail("runway too short", output);
                     }
-                    if !landing && emergency.is_none() && !runway_modes[r].allows(false) {
-                        fail("an ordinary take-off from a runway not taking off", output);
+                    if !landing && !admits(runway_modes[r], false, emergency.is_some()) {
+                        fail("a take-off from a runway not taking such ones", output);
                     }
                     // Closures respected.
                     let (arrivals_free, departures_free) = free_to_go(&stops_in_force);
@@ -1717,14 +1877,14 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                                 m,
                                 landing,
                                 ty,
-                                (final_nm, min_nm(visibility)),
+                                Spacing::now(config, visibility),
                             );
                             let before = related_gap(
                                 relation,
                                 &movement,
                                 m.landing,
                                 m.ty,
-                                (final_nm, min_nm(visibility)),
+                                Spacing::now(config, visibility),
                             );
                             let apart = match m.at_ms.cmp(at_ms) {
                                 std::cmp::Ordering::Less => *at_ms >= m.at_ms + after,
@@ -1758,7 +1918,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         } else {
                             0
                         };
-                        let occupancy = rolling_ms(&config.runways[r], ty)
+                        let occupancy = rolling_ms(&config.runways[r], runway, ty)
                             + config.runways[r].exit_extra_ms
                             + wet
                             + stops_ms;
@@ -1772,7 +1932,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         if let Some(leader) = RunwayRecord::last(&record.history, true)
                             && *at_ms
                                 < leader.at_ms
-                                    + arrival_gap(leader.ty, ty, final_nm, min_nm(visibility))
+                                    + arrival_gap(leader.ty, ty, Spacing::now(config, visibility))
                         {
                             fail("arrivals too close", output);
                         }
@@ -1851,11 +2011,10 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                                 earliest = earliest.max(
                                     leader.at_ms
                                         + gap_after(
-                                            config,
                                             leader,
                                             landing,
                                             ty,
-                                            min_nm(visibility),
+                                            Spacing::now(config, visibility),
                                         ),
                                 );
                             }
@@ -1883,7 +2042,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                                             m,
                                             landing,
                                             ty,
-                                            (final_nm, min_nm(visibility)),
+                                            Spacing::now(config, visibility),
                                         ),
                                 );
                             }
@@ -1921,8 +2080,23 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
         {
             fail(&why, command);
         }
-        if let Err(why) = check_ends(config, wind, &active_before, &active) {
+        if let Err(why) = check_ends(config, &planned, wind, &active_before, &active) {
             fail(&why, command);
+        }
+        if let Command::UseRunways { plan } = command
+            && !refused
+        {
+            let kept = config.runways.iter().zip(&runway_modes).all(|(r, mode)| {
+                let job = plan.iter().find(|u| r.is_named(&u.end));
+                match job {
+                    Some(job) => job.mode == *mode,
+                    None if plan.is_empty() => *mode == RunwayMode::Mixed,
+                    None => *mode == RunwayMode::Standby,
+                }
+            });
+            if !kept {
+                fail("a plan not carried out", &(command, &runway_modes));
+            }
         }
         // A closure ends while its reopening time is still ahead.
         for record in &runways {
@@ -2030,13 +2204,14 @@ fn run_and_check(seed: u64) {
 
 /// How long a landing takes to roll to its exit on a dry runway: the time
 /// for its wake class or, for a jet with a jet exit, the time to cover the
-/// distance at the mean of its approach speed and 15 m/s, if longer.
-fn rolling_ms(runway: &RunwayConfig, ty: &AircraftType) -> Ms {
+/// distance from where it touches down at the mean of its approach speed and
+/// 15 m/s, if longer.
+fn rolling_ms(runway: &RunwayConfig, end: &str, ty: &AircraftType) -> Ms {
     let usual = arrival_occupancy_ms(ty.wake);
     let Some(percent) = runway.jet_exit_percent.filter(|_| ty.jet) else {
         return usual;
     };
-    let metres = u64::from(runway.length_m * u32::from(percent) / 100);
+    let metres = u64::from(runway.length_m * u32::from(percent) / 100 - displaced(runway, end));
     let metres_an_hour = u64::from(ty.approach_speed_kt) * METRES_PER_NM + 15 * 3_600;
     usual.max((metres * 2 * MS_PER_HOUR).div_ceil(metres_an_hour))
 }

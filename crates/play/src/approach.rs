@@ -67,19 +67,19 @@ fn best_speed(aircraft_type: u16) -> i64 {
     speed
 }
 
-/// The point on the final of `end`, `out` decimetres from its threshold,
-/// on the glide path.
+/// The point on the final of `end`, `out` decimetres from where landings
+/// touch down, on the glide path.
 fn on_final(end: &EndGeom, out: i64) -> Point3 {
     let back = u32::from(geom::turn(end.heading_dd, 1_800));
-    let at = step(end.threshold, back, out);
-    assert!(out >= 0, "on_final: {out} beyond the threshold");
+    let at = step(end.touchdown, back, out);
+    assert!(out >= 0, "on_final: {out} beyond the touchdown");
     (at.0, at.1, out * GLIDE_E4 / 10_000)
 }
 
 /// Where a circuit from `from` leads before it turns onto the final at
 /// `join`: beside it, on the side `from` is on.
 fn beside(from: Point, end: &EndGeom, join: Point3) -> Point {
-    let out = turn_between(end.heading_dd, heading_dd(end.threshold, from));
+    let out = turn_between(end.heading_dd, heading_dd(end.touchdown, from));
     let side = geom::turn(end.heading_dd, if out < 0 { -900 } else { 900 });
     let at = step((join.0, join.1), u32::from(side), CIRCUIT_DM);
     assert!(
@@ -93,7 +93,7 @@ fn beside(from: Point, end: &EndGeom, join: Point3) -> Point {
 /// if the turn onto the final is not too sharp, or else by a circuit.
 fn by_way_of(from: Point3, end: &EndGeom, join: Point3) -> Vec<Point3> {
     let (start, at) = ((from.0, from.1), (join.0, join.1));
-    let threshold = (end.threshold.0, end.threshold.1, 0);
+    let threshold = (end.touchdown.0, end.touchdown.1, 0);
     let turn = turn_between(heading_dd(start, at), end.heading_dd);
     let mut points = vec![from];
     if start != at && turn.unsigned_abs() > SHARPEST_JOIN_DD {
@@ -144,7 +144,7 @@ pub fn way_down(from: Point3, end: &EndGeom, aircraft_type: u16, span_ms: Ms) ->
 /// If `end` is outside any scene.
 #[must_use]
 pub fn straight_in(end: &EndGeom, span_ms: Ms) -> WayDown {
-    let whole = distance(end.fix, end.threshold);
+    let whole = distance(end.fix, end.touchdown);
     let way = (0..=4)
         .rev()
         .map(|quarter| {
@@ -196,8 +196,8 @@ mod tests {
                     let [.., join, threshold] = way.points[..] else {
                         panic!("{said}: {:?}", way.points);
                     };
-                    assert_eq!((threshold.0, threshold.1), end.threshold, "{said}");
-                    let down = heading_dd((join.0, join.1), end.threshold);
+                    assert_eq!((threshold.0, threshold.1), end.touchdown, "{said}");
+                    let down = heading_dd((join.0, join.1), end.touchdown);
                     assert!(turn_between(down, end.heading_dd).abs() <= 1, "{said}");
                     if let [_, before, join, _] = way.points[..] {
                         let onto = heading_dd((before.0, before.1), (join.0, join.1));

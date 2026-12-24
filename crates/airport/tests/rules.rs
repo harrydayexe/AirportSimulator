@@ -3,10 +3,11 @@
 //! the tables in `data.rs`, and the working is shown beside each one.
 
 use airport::command::{DivertReason, GoAroundReason};
+use airport::data::WakeScheme;
 use airport::{
-    Airport, AirportConfig, Command, Emergency, GroundConfig, MS_PER_DAY, MS_PER_HOUR,
-    MS_PER_MINUTE, Ms, Output, Reason, RejectReason, RunwayConfig, RunwayMode, StopScope, Surface,
-    Visibility,
+    Airport, AirportConfig, Command, ConfigError, Emergency, GroundConfig, MS_PER_DAY, MS_PER_HOUR,
+    MS_PER_MINUTE, Ms, Output, Reason, RejectReason, RunwayConfig, RunwayMode, RunwayUse,
+    StopScope, Surface, TaxiTable, Visibility,
 };
 
 fn land(flight: &str, aircraft: &str, earliest_ms: Ms) -> Command {
@@ -3759,4 +3760,517 @@ fn a_declaration_saved_before_stops_existed_still_reads() {
     let saved = r#"{"type":"declare_emergency","flight":"M","kind":"mayday"}"#;
     let read: Command = serde_json::from_str(saved).unwrap();
     assert_eq!(read, emergency("M", Emergency::Mayday));
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4-1, T3: settings that only the real airports switch on.
+
+/// One 09/27 runway, `length_m` long, where landings and take-offs need
+/// their own lengths.
+fn landing_lengths(length_m: u32) -> Airport {
+    let mut config = AirportConfig::new("Short", vec![RunwayConfig::new("09", "27", 90, length_m)]);
+    config.separate_landing_lengths = true;
+    Airport::new(config).unwrap()
+}
+
+fn refused(outputs: &[Output]) -> Option<RejectReason> {
+    outputs.iter().find_map(|o| match o {
+        Output::Rejected { reason, .. } => Some(*reason),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_landing_needs_less_runway_than_a_take_off_where_they_are_told_apart() {
+    // A B77W needs 3 000 m to take off and 1 850 m to land: 1 850 x 1.15 =
+    // 2 127.5, so 2 128 m on a wet runway.
+    let mut a = landing_lengths(1_900);
+    assert_eq!(
+        refused(&a.apply(&depart("D", "B77W", 0))),
+        Some(RejectReason::NoSuitableRunway)
+    );
+    send(&mut a, &[land("L", "B77W", 0)]);
+    assert_eq!(
+        movements(&advance(&mut a, MS_PER_MINUTE, 1_000)),
+        [("L", "09", 0)]
+    );
+    for (length_m, lands) in [(2_127, false), (2_128, true)] {
+        let mut a = landing_lengths(length_m);
+        send(
+            &mut a,
+            &[
+                conditions(Visibility::Good, Surface::Wet),
+                land("L", "B77W", 0),
+            ],
+        );
+        let out = advance(&mut a, MS_PER_MINUTE, 1_000);
+        assert_eq!(movements(&out).len(), usize::from(lands), "{length_m} m");
+    }
+    // Without the setting it needs the same either way.
+    let mut a = Airport::new(AirportConfig::new(
+        "Short",
+        vec![RunwayConfig::new("09", "27", 90, 1_900)],
+    ))
+    .unwrap();
+    assert_eq!(
+        refused(&a.apply(&land("L", "B77W", 0))),
+        Some(RejectReason::NoSuitableRunway)
+    );
+}
+
+#[test]
+fn a_plane_that_could_land_but_never_leave_again_is_refused() {
+    let mut config = AirportConfig::demo_with_ground();
+    config.separate_landing_lengths = true;
+    for runway in &mut config.runways {
+        runway.length_m = 2_000;
+    }
+    let mut a = Airport::new(config).unwrap();
+    assert_eq!(
+        refused(&a.apply(&land_then("L", 0, "D", MS_PER_HOUR))),
+        None,
+        "an A320 may do both"
+    );
+    let heavy = Command::RequestLanding {
+        flight: "H".into(),
+        aircraft: "B77W".into(),
+        earliest_ms: 0,
+        onward: Some(airport::command::Onward {
+            flight: "H2".into(),
+            earliest_ms: MS_PER_HOUR,
+        }),
+        hold_ms: None,
+    };
+    assert_eq!(
+        refused(&a.apply(&heavy)),
+        Some(RejectReason::NoSuitableRunway)
+    );
+    assert_eq!(refused(&a.apply(&land("H", "B77W", 0))), None);
+}
+
+#[test]
+fn a_landing_starts_at_the_displaced_threshold_and_a_take_off_does_not() {
+    // Landings on 09 start 500 m in, so an A320 rolls 2 925 - 500 = 2 425 m
+    // to the far exit: 2 x 2 425 x 3 600 000 / 307 724 = 56 739.2 ms. It
+    // turns off at the same place, and landings on 27 are as before.
+    let mut config = far_exit();
+    config.runways[0].displaced_m = (500, 0);
+    assert_eq!(roll_and_taxi(&config, "A320", false), (56_740, 255_940));
+    assert_eq!(roll_and_taxi(&config, "A320", true), (68_438, 333_694));
+
+    // Of 2 300 m, a landing on 09 has 1 900, too short for an A320's 2 000,
+    // and one on 27 has it all. A take-off from 09 has it all too.
+    let mut runway = RunwayConfig::new("09", "27", 90, 2_300);
+    runway.displaced_m = (400, 0);
+    let mut a = Airport::new(AirportConfig::new("Displaced", vec![runway])).unwrap();
+    let out = send(&mut a, &[land("L", "A320", 0), depart("D", "A320", 0)]);
+    assert_eq!(diverted(&out), [("L", 0)]);
+    let out = advance(&mut a, MS_PER_MINUTE, 1_000);
+    assert_eq!(movements(&out), [("D", "09", 0)]);
+    // D left the runway at 40 000, so M, asking at 60 000, lands at once.
+    send(&mut a, &[wind(270, 15), land("M", "A320", 0)]);
+    let out = advance(&mut a, 5 * MS_PER_MINUTE, 1_000);
+    assert_eq!(movements(&out), [("M", "27", MS_PER_MINUTE)]);
+}
+
+/// Runway 09/27 with terminal T1 of four gates and T2 of two. A landing on
+/// either end is 1 000 m from T1 and 2 000 m from T2; the way out is 1 500
+/// and 500 m.
+fn taxi_table() -> AirportConfig {
+    let mut config = AirportConfig::new(
+        "Tables",
+        vec![RunwayConfig::new("09", "27", 90, 3_500).at(0, 0)],
+    );
+    let mut ground = GroundConfig::new(&[(0, 300), (0, 600)], 4);
+    ground.terminals[1].gates = 2;
+    ground.taxi = Some(TaxiTable {
+        to_terminals_m: vec![vec![1_000, 2_000]; 2],
+        to_ends_m: vec![vec![1_500; 2], vec![500; 2]],
+        between_ends_m: vec![vec![0, 3_000], vec![3_000, 0]],
+    });
+    config.ground = Some(ground);
+    config
+}
+
+/// `(flight, terminal, taxi)` of every gate given.
+fn gates_given(outputs: &[Output]) -> Vec<(&str, &str, Ms)> {
+    outputs
+        .iter()
+        .filter_map(|o| match o {
+            Output::GateAssigned {
+                flight,
+                terminal,
+                at_ms,
+                parks_ms,
+                ..
+            } => Some((flight.as_str(), terminal.as_str(), parks_ms - at_ms)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn with_a_taxi_table_planes_go_to_the_emptiest_terminal_and_wait_only_when_all_are_full() {
+    // At 27 780 m an hour, 1 000 m take 129 589.6 ms and 2 000 m 259 179.3.
+    // Shares in use at T1 and T2 as each arrives: 0 and 0, so the shorter
+    // taxi; 1/4 and 0; 1/4 and 1/2; 2/4 and 1/2, equal, so the shorter
+    // taxi; 3/4 and 1/2; then T2 is full.
+    let mut a = Airport::new(taxi_table()).unwrap();
+    let ids = ["A", "B", "C", "D", "E", "F", "G"];
+    let landings: Vec<Command> = ids.iter().map(|id| land(id, "A320", 0)).collect();
+    send(&mut a, &landings);
+    let out = advance(&mut a, 10 * MS_PER_MINUTE, 1_000);
+    let (near, far) = (129_590, 259_180);
+    assert_eq!(
+        gates_given(&out),
+        [
+            ("A", "T1", near),
+            ("B", "T2", far),
+            ("C", "T1", near),
+            ("D", "T1", near),
+            ("E", "T2", far),
+            ("F", "T1", near),
+        ]
+    );
+    let waiting: Vec<_> = ground_events(&out)
+        .into_iter()
+        .filter(|(_, what, _)| what == "waiting")
+        .collect();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].0, "G");
+}
+
+#[test]
+fn a_taxi_table_times_the_way_out_and_from_one_end_to_the_other() {
+    // From T1, where every departure of its own starts, 1 500 m to either
+    // end: 194 384.4 ms, after 240 000 of starting up. When the runway turns
+    // round it is 3 000 m to the other end: 388 768.9 ms more.
+    let mut a = Airport::new(taxi_table()).unwrap();
+    let out = send(&mut a, &[depart("D", "A320", 0)]);
+    assert_eq!(taxis(&out), [("D", "09", 0, 434_385)]);
+    let out = send(&mut a, &[wind(270, 15)]);
+    assert_eq!(taxis(&out), [("D", "27", 0, 434_385 + 388_769)]);
+}
+
+#[test]
+fn the_newer_wake_gaps_bring_landings_closer() {
+    // An A320 behind a B77W on a 6 nm final: 10 / 137 h - 6 / 149 h =
+    // 117 807.3 ms at 4 nm, where Doc 4444's 5 nm take 144 084.8.
+    for (wake, gap_ms) in [(WakeScheme::Doc4444, 144_085), (WakeScheme::Recat, 117_808)] {
+        let mut config = AirportConfig::single_runway();
+        config.wake = wake;
+        let mut a = Airport::new(config).unwrap();
+        assert_eq!(
+            moves(&mut a, &[land("A", "B77W", 0), land("B", "A320", 0)]),
+            owned(&[("A", "09", 0), ("B", "09", gap_ms)])
+        );
+    }
+}
+
+#[test]
+fn staggered_approaches_halve_the_gap_beside_until_pilots_cannot_see_far() {
+    let staggered = |apart| {
+        let mut config = parallels(apart).config().clone();
+        config.staggered_approaches = true;
+        Airport::new(config).unwrap()
+    };
+    let three = [
+        land("A", "A320", 0),
+        land("B", "A320", 0),
+        land("C", "A320", 0),
+    ];
+    // The usual gap is 78 833 ms, so 39 417 beside A, and as much again
+    // from B to C, which is just over the full gap behind A on 09L.
+    for apart in [500, 900] {
+        let mut a = staggered(apart);
+        assert_eq!(
+            moves(&mut a, &three),
+            owned(&[("A", "09L", 0), ("B", "09R", 39_417), ("C", "09L", 78_834)])
+        );
+    }
+    // In low visibility both runways count as one: 6 nm, 157 665 ms.
+    let mut a = staggered(500);
+    send(&mut a, &[conditions(Visibility::Low, Surface::Dry)]);
+    assert_eq!(
+        moves(&mut a, &three),
+        owned(&[
+            ("A", "09L", 0),
+            ("B", "09L", 157_665),
+            ("C", "09L", 315_330)
+        ])
+    );
+}
+
+#[test]
+fn a_type_cleared_for_short_fields_uses_a_runway_too_short_for_it() {
+    // An E190 needs 1 700 m, or 1 955 wet.
+    let mut config = AirportConfig::new("Docks", vec![RunwayConfig::new("09", "27", 90, 1_508)]);
+    config.short_field = vec!["E190".to_owned()];
+    let mut a = Airport::new(config.clone()).unwrap();
+    assert_eq!(
+        refused(&a.apply(&land("BIG", "A320", 0))),
+        Some(RejectReason::NoSuitableRunway)
+    );
+    assert_eq!(
+        moves(
+            &mut a,
+            &[
+                conditions(Visibility::Good, Surface::Wet),
+                land("L", "E190", 0),
+                depart("D", "E190", 0)
+            ]
+        ),
+        owned(&[("L", "09", 0), ("D", "09", 60_000)])
+    );
+    config.short_field = vec!["B747".to_owned()];
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::UnknownAircraft("B747".to_owned()))
+    );
+}
+
+#[test]
+fn nothing_uses_a_runway_on_standby_not_even_an_emergency() {
+    let mut a = parallels(1_500);
+    send(
+        &mut a,
+        &[
+            mode("09L", RunwayMode::Standby),
+            land("A", "A320", 0),
+            land("M", "A320", 0),
+            emergency("M", Emergency::PanPan),
+            depart("D", "A320", 0),
+        ],
+    );
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(movements(&out).len(), 3);
+    assert!(
+        movements(&out)
+            .iter()
+            .all(|(_, runway, _)| *runway == "09R")
+    );
+}
+
+#[test]
+fn with_every_runway_on_standby_arrivals_divert_but_an_approach_lands() {
+    let mut a = parallels(1_500);
+    send(
+        &mut a,
+        &[land("A", "A320", 200_000), land("B", "A320", 200_000)],
+    );
+    // Each approach takes 6 nm at 137 kt, 157 665 ms, so both have begun.
+    advance(&mut a, 60_000, 1_000);
+    send(
+        &mut a,
+        &[
+            mode("09L", RunwayMode::Standby),
+            mode("09R", RunwayMode::Standby),
+            land("C", "A320", 100_000),
+            depart("D", "A320", 0),
+        ],
+    );
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(
+        movements(&out),
+        [("A", "09L", 200_000), ("B", "09R", 200_000)]
+    );
+    assert_eq!(diverted(&out), [("C", 100_000)]);
+}
+
+#[test]
+fn a_plane_that_must_break_off_with_only_standby_runways_left_diverts() {
+    let mut a = parallels(1_500);
+    send(&mut a, &[land("A", "A320", 200_000)]);
+    advance(&mut a, 60_000, 1_000);
+    send(
+        &mut a,
+        &[
+            mode("09L", RunwayMode::Standby),
+            mode("09R", RunwayMode::Standby),
+        ],
+    );
+    let out = send(&mut a, &[stop(Reason::Storm)]);
+    assert_eq!(diverted(&out), [("A", 60_000)]);
+    assert_eq!(went_around(&out), []);
+}
+
+/// "Use these ends for these jobs."
+fn use_runways(plan: &[(&str, RunwayMode)]) -> Command {
+    Command::UseRunways {
+        plan: plan
+            .iter()
+            .map(|(end, mode)| RunwayUse {
+                end: (*end).to_owned(),
+                mode: *mode,
+            })
+            .collect(),
+    }
+}
+
+/// Every runway's end in use and mode.
+fn in_use(airport: &Airport) -> Vec<(String, RunwayMode)> {
+    airport
+        .snapshot()
+        .runways
+        .into_iter()
+        .map(|r| (r.active_end.expect("open"), r.mode))
+        .collect()
+}
+
+fn pairs(list: &[(&str, RunwayMode)]) -> Vec<(String, RunwayMode)> {
+    list.iter().map(|(e, m)| ((*e).to_owned(), *m)).collect()
+}
+
+#[test]
+fn a_plan_uses_its_ends_for_its_jobs_and_puts_the_rest_on_standby() {
+    use RunwayMode::{Landings, Mixed, Standby, TakeOffs};
+    let mut a = parallels(1_500);
+    assert_eq!(in_use(&a), pairs(&[("09L", Mixed), ("09R", Mixed)]));
+    let plan = use_runways(&[("27R", Landings), ("27L", TakeOffs)]);
+    send(&mut a, std::slice::from_ref(&plan));
+    assert_eq!(in_use(&a), pairs(&[("27R", Landings), ("27L", TakeOffs)]));
+    assert_eq!(
+        moves(
+            &mut a,
+            &[
+                land("A", "A320", 0),
+                land("B", "A320", 0),
+                depart("D", "A320", 0)
+            ]
+        ),
+        owned(&[("D", "27L", 0), ("A", "27R", 0), ("B", "27R", 78_833)])
+    );
+    assert_no_trace(&mut a, &plan);
+    send(&mut a, &[use_runways(&[("27L", Mixed)])]);
+    assert_eq!(in_use(&a), pairs(&[("27R", Standby), ("27L", Mixed)]));
+    // Left to itself the airport keeps the first runway's end, and the
+    // second follows it.
+    send(&mut a, &[use_runways(&[])]);
+    assert_eq!(in_use(&a), pairs(&[("27R", Mixed), ("27L", Mixed)]));
+}
+
+#[test]
+fn a_planned_runway_keeps_its_end_until_the_tailwind_turns_it() {
+    use RunwayMode::{Landings, TakeOffs};
+    let mut a = parallels(1_500);
+    send(
+        &mut a,
+        &[
+            use_runways(&[("27R", Landings), ("27L", TakeOffs)]),
+            wind(90, 5),
+        ],
+    );
+    let west = pairs(&[("27R", Landings), ("27L", TakeOffs)]);
+    let east = pairs(&[("09L", Landings), ("09R", TakeOffs)]);
+    assert_eq!(in_use(&a), west);
+    send(&mut a, &[wind(90, 6)]);
+    assert_eq!(in_use(&a), east);
+    // It stays turned round until the wind turns it back.
+    send(&mut a, &[wind(270, 5)]);
+    assert_eq!(in_use(&a), east);
+    send(&mut a, &[wind(270, 6)]);
+    assert_eq!(in_use(&a), west);
+    // An end given with too much wind behind it is turned round at once.
+    send(&mut a, &[wind(90, 12), use_runways(&[("27R", Landings)])]);
+    assert_eq!(in_use(&a)[0], ("09L".to_owned(), Landings));
+}
+
+#[test]
+fn a_change_of_plan_breaks_no_approach_it_can_leave_alone() {
+    // A and B begin their approaches at 200 000 - 157 665 = 42 335 ms. The
+    // new plan turns A's runway round and puts B's on standby; both land
+    // where they were going.
+    let mut a = parallels(1_500);
+    send(
+        &mut a,
+        &[land("A", "A320", 200_000), land("B", "A320", 200_000)],
+    );
+    advance(&mut a, 60_000, 1_000);
+    let out = send(&mut a, &[use_runways(&[("27R", RunwayMode::Mixed)])]);
+    assert_eq!(went_around(&out), []);
+    send(&mut a, &[land("C", "A320", 0)]);
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    let moved = movements(&out);
+    assert_eq!(moved[..2], [("A", "09L", 200_000), ("B", "09R", 200_000)]);
+    assert_eq!((moved[2].0, moved[2].1), ("C", "27R"));
+}
+
+#[test]
+fn a_plan_with_an_unknown_end_or_one_runway_twice_is_refused() {
+    use RunwayMode::{Landings, TakeOffs};
+    for (plan, subject, why) in [
+        (
+            vec![("27R", Landings), ("99", TakeOffs)],
+            "99",
+            RejectReason::UnknownRunway,
+        ),
+        // A full name doesn't say which end.
+        (
+            vec![("09L/27R", Landings)],
+            "09L/27R",
+            RejectReason::UnknownRunway,
+        ),
+        (
+            vec![("27R", Landings), ("09L", TakeOffs)],
+            "09L",
+            RejectReason::RunwayUsedTwice,
+        ),
+    ] {
+        let mut a = parallels(1_500);
+        let before = in_use(&a);
+        let out = a.apply(&use_runways(&plan));
+        assert_eq!(
+            out,
+            [Output::Rejected {
+                subject: subject.to_owned(),
+                at_ms: 0,
+                reason: why
+            }]
+        );
+        assert_eq!(in_use(&a), before);
+    }
+}
+
+#[test]
+fn a_configuration_saved_before_phase_4_reads_as_one_without_its_settings() {
+    let config = taxi_table();
+    let mut plain = config.clone();
+    plain.ground.as_mut().unwrap().taxi = None;
+    let mut saved = serde_json::to_value(&plain).unwrap();
+    for key in [
+        "separate_landing_lengths",
+        "wake",
+        "staggered_approaches",
+        "short_field",
+    ] {
+        assert!(saved.as_object_mut().unwrap().remove(key).is_some());
+    }
+    let runway = saved["runways"][0].as_object_mut().unwrap();
+    assert!(runway.remove("displaced_m").is_some());
+    let ground = saved["ground"].as_object_mut().unwrap();
+    assert!(ground.remove("taxi").is_some());
+    let read: AirportConfig = serde_json::from_value(saved).unwrap();
+    assert_eq!(read, plain);
+}
+
+#[test]
+fn a_threshold_past_the_centre_or_a_table_that_misses_a_place_is_refused() {
+    let mut config = taxi_table();
+    assert!(config.validate().is_ok());
+    config.runways[0].displaced_m = (0, 1_751);
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::OutOfRange("displaced_m"))
+    );
+    let broken: [fn(&mut TaxiTable); 4] = [
+        |t| t.to_terminals_m.truncate(1),
+        |t| t.to_ends_m[1].truncate(1),
+        |t| t.between_ends_m.push(vec![0, 0]),
+        |t| t.to_ends_m[0][0] = u32::MAX,
+    ];
+    for damage in broken {
+        let mut config = taxi_table();
+        damage(config.ground.as_mut().unwrap().taxi.as_mut().unwrap());
+        assert_eq!(config.validate(), Err(ConfigError::BadTaxiTable));
+    }
 }
