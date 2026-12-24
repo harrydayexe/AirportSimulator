@@ -62,7 +62,7 @@ impl SurroundingsLayout {
     /// # Panics
     /// If its fence does not go round `middle`.
     #[must_use]
-    pub fn of(airport: &AirportData, surroundings: &Surroundings, middle: Point) -> Self {
+    pub fn of(airport: &AirportData<'_>, surroundings: &Surroundings, middle: Point) -> Self {
         let place = |at: At| xy(airport.point(at));
         let places = |shape: &[At]| shape.iter().map(|&at| place(at)).collect();
         let mut patches: Vec<PatchLayout> = surroundings

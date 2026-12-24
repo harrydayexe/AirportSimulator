@@ -42,7 +42,7 @@ fn in_metres(point: Point) -> At {
 /// The settings of the real airport laid out as `layout` and run as
 /// `operations`, but for its taxi table, which needs the scene. Each terminal
 /// is at the middle of its stands.
-fn real_config(layout: &AirportData, operations: &Operations) -> AirportConfig {
+fn real_config(layout: &AirportData<'_>, operations: &Operations) -> AirportConfig {
     assert_eq!(layout.code, operations.code, "real_config: two airports");
     let runways = layout
         .runways
@@ -183,7 +183,7 @@ impl Preset {
 
     /// Where everything stands, at a real airport.
     #[must_use]
-    pub fn layout(self) -> Option<&'static AirportData> {
+    pub fn layout(self) -> Option<&'static AirportData<'static>> {
         self.row().map(|row| LAYOUTS[row])
     }
 

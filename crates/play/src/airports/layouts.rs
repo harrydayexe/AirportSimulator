@@ -474,4 +474,4 @@ const SFO: AirportData = AirportData {
 };
 
 /// Every airport, in the order of the presets.
-pub const LAYOUTS: [&AirportData; 10] = [&LHR, &LGW, &LCY, &CDG, &DXB, &HKG, &JFK, &ORD, &ATL, &SFO];
+pub const LAYOUTS: [&AirportData<'static>; 10] = [&LHR, &LGW, &LCY, &CDG, &DXB, &HKG, &JFK, &ORD, &ATL, &SFO];

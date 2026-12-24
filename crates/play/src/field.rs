@@ -437,7 +437,11 @@ fn push_turn(route: &mut Vec<Point>, p: Point) {
 /// The ground of one real airport.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
-    airport: &'static AirportData,
+    code: &'static str,
+    grid_deg: u16,
+    /// The row of parking that goes on past its marked spots, and where it
+    /// starts.
+    last_row: (Row, Point),
     ways: Taxiways,
     /// Each runway's middle line.
     middles: Vec<(Point, Point)>,
@@ -464,11 +468,11 @@ fn mean(lengths: &[i64]) -> u32 {
 
 /// Place `k` of a row of parking spots, or as many past its end, in the
 /// row itself or `behind` rows further from its taxiway.
-fn place_in(airport: &AirportData, row: &Row, k: i64, behind: i64) -> Berth {
+fn place_in(row: &Row, start: Point, k: i64, behind: i64) -> Berth {
     assert!(k >= 0 && behind >= 0, "place_in: place {k} of row {behind}");
     let nose = u32::from(row.nose_deg) * 10;
     let pitch = row.pitch_m * DM_PER_M;
-    let first = step(airport.point(row.from), nose, behind * pitch);
+    let first = step(start, nose, behind * pitch);
     Berth {
         point: step(first, u32::from(row.heading_deg) * 10, k * pitch),
         heading_dd: row.nose_deg * 10,
@@ -493,7 +497,7 @@ fn paved(heading: u16, stands: &[Stand]) -> Vec<Point> {
 /// The paved ground of `airport`: round each pier, the round terminal and
 /// each row of parking, where `at_gate` and `parked` give its stands.
 fn aprons_of(
-    airport: &AirportData,
+    airport: &AirportData<'_>,
     at_gate: impl Fn(Berth) -> Stand,
     parked: impl Fn(Berth) -> Stand,
 ) -> Vec<Vec<Point>> {
@@ -517,7 +521,7 @@ fn aprons_of(
     }
     for row in airport.parking {
         let stands: Vec<Stand> = (0..row.count)
-            .map(|k| parked(place_in(airport, row, k, 0)))
+            .map(|k| parked(place_in(row, airport.point(row.from), k, 0)))
             .collect();
         aprons.push(paved(row.heading_deg * 10, &stands));
     }
@@ -536,7 +540,7 @@ impl Field {
     /// If some of the taxiways, or a runway's end, quarter or centre, cannot
     /// be reached, or a stand has no taxiway behind it.
     #[must_use]
-    pub fn new(airport: &'static AirportData, runways: &[RunwayGeom], ends: &[EndGeom]) -> Self {
+    pub fn new(airport: &AirportData<'_>, runways: &[RunwayGeom], ends: &[EndGeom]) -> Self {
         let anchors: Vec<Point> = ends
             .iter()
             .flat_map(|end| [end.threshold, end.jet_exit])
@@ -576,7 +580,7 @@ impl Field {
         let parking: Vec<Stand> = airport
             .parking
             .iter()
-            .flat_map(|row| (0..row.count).map(|k| place_in(airport, row, k, 0)))
+            .flat_map(|row| (0..row.count).map(|k| place_in(row, airport.point(row.from), k, 0)))
             .map(|berth| stand(berth, SPOT_LEAST_DM))
             .collect();
         assert!(!parking.is_empty(), "{}: nowhere to wait", airport.code);
@@ -585,8 +589,11 @@ impl Field {
             |berth| stand(berth, PUSHBACK_LEAST_DM),
             |berth| stand(berth, SPOT_LEAST_DM),
         );
+        let last = *airport.parking.last().expect("an airport has parking");
         let mut field = Self {
-            airport,
+            code: airport.code,
+            grid_deg: airport.grid_deg,
+            last_row: (last, airport.point(last.from)),
             middles: runways
                 .iter()
                 .map(|r| (r.low_threshold, r.high_threshold))
@@ -714,7 +721,7 @@ impl Field {
         assert!(
             !places.is_empty(),
             "{}: nowhere to queue for {}",
-            self.airport.code,
+            self.code,
             end.name
         );
         places
@@ -764,10 +771,16 @@ impl Field {
         &self.aprons
     }
 
-    /// The airport it is the ground of.
+    /// The code of the airport it is the ground of.
     #[must_use]
-    pub fn airport(&self) -> &'static AirportData {
-        self.airport
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    /// The way most of its runways run.
+    #[must_use]
+    pub fn grid_deg(&self) -> u16 {
+        self.grid_deg
     }
 
     /// The spots marked out for planes that wait for a gate.
@@ -787,10 +800,10 @@ impl Field {
         if let Some(&spot) = self.parking.get(i) {
             return spot;
         }
-        let row = self.airport.parking.last().expect("an airport has parking");
+        let (row, start) = &self.last_row;
         let berth = (0..)
             .flat_map(|behind| {
-                (0..row.count + SPOTS_BEYOND).map(move |k| place_in(self.airport, row, k, behind))
+                (0..row.count + SPOTS_BEYOND).map(move |k| place_in(row, *start, k, behind))
             })
             .filter(|berth| self.has_room(berth.point))
             .nth(i - self.parking.len())

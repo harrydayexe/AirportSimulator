@@ -168,11 +168,15 @@ impl Layout {
             taxi_offsets.push(u32::try_from(taxi_points.len() / 2).expect("few points"));
         }
         let (min_x, min_y, max_x, max_y) = edges(&scene.bounds);
-        let real = scene.field().map(Field::airport);
-        let surroundings = real.and_then(|airport| {
-            let row = LAYOUTS.iter().position(|a| a.code == airport.code)?;
+        let real = scene.field();
+        let surroundings = real.and_then(|field| {
+            let row = LAYOUTS.iter().position(|a| a.code == field.code())?;
             let middle = scene.ring.centre;
-            Some(SurroundingsLayout::of(airport, SURROUNDINGS[row], middle))
+            Some(SurroundingsLayout::of(
+                LAYOUTS[row],
+                SURROUNDINGS[row],
+                middle,
+            ))
         });
         let layout = Self {
             runways: scene
@@ -217,7 +221,7 @@ impl Layout {
                 .collect(),
             aprons: scene.aprons.iter().map(|a| outline(a)).collect(),
             taxiway_width_dm: real.map_or(TAXIWAY_WIDTHS_DM.1, |_| TAXIWAY_WIDTHS_DM.0),
-            view_deg: real.map_or(INVENTED_VIEW_DEG, |airport| airport.grid_deg),
+            view_deg: real.map_or(INVENTED_VIEW_DEG, Field::grid_deg),
             plane_percent: real.map_or(100, |_| REAL_PLANE_PERCENT),
             surroundings,
             bounds: (min_x, min_y, max_x, max_y),

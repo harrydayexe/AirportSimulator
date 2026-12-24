@@ -121,27 +121,27 @@ pub struct Row {
 
 /// Where everything on an airport stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AirportData {
+pub struct AirportData<'a> {
     /// Three-letter code.
     pub code: &'static str,
     /// True bearing of the grid's first axis: the way most runways run.
     pub grid_deg: u16,
     /// Its runways.
-    pub runways: &'static [Strip],
+    pub runways: &'a [Strip],
     /// Taxiways, as lines that join wherever they touch or cross.
-    pub taxiways: &'static [&'static [At]],
+    pub taxiways: &'a [&'a [At]],
     /// Its piers and rows of stands.
-    pub piers: &'static [Pier],
+    pub piers: &'a [Pier],
     /// Its round terminal, if it has one.
     pub ring: Option<RingData>,
     /// Other buildings.
-    pub halls: &'static [Hall],
+    pub halls: &'a [Hall],
     /// Where the tower is, and its height.
     pub tower: (At, u16),
     /// Parking spots.
-    pub parking: &'static [Row],
+    pub parking: &'a [Row],
     /// What the terminals are called.
-    pub terminals: &'static [&'static str],
+    pub terminals: &'a [&'static str],
 }
 
 /// What covers the ground everywhere that nothing else does.
@@ -215,7 +215,7 @@ pub struct Surroundings {
     pub far: &'static [(&'static str, u16, u16)],
 }
 
-const fn strip(
+pub(crate) const fn strip(
     low: &'static str,
     high: &'static str,
     heading_deg: u16,
@@ -235,7 +235,7 @@ const fn strip(
     }
 }
 
-const fn pier(
+pub(crate) const fn pier(
     name: &'static str,
     terminal: usize,
     from: At,
@@ -255,7 +255,13 @@ const fn pier(
     }
 }
 
-const fn hall(centre: At, width_m: i64, depth_m: i64, heading_deg: u16, height_m: i64) -> Hall {
+pub(crate) const fn hall(
+    centre: At,
+    width_m: i64,
+    depth_m: i64,
+    heading_deg: u16,
+    height_m: i64,
+) -> Hall {
     Hall {
         centre,
         width_m,
@@ -265,7 +271,13 @@ const fn hall(centre: At, width_m: i64, depth_m: i64, heading_deg: u16, height_m
     }
 }
 
-const fn row(from: At, heading_deg: u16, count: i64, nose_deg: u16, pitch_m: i64) -> Row {
+pub(crate) const fn row(
+    from: At,
+    heading_deg: u16,
+    count: i64,
+    nose_deg: u16,
+    pitch_m: i64,
+) -> Row {
     Row {
         from,
         heading_deg,

@@ -160,7 +160,7 @@ fn runways_are_tied_as_in_life() {
 }
 
 /// The corners of each runway's tarmac.
-fn runway_corners(airport: &AirportData) -> Vec<Point> {
+fn runway_corners(airport: &AirportData<'_>) -> Vec<Point> {
     airport
         .runways
         .iter()

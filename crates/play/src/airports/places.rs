@@ -126,7 +126,7 @@ impl Hall {
     }
 }
 
-impl AirportData {
+impl AirportData<'_> {
     /// A place on the grid in decimetres east and north, to the nearest.
     ///
     /// # Panics

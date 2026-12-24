@@ -549,7 +549,7 @@ impl Scene {
     /// # Panics
     /// If the airport has no ground or an unplaced runway: every preset has
     /// both.
-    fn direct(config: &AirportConfig, stand_cap: u16) -> Self {
+    pub(crate) fn direct(config: &AirportConfig, stand_cap: u16) -> Self {
         let ground = config
             .ground
             .as_ref()
@@ -660,7 +660,7 @@ impl Scene {
     }
 
     /// The same runways with the ground of `airport`.
-    fn into_real(mut self, airport: &'static AirportData) -> Self {
+    pub(crate) fn into_real(mut self, airport: &AirportData<'_>) -> Self {
         assert_eq!(
             self.runways.len(),
             airport.runways.len(),
