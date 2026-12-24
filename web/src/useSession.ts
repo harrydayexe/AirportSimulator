@@ -42,8 +42,8 @@ export interface Start {
   rushHours: boolean;
   surprises: SurpriseLevel;
   speed: Speed;
-  /** Sim minutes to play before the first frame. */
-  skipMinutes: number;
+  /** Whether the first frame shows a morning under way, not an empty airport. */
+  underWay: boolean;
 }
 
 /** The debug page's start, and what other starts change. */
@@ -54,7 +54,7 @@ export const DEFAULT_START: Start = {
   rushHours: true,
   surprises: SurpriseLevel.Occasional,
   speed: Speed.X20,
-  skipMinutes: 0,
+  underWay: false,
 };
 
 /** A running session and the latest of what it returned, kept outside React. */
@@ -195,7 +195,7 @@ export function useSession({
       options.speed = from.speed;
       try {
         const session = new Session(options);
-        if (from.skipMinutes > 0) session.skip(from.skipMinutes);
+        if (from.underWay) session.skipToOpening();
         options.free();
         const old = liveRef.current;
         const live = open(session, String(from.seed));

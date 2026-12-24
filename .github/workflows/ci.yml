@@ -60,9 +60,11 @@ jobs:
       # turns on). The first seed that breaks a rule or an invariant fails the job, printed with the rule and the command
       # that replays it with the trace on.
       - run: just seeds 300
-      # Phase 3-2: 300 live sessions of a day each, on the presets in turn,
-      # each by the minute and in one stride to the same fingerprint, with the same scans on.
-      - run: just play-seeds 300
+      # Phase 3-2: 300 live sessions of a day each, on the invented airports in
+      # turn, each by the minute and in one stride to the same fingerprint, with
+      # the same scans on. Phase 4-1: then three hours at each real airport.
+      - run: just play-seeds 300 24 invented
+      - run: just play-seeds 10 3 real
       # Every test marked `#[ignore]`, E4's deliberate mistakes among them.
       - run: just sims-rust
 

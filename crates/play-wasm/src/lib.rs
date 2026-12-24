@@ -44,8 +44,7 @@ pub fn time_at(at_s: u32) -> String {
 #[wasm_bindgen(js_name = trafficWords)]
 #[must_use]
 pub fn traffic_words(preset: Preset, level: TrafficLevel) -> String {
-    let level = level.into();
-    play::demand::Demand::of(&play::Preset::from(preset).config(), level).words(level)
+    play::demand::traffic_words(preset.into(), level.into())
 }
 
 /// How a session starts. The constructor gives the defaults: seed 1,
@@ -138,6 +137,12 @@ impl Session {
     /// Runs forward at once by `minutes` of sim time.
     pub fn skip(&mut self, minutes: u16) {
         self.inner.skip(minutes);
+    }
+
+    /// Runs a new session forward to the time its page opens.
+    #[wasm_bindgen(js_name = skipToOpening)]
+    pub fn skip_to_opening(&mut self) {
+        self.inner.skip_to_opening();
     }
 
     /// Changes how fast time runs.

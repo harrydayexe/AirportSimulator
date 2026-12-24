@@ -217,8 +217,9 @@ fn two_days_of_traffic_are_never_refused_and_the_queue_stays_bounded() {
         let stats = session.airport().stats();
         assert_eq!(stats.rejected, 0, "{preset:?}");
         assert_eq!(session.surprise_commands().1, 0, "{preset:?}");
-        let rate = Demand::of(&preset.config(), TrafficLevel::Normal).arrivals_per_hour;
-        let least = u64::from(rate) * hours / 2;
+        let demand = Demand::of(&preset.config(), TrafficLevel::Normal);
+        let asked: u32 = (0..hours).map(|h| demand.arrivals.in_hour(true, h)).sum();
+        let least = u64::from(asked) / 2;
         assert!(stats.landed > least, "{preset:?}: {stats:?}");
         assert!(longest < 80, "{preset:?}: queue reached {longest}");
         let history = session.history();

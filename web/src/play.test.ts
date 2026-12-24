@@ -96,21 +96,21 @@ function playTo(session: Session, endS: number, times: number[]): Frame[] {
 }
 
 const HOURS = 3;
-const PRESETS = [
-  ["parallels_and_crossing", Preset.ParallelsAndCrossing],
-  ["single_runway", Preset.SingleRunway],
-  ["close_parallels", Preset.CloseParallels],
-  ["midfield_terminal", Preset.MidfieldTerminal],
+const RUNS = [
+  ["0", "parallels_and_crossing", Preset.ParallelsAndCrossing],
+  ["1", "single_runway", Preset.SingleRunway],
+  ["2", "close_parallels", Preset.CloseParallels],
+  ["7", "midfield_terminal", Preset.MidfieldTerminal],
+  ["18446744073709551615", "san_francisco", Preset.SanFrancisco],
 ] as const;
 
 // Run-it-twice, across the two builds (P8): the same session played in the
 // browser's WebAssembly and natively by `airport-sim play` reaches the same
 // fingerprint, with the same aircraft in the same places at every frame the
 // native summary takes. The last seed is the largest `u64`.
-test.each(seedsToPlay(["0", "1", "2", "7", "18446744073709551615"]))(
-  "the live session agrees in WebAssembly and natively for seed %s",
-  (seed) => {
-    const [presetName, preset] = PRESETS[Number(BigInt(seed) % BigInt(PRESETS.length))]!;
+test.each(seedsToPlay(RUNS))(
+  "the live session agrees in WebAssembly and natively for seed %s at %s",
+  (seed, presetName, preset) => {
     const summary = JSON.parse(
       native(["play", "--seed", seed, "--hours", String(HOURS), "--preset", presetName]),
     ) as Summary;
@@ -176,7 +176,8 @@ test("a skip in WebAssembly agrees with a native run", () => {
   options.preset = Preset.MidfieldTerminal;
   const session = new Session(options);
   options.free();
-  session.skip(75);
+  session.skipToOpening();
+  expect(session.nowS()).toBe(75 * 60);
   const end = summary.end_ms / 1000;
   const frames = playTo(session, end, [end]);
   expect(frames).toEqual(summary.frames.slice(-1));

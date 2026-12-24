@@ -1,5 +1,6 @@
-//! How much traffic an airport can take, worked out from its runways and
-//! gates, and which aircraft types can use it.
+//! How much traffic an airport has, and which aircraft types and airlines
+//! bring it: at a real airport what it has in life, at an invented one as
+//! much as its runways and gates can take.
 
 use airport::data::{aircraft, aircraft_index};
 use airport::layout::{self, Relation};
@@ -7,8 +8,12 @@ use airport::traffic::default_mix;
 use airport::{AirportConfig, MS_PER_HOUR, MS_PER_MINUTE, Ms};
 use serde::{Deserialize, Serialize};
 
-use crate::feed::PROFILE;
+use crate::airports::Operations;
+use crate::feed::{PROFILE, arrivals_in_hour};
+use crate::preset::Preset;
 
+/// The least time to an onward flight at an invented airport.
+const ONWARD_AFTER_MS: Ms = 60 * MS_PER_MINUTE;
 /// How long a gate is empty between two planes.
 const GATE_CHANGE_MS: Ms = 15 * MS_PER_MINUTE;
 /// Movements an hour a runway adds that is independent of every earlier
@@ -28,11 +33,13 @@ const CROSSING_PER_HOUR: u64 = 11;
 pub enum TrafficLevel {
     /// Half of [`TrafficLevel::Normal`].
     Quiet,
-    /// As much as the airport can take in the busiest hour of the day.
+    /// A normal day at a real airport, or as much as an invented one can
+    /// take in the busiest hour of the day.
     #[default]
     Normal,
-    /// One and a half times [`TrafficLevel::Normal`]: more than the airport
-    /// can take at its peaks.
+    /// More than the airport can take at its peaks: one and a half times
+    /// [`TrafficLevel::Normal`] at an invented airport, and a fifth more
+    /// than it at a real one.
     Busy,
 }
 
@@ -46,6 +53,16 @@ impl TrafficLevel {
         }
     }
 
+    /// Its traffic as a percentage of [`TrafficLevel::Normal`]'s at a real
+    /// airport.
+    fn percent(self) -> u32 {
+        match self {
+            Self::Quiet => 50,
+            Self::Normal => 100,
+            Self::Busy => 120,
+        }
+    }
+
     /// The name of the level, as a sentence starts with it.
     fn name(self) -> &'static str {
         match self {
@@ -56,16 +73,109 @@ impl TrafficLevel {
     }
 }
 
+/// How many flights ask to land, and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrivals {
+    /// This many an hour on average, more at the peaks of [`PROFILE`].
+    AnHour(u32),
+    /// A real airport's day.
+    ADay {
+        /// How many in a day, in hundredths.
+        hundredths: u32,
+        /// Each hour's share of them, from 06:00.
+        profile: &'static [u32; 24],
+    },
+}
+
+impl Arrivals {
+    /// How many ask to land in sim hour `hour`, with peaks if `rush_hours`.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own state fails, which would be a bug here.
+    #[must_use]
+    pub fn in_hour(self, rush_hours: bool, hour: u64) -> u32 {
+        match self {
+            Self::AnHour(rate) => arrivals_in_hour(rate, rush_hours, hour),
+            Self::ADay {
+                hundredths,
+                profile,
+            } => {
+                let h = usize::try_from(hour % 24).expect("an hour of the day");
+                let (share, day) = if rush_hours {
+                    (profile[h], profile.iter().sum())
+                } else {
+                    (1, 24)
+                };
+                let arrivals = (hundredths * share + day * 50) / (day * 100);
+                assert!(
+                    arrivals * 100 <= hundredths + 50,
+                    "demand: {arrivals} arrivals in hour {hour}"
+                );
+                arrivals
+            }
+        }
+    }
+}
+
 /// The traffic an airport is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Demand {
-    /// Average arrivals an hour over a day.
-    pub arrivals_per_hour: u32,
+    /// How many flights ask to land, and when.
+    pub arrivals: Arrivals,
     /// Aircraft types and their relative share of the traffic.
     pub mix: Vec<(String, u32)>,
+    /// Airlines and their relative share of it; empty for the usual ten.
+    pub airlines: Vec<(String, u32)>,
+    /// The least time from an arrival asking to land to its onward flight's
+    /// time to leave.
+    pub onward_after_ms: Ms,
+    /// Whether flights without an arriving plane leave in the first hour,
+    /// before any that landed can.
+    pub early_departures: bool,
+}
+
+/// `weights` with the names owned.
+fn owned(weights: &[(&str, u32)]) -> Vec<(String, u32)> {
+    assert!(
+        weights.iter().any(|(_, weight)| *weight > 0),
+        "demand: nothing has any weight"
+    );
+    weights.iter().map(|&(n, w)| (n.to_owned(), w)).collect()
 }
 
 impl Demand {
+    /// What `preset`, whose airport is `config`, is sent at `level`.
+    ///
+    /// # Panics
+    /// If `config` is not a valid airport with gates.
+    #[must_use]
+    pub fn at(preset: Preset, config: &AirportConfig, level: TrafficLevel) -> Self {
+        preset.operations().map_or_else(
+            || Self::of(config, level),
+            |operations| Self::in_life(operations, level),
+        )
+    }
+
+    /// What the real airport run as `operations` is sent at `level`.
+    fn in_life(operations: &'static Operations, level: TrafficLevel) -> Self {
+        let demand = Self {
+            arrivals: Arrivals::ADay {
+                hundredths: operations.arrivals_a_day * level.percent(),
+                profile: operations.profile,
+            },
+            mix: owned(operations.types),
+            airlines: owned(operations.airlines),
+            onward_after_ms: operations.turnaround_min * MS_PER_MINUTE,
+            early_departures: false,
+        };
+        assert!(
+            demand.mix.iter().all(|(t, _)| aircraft_index(t).is_some()),
+            "demand: {} has a type nobody knows",
+            operations.code
+        );
+        demand
+    }
+
     /// What `config` is sent at `level`: nothing if no type can use it.
     ///
     /// # Panics
@@ -74,27 +184,45 @@ impl Demand {
     pub fn of(config: &AirportConfig, level: TrafficLevel) -> Self {
         let mix = mix_for(config);
         let demand = Self {
-            arrivals_per_hour: if mix.is_empty() {
+            arrivals: Arrivals::AnHour(if mix.is_empty() {
                 0
             } else {
                 average_per_hour(config, level)
-            },
+            }),
             mix,
+            airlines: Vec::new(),
+            onward_after_ms: ONWARD_AFTER_MS,
+            early_departures: true,
         };
         assert!(
-            demand.arrivals_per_hour == 0 || demand.mix.iter().any(|(_, share)| *share > 0),
+            demand.arrivals == Arrivals::AnHour(0)
+                || demand.mix.iter().any(|(_, share)| *share > 0),
             "demand: traffic of no type"
         );
         demand
     }
 
-    /// `level` and its rate in words, such as "Normal, 30 arrivals an hour".
+    /// `level` and its rate in words, such as "Normal, 30 arrivals an hour"
+    /// or "Normal, 657 arrivals a day".
     #[must_use]
     pub fn words(&self, level: TrafficLevel) -> String {
-        let count = self.arrivals_per_hour;
+        let (count, time) = match self.arrivals {
+            Arrivals::AnHour(count) => (count, "an hour"),
+            Arrivals::ADay { hundredths, .. } => ((hundredths + 50) / 100, "a day"),
+        };
         let arrivals = if count == 1 { "arrival" } else { "arrivals" };
-        format!("{}, {count} {arrivals} an hour", level.name())
+        format!("{}, {count} {arrivals} {time}", level.name())
     }
+}
+
+/// How busy `preset` is at `level`, in words.
+#[must_use]
+pub fn traffic_words(preset: Preset, level: TrafficLevel) -> String {
+    let demand = match preset.operations() {
+        Some(operations) => Demand::in_life(operations, level),
+        None => Demand::of(&preset.config(), level),
+    };
+    demand.words(level)
 }
 
 /// The types of the usual mix that the longest runway of `config` is long
@@ -178,8 +306,15 @@ mod tests {
         TrafficLevel::Busy,
     ];
 
+    fn hourly(demand: &Demand) -> u32 {
+        match demand.arrivals {
+            Arrivals::AnHour(rate) => rate,
+            Arrivals::ADay { .. } => panic!("an invented airport has no real day"),
+        }
+    }
+
     fn rates(config: &AirportConfig) -> [u32; 3] {
-        LEVELS.map(|level| Demand::of(config, level).arrivals_per_hour)
+        LEVELS.map(|level| hourly(&Demand::of(config, level)))
     }
 
     #[test]
@@ -210,12 +345,12 @@ mod tests {
         config.ground = Some(GroundConfig::new(&[(0, -500)], 18));
         let demand = Demand::of(&config, TrafficLevel::Normal);
         // 18 x 60 / 75 = 14.4, and 14.4 x 118 / 192 = 8.85.
-        assert_eq!(demand.arrivals_per_hour, 9);
+        assert_eq!(hourly(&demand), 9);
         let shares: Vec<(&str, u32)> = demand.mix.iter().map(|(t, s)| (t.as_str(), *s)).collect();
         assert_eq!(shares, [("AT76", 5), ("DH8D", 4), ("PC12", 1)]);
         config.runways[0].length_m = 300;
         let none = Demand::of(&config, TrafficLevel::Busy);
-        assert_eq!((none.arrivals_per_hour, none.mix.len()), (0, 0));
+        assert_eq!((hourly(&none), none.mix.len()), (0, 0));
     }
 
     #[test]
@@ -243,14 +378,23 @@ mod tests {
 
     #[test]
     fn a_level_says_how_many_arrivals_it_brings() {
-        let config = Preset::MidfieldTerminal.config();
-        let words = LEVELS.map(|level| Demand::of(&config, level).words(level));
+        let words = LEVELS.map(|level| traffic_words(Preset::MidfieldTerminal, level));
         assert_eq!(
             words,
             [
                 "Quiet, 15 arrivals an hour",
                 "Normal, 30 arrivals an hour",
                 "Busy, 44 arrivals an hour"
+            ]
+        );
+        // Half of 657 is 328.5, and 120% of it 788.4.
+        let words = LEVELS.map(|level| traffic_words(Preset::Heathrow, level));
+        assert_eq!(
+            words,
+            [
+                "Quiet, 329 arrivals a day",
+                "Normal, 657 arrivals a day",
+                "Busy, 788 arrivals a day"
             ]
         );
     }

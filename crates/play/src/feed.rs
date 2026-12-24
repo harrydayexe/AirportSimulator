@@ -103,16 +103,19 @@ impl Feed {
 
     fn generate_hour(&mut self) {
         let hour = self.hours;
-        let arrivals = arrivals_in_hour(self.demand.arrivals_per_hour, self.rush_hours, hour);
+        let arrivals = self.demand.arrivals.in_hour(self.rush_hours, hour);
+        let early = hour == 0 && self.demand.early_departures;
         let mut params = TrafficParams::new(
             det::mix(det::mix(self.seed, TAG_TRAFFIC), hour),
             MS_PER_HOUR,
             arrivals,
-            if hour == 0 { arrivals } else { 0 },
+            if early { arrivals } else { 0 },
         );
         params.start_ms = hour * MS_PER_HOUR;
         params.notice_ms = NOTICE_MS;
         params.mix.clone_from(&self.demand.mix);
+        params.airlines.clone_from(&self.demand.airlines);
+        params.onward_after_ms = self.demand.onward_after_ms;
         params.linked = true;
         params.hold_ms = Some((HOLD_MIN_MS, HOLD_MAX_MS));
         params.first_number = self.next_number;

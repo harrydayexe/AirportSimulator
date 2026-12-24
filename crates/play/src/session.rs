@@ -214,7 +214,7 @@ impl Session {
     pub fn new(options: SessionOptions) -> Self {
         let (config, scene) = options.preset.open();
         let operations = options.preset.operations();
-        let demand = Demand::of(&config, options.traffic);
+        let demand = Demand::at(options.preset, &config, options.traffic);
         let airport = Airport::new(config).expect("presets are valid");
         let planner = Planner::new(scene, det::mix(options.seed, TAG_SCENE), &airport);
         let airfield = Airfield::of(&airport.snapshot(), WeatherEnds::default());
@@ -342,6 +342,25 @@ impl Session {
     pub fn skip(&mut self, minutes: u16) {
         let skipped = Ms::from(minutes.min(MAX_SKIP_MINUTES)) * MS_PER_MINUTE;
         self.advance_to(self.now + skipped);
+    }
+
+    /// Runs a session that has just started forward to the time its airport
+    /// is worth looking at, with planes at the gates and on the move.
+    ///
+    /// # Panics
+    /// Never, unless a check on its own state fails, which would be a bug here.
+    pub fn skip_to_opening(&mut self) {
+        let opening = self.options.preset.opening_minutes();
+        self.skip(opening.saturating_sub(self.minutes_played()));
+        assert!(
+            self.minutes_played() >= opening,
+            "session: opened before {opening} minutes"
+        );
+    }
+
+    /// Whole sim minutes since the session started.
+    fn minutes_played(&self) -> u16 {
+        u16::try_from(self.now / MS_PER_MINUTE).unwrap_or(u16::MAX)
     }
 
     /// Plays everything due up to sim time `t`, at most

@@ -216,7 +216,7 @@ pub const OPERATIONS: [Operations; 10] = [
             &[("28R", M), ("28L", M)],
         ],
         winds: &[(90, 280, 14), (10, 160, 14)],
-        arrivals_a_day: 570,
+        arrivals_a_day: 540,
         profile: &AMERICAN,
         types: &[("A320", 24), ("A321", 22), ("E190", 20), ("B738", 14), ("B788", 6), ("B77W", 5), ("A359", 4), ("B763", 2), ("A333", 2), ("A388", 1)],
         airlines: &[("UAL", 46), ("SKW", 16), ("ASA", 10), ("SWA", 7), ("DAL", 7), ("AAL", 6), ("JBU", 3), ("BAW", 1), ("SIA", 1), ("CPA", 1), ("ANA", 1), ("KAL", 1)],
