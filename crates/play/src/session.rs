@@ -555,7 +555,19 @@ impl Session {
 
     /// Sends the airport a command the user gives now.
     fn user(&mut self, command: &Command) -> CommandResult {
+        let before = (self.airfield.visibility, self.airfield.surface);
         let outputs = self.send(command);
+        for output in &outputs {
+            if let Output::ConditionsChanged {
+                visibility,
+                surface,
+                ..
+            } = output
+            {
+                self.surprises
+                    .overrule(*visibility != before.0, *surface != before.1);
+            }
+        }
         let rejected = outputs.iter().find_map(|o| match o {
             Output::Rejected { reason, .. } => Some(*reason),
             _ => None,

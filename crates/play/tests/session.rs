@@ -566,6 +566,45 @@ fn fog_ends_when_its_own_time_is_up_even_after_an_earlier_one_was_cleared() {
 }
 
 #[test]
+fn an_old_fog_does_not_clear_low_visibility_the_user_set_since() {
+    let mut session = Session::new(options(1, Preset::SingleRunway, SurpriseLevel::Off));
+    session.advance_to(MS_PER_HOUR);
+    assert!(session.trigger(SurpriseKind::Fog).accepted);
+    let until = session.airfield().fog_until_s;
+    assert!(until.is_some());
+    // Changing only the surface leaves the fog to clear when it was going to.
+    assert!(
+        session
+            .set_conditions(Visibility::Low, Surface::Wet)
+            .accepted
+    );
+    assert_eq!(session.airfield().fog_until_s, until);
+    for visibility in [Visibility::Good, Visibility::Low] {
+        assert!(session.set_conditions(visibility, Surface::Wet).accepted);
+        assert_eq!(session.airfield().fog_until_s, None);
+    }
+    session.advance_to(5 * MS_PER_HOUR);
+    assert_eq!(session.airfield().visibility, Visibility::Low);
+    assert_eq!(session.airfield().surface, Surface::Wet);
+}
+
+#[test]
+fn an_old_storm_does_not_dry_runways_the_user_wetted_since() {
+    let mut session = Session::new(options(1, Preset::SingleRunway, SurpriseLevel::Off));
+    session.advance_to(MS_PER_HOUR);
+    assert!(session.trigger(SurpriseKind::Thunderstorm).accepted);
+    assert_eq!(session.airfield().surface, Surface::Wet);
+    for surface in [Surface::Dry, Surface::Wet] {
+        assert!(session.set_conditions(Visibility::Good, surface).accepted);
+    }
+    // The storm itself still ends.
+    assert!(session.airfield().storm_until_s.is_some());
+    session.advance_to(6 * MS_PER_HOUR);
+    assert_eq!(session.airfield().storm_until_s, None);
+    assert_eq!(session.airfield().surface, Surface::Wet);
+}
+
+#[test]
 fn a_skip_is_the_same_as_letting_the_time_pass_and_goes_a_day_at_most() {
     let start = || {
         Session::new(options(

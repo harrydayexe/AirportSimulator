@@ -235,6 +235,26 @@ impl Surprises {
         assert!(nexts <= 1, "surprises: {nexts} next surprises");
     }
 
+    /// The user changed the visibility, the runways' surface or both, so the
+    /// fog or the drying that was to change them back no longer does.
+    ///
+    /// # Panics
+    /// If neither changed, or if a check on its own state fails, which would
+    /// be a bug here or in the session.
+    pub fn overrule(&mut self, visibility: bool, surface: bool) {
+        assert!(visibility || surface, "surprises: nothing to overrule");
+        let was = self.items.len();
+        self.items.retain(|_, item| match item {
+            Item::ClearFog { .. } => !visibility,
+            Item::Dry { .. } => !surface,
+            Item::Next | Item::LiftStorm { .. } => true,
+        });
+        assert!(
+            was - self.items.len() <= 2,
+            "surprises: two endings of one kind"
+        );
+    }
+
     fn schedule_next(&mut self, now: Ms) {
         if let Some((low, high)) = self.level.gap_ms() {
             assert!(low > 0 && low <= high, "surprises: gap {low}..{high}");
