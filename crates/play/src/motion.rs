@@ -1433,9 +1433,11 @@ impl Planner {
     }
 
     /// Puts end `e`'s line in the order its aircraft reach it, then queue
-    /// order, but behind the rest any that need more runway than this one
-    /// has on the surface as it is, which the airport holds back; and sends each aircraft whose
-    /// place changed to its new one, from `now`.
+    /// order, but ahead of the rest any that have reached it and declared an
+    /// emergency, which the airport sends first, and behind the rest any that
+    /// need more runway than this one has on the surface as it is, which the
+    /// airport holds back; and sends each aircraft whose place changed to its
+    /// new one, from `now`.
     fn relay_line(&mut self, e: usize, now: Ms) {
         let mut line = std::mem::take(&mut self.lines[e]);
         let length_m = self.scene.runways[self.scene.ends[e].runway].length_dm / DM_PER_M;
@@ -1448,8 +1450,16 @@ impl Planner {
             } else {
                 dry_m
             };
+            // One still taxiing holds nobody up: it goes ahead when the line
+            // next moves after it is there.
+            let urgency = if track.queue_ready_ms <= now {
+                key.0
+            } else {
+                priority(None)
+            };
             (
                 i64::from(needs_m) > length_m,
+                urgency,
                 track.queue_ready_ms,
                 key.1,
                 key.2,

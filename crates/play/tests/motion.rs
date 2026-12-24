@@ -2,12 +2,14 @@
 //! worked out by hand from the presets' layouts rather than from the
 //! planner's own geometry.
 
+use std::collections::BTreeMap;
+
 use airport::command::{Command, Emergency, Onward, Output, Reason, StopScope};
 use airport::{Airport, Ms};
 use play::Preset;
 use play::motion::{FLAG_MAYDAY, FLAG_PAN_PAN, FrameColumns, Planner};
 use play::scene::Scene;
-use play::track::Phase;
+use play::track::{Phase, Slot};
 
 /// An airport and a planner fed together, as the session feeds them.
 struct Rig {
@@ -462,6 +464,76 @@ fn a_reroute_while_about_to_move_up_the_line_is_continuous() {
             assert!(gap <= 2, "{flight} jumps {gap} dm between legs");
         }
         rig.to(rig.clock + 1_000);
+    }
+}
+
+#[test]
+fn a_departure_that_declares_an_emergency_goes_to_the_head_of_its_line() {
+    let stop = |scope| Command::GroundStop {
+        reason: Reason::Other,
+        scope,
+    };
+    // The aircraft standing in the longest line, front first.
+    let line = |rig: &Rig| {
+        let mut lines: BTreeMap<usize, BTreeMap<usize, u32>> = BTreeMap::new();
+        for track in rig.planner.tracks().values() {
+            if let Some(Slot::Line(e, place)) = track.leg_at(rig.clock).and_then(|leg| leg.slot) {
+                lines.entry(e).or_default().insert(place, track.id);
+            }
+        }
+        let longest = lines.into_values().max_by_key(BTreeMap::len);
+        longest.map_or_else(Vec::new, |l| l.into_values().collect::<Vec<u32>>())
+    };
+    for preset in [Preset::SingleRunway, Preset::MidfieldTerminal] {
+        for kind in [Emergency::PanPan, Emergency::Mayday] {
+            let mut rig = Rig::new(preset);
+            for k in 0..12 {
+                rig.send(
+                    0,
+                    &Command::RequestDeparture {
+                        flight: format!("EZY{k}"),
+                        aircraft: "A320".into(),
+                        earliest_ms: 60_000,
+                    },
+                );
+            }
+            while line(&rig).len() < 3 {
+                assert!(rig.clock < 3_600_000, "{preset:?}: no line of three");
+                rig.to(rig.clock + 1_000);
+            }
+            // Nobody leaves, and those on their way arrive.
+            rig.send(rig.clock, &stop(StopScope::Departures));
+            rig.to(rig.clock + 1_200_000);
+            let before = line(&rig);
+            let (&last, rest) = before.split_last().unwrap();
+            let flight = rig.planner.flight_of(last).unwrap().to_owned();
+            rig.send(
+                rig.clock,
+                &Command::DeclareEmergency {
+                    flight: flight.clone(),
+                    kind,
+                    stops_ms: 0,
+                },
+            );
+            rig.to(rig.clock + 600_000);
+            let expected: Vec<u32> = std::iter::once(last).chain(rest.iter().copied()).collect();
+            assert_eq!(line(&rig), expected, "{preset:?} {kind:?}");
+            let blends = rig.planner.forced_blends();
+            rig.outputs.clear();
+            rig.send(
+                rig.clock,
+                &Command::LiftGroundStop {
+                    reason: Reason::Other,
+                },
+            );
+            rig.to(rig.clock + 1_000);
+            let went = rig
+                .outputs
+                .iter()
+                .any(|o| matches!(o, Output::Departed { flight: f, .. } if *f == flight));
+            assert!(went, "{preset:?} {kind:?}: {flight} was not sent first");
+            assert_eq!(rig.planner.forced_blends(), blends, "{preset:?} {kind:?}");
+        }
     }
 }
 
