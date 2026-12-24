@@ -23,7 +23,7 @@ use det::{Fnv1a, Rng, mix};
 use crate::approach::{straight_in, way_down};
 use crate::describe::emergency_name;
 use crate::geom::{
-    self, DM_PER_M, Point, Point3, distance, distance3, heading_dd, step, turn_between,
+    self, DM_PER_M, Point, Point3, distance, distance3, heading_dd, step, turn_between, turns_along,
 };
 use crate::looks::{Shape, livery_of, look_of};
 use crate::scene::{EndGeom, RING_LAP_MS, Scene, Stand};
@@ -1271,7 +1271,8 @@ impl Planner {
         let Some(r) = self.tracks[&id].used_runway(&self.scene) else {
             return;
         };
-        let p0 = flat(self.position(id, at).0);
+        let (p0, facing) = self.position(id, at);
+        let p0 = flat(p0);
         let stand = self.scene.gate_stand(t, gate);
         let spot = self.tracks[&id].spot;
         if let Some(i) = spot {
@@ -1284,7 +1285,8 @@ impl Planner {
         track.stand = Some(StandRef::Gate(t, gate));
         let mut from = (at, p0);
         if let Some(lane) = lane {
-            let backing = time_for(distance(p0, lane), BACK_OUT_DM_S, 1_000);
+            let turning = hurried_turn_time(turn_between(facing, heading_dd(lane, p0)));
+            let backing = time_for(distance(p0, lane), BACK_OUT_DM_S, turning.max(1_000));
             let out = at + backing.min(parks.saturating_sub(at) / 4);
             track.push(Leg::new(
                 Phase::TaxiIn,
@@ -1528,7 +1530,11 @@ impl Planner {
         let line_heading = self.scene.line_heading(e, place);
         let too_fast = length.saturating_mul(1_000) / span
             > old_speed.saturating_mul(5) / 4 + RETARGET_SLACK_DM_S;
-        let too_sharp = hurried_turn_time(turn_between(facing, line_heading)) > ready - start;
+        let turning: Ms = turns_along(facing, &route, line_heading)
+            .into_iter()
+            .map(hurried_turn_time)
+            .sum();
+        let too_sharp = turning > ready - start;
         if taxiing && (too_fast || too_sharp) {
             self.shuffle_after(id, e, place, ready);
             return;

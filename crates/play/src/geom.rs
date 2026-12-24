@@ -252,6 +252,30 @@ pub fn turn_between(from: u16, to: u16) -> i32 {
     by
 }
 
+/// Each turn, as [`turn_between`] gives it, that following `route` takes from
+/// facing `facing` to facing `onto` at its end.
+///
+/// # Panics
+/// If a point of `route` is outside [`MAX_COORD_DM`].
+#[must_use]
+pub fn turns_along(facing: u16, route: &[Point], onto: u16) -> Vec<i32> {
+    let mut headings = vec![facing];
+    headings.extend(
+        route
+            .windows(2)
+            .filter(|leg| leg[0] != leg[1])
+            .map(|leg| heading_dd(leg[0], leg[1])),
+    );
+    headings.push(onto);
+    let turns: Vec<i32> = headings
+        .windows(2)
+        .map(|h| turn_between(h[0], h[1]))
+        .collect();
+    let turned = turns.iter().fold(facing, |h, by| turn(h, *by));
+    assert_eq!(turned, onto % 3_600, "turns_along: ends elsewhere");
+    turns
+}
+
 /// The point of the line from `a` to `b` nearest `p`, to the nearest
 /// decimetre.
 ///
@@ -390,6 +414,16 @@ mod tests {
         assert_eq!(heading_dd((5, 5), (5, 5)), 0);
         // tan 30 = 0.57735: 5 770 east for 10 000 north rounds up to 30.0 degrees.
         assert_eq!(heading_dd((0, 0), (5_770, 10_000)), 300);
+    }
+
+    #[test]
+    fn the_turns_along_a_route_count_its_corners_and_both_ends() {
+        // North, then east, then south, from facing west to facing south.
+        let route = [(0, 0), (0, 500), (0, 500), (500, 500), (500, 0)];
+        assert_eq!(turns_along(2_700, &route, 1_800), [900, 900, 900, 0]);
+        // Straight there, but facing the other way at first and at the end.
+        assert_eq!(turns_along(0, &[(0, 0), (0, -9)], 0), [1_800, 1_800]);
+        assert_eq!(turns_along(300, &[(7, 7)], 200), [-100]);
     }
 
     #[test]
