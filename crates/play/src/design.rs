@@ -650,22 +650,29 @@ impl Drawing {
 
     /// How far east each taxi lane between the terminal's taxiways is.
     fn lanes(&self) -> Vec<i32> {
+        self.pier_lanes().chain([self.east_m()]).collect()
+    }
+
+    /// How far east the taxi lanes beside the piers are.
+    fn pier_lanes(&self) -> impl Iterator<Item = i32> + use<> {
         let piers = i32::try_from(self.piers.len()).expect("few piers");
-        let beside = (0..=piers).map(|k| k * PIERS_APART_M - self.half_m);
-        beside.chain([self.east_m()]).collect()
+        let half = self.half_m;
+        (0..=piers).map(move |k| k * PIERS_APART_M - half)
     }
 
     /// Joins the terminal to the runways on one side of it, `outwards` from
-    /// the nearest: the first by the taxi lanes, and the second round both
-    /// ends of the first, so that nothing crosses a runway.
+    /// the nearest: the first by the lanes beside the piers, and the second
+    /// round both ends of the first, so that nothing crosses a runway. The
+    /// lane beyond the parking stops at the terminal's taxiway, or the queue
+    /// for the first would stand on the way to the second.
     fn join(&mut self, north: i32, outwards: &[DesignRunway]) {
-        let (mut west, mut east) = (-self.half_m, self.east_m());
+        let (mut west, mut east) = (-self.half_m, self.half_m);
         for (i, runway) in outwards.iter().enumerate() {
             let taxiway = runway.out_m - north * TO_TAXIWAY_M;
             let (low, high) = runway.ends_m();
             let inner = north * self.taxiway_m;
             if i == 0 {
-                for along in self.lanes() {
+                for along in self.pier_lanes() {
                     self.taxiways.push(vec![(along, inner), (along, taxiway)]);
                 }
             } else {
@@ -678,11 +685,13 @@ impl Drawing {
                 .push(vec![(ends.0, taxiway), (ends.1, taxiway)]);
             self.taxiways.extend(exits(*runway, taxiway));
             if i + 1 < outwards.len() {
-                (west, east) = (ends.0 - ROUND_END_M, ends.1 + ROUND_END_M);
+                let furthest = ends.1.max(self.east_m());
+                (west, east) = (ends.0 - ROUND_END_M, furthest + ROUND_END_M);
             }
         }
         let out = north * self.taxiway_m;
-        self.taxiways.push(vec![(west, out), (east, out)]);
+        self.taxiways
+            .push(vec![(west, out), (east.max(self.east_m()), out)]);
         assert!(west < east, "join: from {west} to {east}");
     }
 

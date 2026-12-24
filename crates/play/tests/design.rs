@@ -246,6 +246,41 @@ fn check_queues(code: &str, scene: &play::Scene, field: &Field) {
     clear(&spots, 70 * DM_PER_M);
 }
 
+/// Every way between a gate and an outer runway keeps off the places where
+/// planes queue for the runway inside it, for the same wind.
+#[test]
+fn the_way_to_an_outer_runway_stays_out_of_the_queue_for_the_inner_one() {
+    for terminal in TerminalPlan::ALL {
+        let four = [2_500, 1_000, -1_000, -2_500].map(|out_m| runway(0, out_m, 3_000));
+        let scene = Site::from(Design::of(terminal, &four).unwrap()).scene();
+        let field = scene.field().unwrap();
+        for (outer, inner) in [(0, 1), (3, 2)] {
+            for e in [0, 1] {
+                let queue: Vec<Point> = (1..=8)
+                    .map(|k| field.queue_place(2 * inner + e, k).0)
+                    .collect();
+                for gate in 1..=terminal.gates() {
+                    let way_out = scene.way_out(&scene.gate_stand(0, gate), 0);
+                    let end = &scene.ends[2 * outer + e];
+                    let ways = [
+                        scene.route_to_line(*way_out.last().unwrap(), 2 * outer + e, 1),
+                        scene.route_to_gate(end.jet_exit, outer, 0, gate),
+                    ];
+                    for leg in ways.iter().flat_map(|way| way.windows(2)) {
+                        for &place in &queue {
+                            assert!(
+                                from_line(place, (leg[0], leg[1])) >= 40 * DM_PER_M,
+                                "{terminal:?}, gate {gate}, {}: {place:?} is on the way",
+                                end.name
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn what_is_drawn_before_a_session_is_what_the_session_draws() {
     for seed in 0..10 {
