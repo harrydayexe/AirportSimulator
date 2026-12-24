@@ -73,3 +73,8 @@ Wind shift, Fog and Mayday were pressed in turn, with pictures of every view. A 
 every way that passes another runway's queue, and every way much longer than the straight line.
 
 - **LGW.** Two exits at the west end ran almost on top of each other. They now join.
+- **LHR.** Nothing to change.
+- **LCY.** Nothing to change. Queues reach back along its only taxiway, as in life.
+- **DXB.** Nothing to change. Planes for Terminal 2 go round the end of 12L/30R.
+- **ATL.** Planes for and from runway 10 drove through 09L's queue. They now join the inner of the two
+  taxiways by the concourses, and planes for 08R and 09L join the outer one early.
