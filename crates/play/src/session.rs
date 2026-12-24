@@ -9,10 +9,11 @@ use airport::{Airport, MS_PER_DAY, MS_PER_HOUR, MS_PER_MINUTE, Ms, Output, Snaps
 use serde::Serialize;
 
 use crate::card::Card;
+use crate::demand::{Demand, TrafficLevel};
 use crate::describe::{hour_and_minute, refusal_text};
 use crate::disruptions::{Disruption, Disruptions};
 use crate::events::{EventKind, EventLine, Severity, line_for, seconds};
-use crate::feed::{Feed, TAG_SCENE, TAG_SURPRISES, TAG_TRIGGERS, TrafficLevel};
+use crate::feed::{Feed, TAG_SCENE, TAG_SURPRISES, TAG_TRIGGERS};
 use crate::motion::{FrameColumns, Planner, RosterEntry};
 use crate::preset::Preset;
 use crate::scene::Scene;
@@ -208,6 +209,7 @@ impl Session {
         let config = options.preset.config();
         let scene = Scene::of(options.preset);
         let modes = config.runways.iter().map(|r| r.mode).collect();
+        let demand = Demand::of(&config, options.traffic);
         let airport = Airport::new(config).expect("presets are valid");
         let planner = Planner::new(
             scene,
@@ -218,7 +220,7 @@ impl Session {
         let airfield = Airfield::of(&airport.snapshot(), WeatherEnds::default());
         let session = Self {
             options,
-            feed: Feed::new(options.seed, options.traffic, options.rush_hours),
+            feed: Feed::new(options.seed, demand, options.rush_hours),
             surprises: Surprises::new(
                 det::mix(options.seed, TAG_SURPRISES),
                 det::mix(options.seed, TAG_TRIGGERS),

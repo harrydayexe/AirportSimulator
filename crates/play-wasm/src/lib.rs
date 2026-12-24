@@ -39,6 +39,15 @@ pub fn time_at(at_s: u32) -> String {
     play::describe::hour_and_minute(u64::from(at_s) * 1_000)
 }
 
+/// Traffic `level` at the airport of `preset` in words, such as "Normal, 30
+/// arrivals an hour".
+#[wasm_bindgen(js_name = trafficWords)]
+#[must_use]
+pub fn traffic_words(preset: Preset, level: TrafficLevel) -> String {
+    let level = level.into();
+    play::demand::Demand::of(&play::Preset::from(preset).config(), level).words(level)
+}
+
 /// How a session starts. The constructor gives the defaults: seed 1,
 /// `ParallelsAndCrossing`, `Normal`, rush hours on, `Occasional`, `X20`.
 #[wasm_bindgen]

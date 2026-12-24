@@ -6,9 +6,9 @@ use airport::command::{Emergency, StopScope, Surface, Visibility};
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
 use det::Rng;
 use play::Preset;
+use play::demand::{Demand, TrafficLevel};
 use play::disruptions::DisruptionKind;
 use play::events::{EventKind, EventLine};
-use play::feed::TrafficLevel;
 use play::motion::FrameColumns;
 use play::session::{CommandResult, MAX_TICK_MS, Session, SessionOptions, Speed};
 use play::stops::stop_ms;
@@ -215,13 +215,26 @@ fn two_days_of_traffic_are_never_refused_and_the_queue_stays_bounded() {
         let stats = session.airport().stats();
         assert_eq!(stats.rejected, 0, "{preset:?}");
         assert_eq!(session.surprise_commands().1, 0, "{preset:?}");
-        assert!(stats.landed > 30 * hours / 2, "{preset:?}: {stats:?}");
+        let rate = Demand::of(&preset.config(), TrafficLevel::Normal).arrivals_per_hour;
+        let least = u64::from(rate) * hours / 2;
+        assert!(stats.landed > least, "{preset:?}: {stats:?}");
         assert!(longest < 80, "{preset:?}: queue reached {longest}");
         let history = session.history();
         assert_eq!(
             history.time_s.len(),
             288.min(usize::try_from(hours * 12 + 1).unwrap())
         );
+    }
+}
+
+#[test]
+fn a_calm_day_of_normal_traffic_diverts_nobody() {
+    for preset in Preset::ALL {
+        let mut session = Session::new(options(1, preset, SurpriseLevel::Off));
+        session.advance_to(24 * MS_PER_HOUR);
+        let stats = session.airport().stats();
+        assert_eq!(stats.diverted, 0, "{preset:?}: {stats:?}");
+        assert!(stats.landed > 100, "{preset:?}: {stats:?}");
     }
 }
 

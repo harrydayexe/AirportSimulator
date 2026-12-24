@@ -8,6 +8,7 @@
 
 pub mod approach;
 pub mod card;
+pub mod demand;
 pub mod describe;
 pub mod disruptions;
 pub mod events;

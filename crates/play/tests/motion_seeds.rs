@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use airport::command::StopScope;
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
 use play::Preset;
-use play::feed::TrafficLevel;
+use play::demand::TrafficLevel;
 use play::geom::{distance3, turn_between};
 use play::motion::FrameColumns;
 use play::session::{Session, SessionOptions};

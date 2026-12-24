@@ -9,7 +9,7 @@ use airport::MS_PER_HOUR;
 use airport::command::{Emergency, StopScope};
 use det::Rng;
 use play::Preset;
-use play::feed::TrafficLevel;
+use play::demand::TrafficLevel;
 use play::session::{Session, SessionOptions};
 use play::surprise::{SurpriseKind, SurpriseLevel};
 

@@ -13,11 +13,14 @@ export function EnumSelect({
   label,
   e,
   value,
+  words,
   onChange,
 }: {
   label: string;
   e: object;
   value: number;
+  /** What each value is shown as, if not by its name. */
+  words?: (v: number) => string;
   onChange: (v: number) => void;
 }) {
   return (
@@ -26,7 +29,7 @@ export function EnumSelect({
       <select value={value} onChange={(ev) => onChange(Number(ev.target.value))}>
         {names(e).map(([v, k]) => (
           <option key={v} value={v}>
-            {k}
+            {words ? words(v) : k}
           </option>
         ))}
       </select>

@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use play::Preset;
-use play::feed::TrafficLevel;
+use play::demand::TrafficLevel;
 use play::session::{Session, SessionOptions};
 use play::surprise::SurpriseLevel;
 use serde::Serialize;

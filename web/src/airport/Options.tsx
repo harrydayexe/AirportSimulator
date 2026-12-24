@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { type CommandResult, type Session, SurpriseLevel, TrafficLevel } from "../wasm/airport_play_wasm.js";
+import { type CommandResult, type Session, SurpriseLevel, TrafficLevel, trafficWords } from "../wasm/airport_play_wasm.js";
 import type { PlainAirfield, PlainLayout } from "../live";
 import { EnumSelect } from "../parts";
 import { parseSeed } from "../sim";
@@ -61,7 +61,13 @@ export function Options({
           if (seed !== undefined) onStart({ ...start, seed, traffic, surprises });
         }}
       >
-        <EnumSelect label="Traffic" e={TrafficLevel} value={traffic} onChange={setTraffic} />
+        <EnumSelect
+          label="Traffic"
+          e={TrafficLevel}
+          value={traffic}
+          words={(level) => trafficWords(start.preset, level)}
+          onChange={setTraffic}
+        />
         <label>
           Seed
           <input

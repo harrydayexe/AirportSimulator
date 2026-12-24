@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use airport::command::Command;
 use airport::traffic::{self, TrafficParams};
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
-use serde::{Deserialize, Serialize};
+
+use crate::demand::Demand;
 
 /// Stream tag for the traffic: hour `h` is seeded with
 /// `mix(mix(seed, TAG_TRAFFIC), h)`.
@@ -36,38 +37,12 @@ pub const PROFILE: [u32; 24] = [
     5, 8, 8, 7, 6, 5, 5, 5, 5, 6, 7, 8, 8, 7, 6, 4, 3, 2, 2, 2, 2, 2, 2, 3,
 ];
 
-/// How busy the airport is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TrafficLevel {
-    /// 15 arrivals an hour on average.
-    Quiet,
-    /// 30 arrivals an hour on average.
-    #[default]
-    Normal,
-    /// 45 arrivals an hour on average: meant to jam the gates.
-    Busy,
-}
-
-impl TrafficLevel {
-    /// Average arrivals an hour.
-    #[must_use]
-    pub fn arrivals_per_hour(self) -> u32 {
-        match self {
-            Self::Quiet => 15,
-            Self::Normal => 30,
-            Self::Busy => 45,
-        }
-    }
-}
-
-/// Arrivals asked for in sim hour `hour`.
+/// Arrivals asked for in sim hour `hour`, at an average of `rate` an hour.
 ///
 /// # Panics
 /// Never, unless a check on its own state fails, which would be a bug here.
 #[must_use]
-pub fn arrivals_in_hour(level: TrafficLevel, rush_hours: bool, hour: u64) -> u32 {
-    let rate = level.arrivals_per_hour();
+pub fn arrivals_in_hour(rate: u32, rush_hours: bool, hour: u64) -> u32 {
     if !rush_hours {
         return rate;
     }
@@ -83,7 +58,7 @@ pub fn arrivals_in_hour(level: TrafficLevel, rush_hours: bool, hour: u64) -> u32
 #[derive(Clone, Debug)]
 pub struct Feed {
     seed: u64,
-    level: TrafficLevel,
+    demand: Demand,
     rush_hours: bool,
     hours: u64,
     next_number: u32,
@@ -94,10 +69,10 @@ pub struct Feed {
 impl Feed {
     /// An empty feed; nothing is generated until [`Feed::fill_to`].
     #[must_use]
-    pub fn new(seed: u64, level: TrafficLevel, rush_hours: bool) -> Self {
+    pub fn new(seed: u64, demand: Demand, rush_hours: bool) -> Self {
         Self {
             seed,
-            level,
+            demand,
             rush_hours,
             hours: 0,
             next_number: 100,
@@ -128,7 +103,7 @@ impl Feed {
 
     fn generate_hour(&mut self) {
         let hour = self.hours;
-        let arrivals = arrivals_in_hour(self.level, self.rush_hours, hour);
+        let arrivals = arrivals_in_hour(self.demand.arrivals_per_hour, self.rush_hours, hour);
         let mut params = TrafficParams::new(
             det::mix(det::mix(self.seed, TAG_TRAFFIC), hour),
             MS_PER_HOUR,
@@ -137,6 +112,7 @@ impl Feed {
         );
         params.start_ms = hour * MS_PER_HOUR;
         params.notice_ms = NOTICE_MS;
+        params.mix.clone_from(&self.demand.mix);
         params.linked = true;
         params.hold_ms = Some((HOLD_MIN_MS, HOLD_MAX_MS));
         params.first_number = self.next_number;
@@ -169,24 +145,24 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::demand::TrafficLevel;
+    use crate::preset::Preset;
 
     #[test]
     fn rush_hours_keep_the_daily_average() {
-        for level in [
-            TrafficLevel::Quiet,
-            TrafficLevel::Normal,
-            TrafficLevel::Busy,
-        ] {
-            let day: u32 = (0..24).map(|h| arrivals_in_hour(level, true, h)).sum();
-            let flat = level.arrivals_per_hour() * 24;
-            assert!(day.abs_diff(flat) <= 12, "{level:?}: {day} against {flat}");
-            assert!(arrivals_in_hour(level, true, 1) > arrivals_in_hour(level, true, 20));
+        for rate in [6, 12, 15, 30, 44] {
+            let day: u32 = (0..24).map(|h| arrivals_in_hour(rate, true, h)).sum();
+            let flat = rate * 24;
+            assert!(day.abs_diff(flat) <= 12, "{rate}: {day} against {flat}");
+            assert!(arrivals_in_hour(rate, true, 1) > arrivals_in_hour(rate, true, 20));
         }
     }
 
     #[test]
     fn the_feed_stays_two_hours_ahead_with_unique_names() {
-        let mut feed = Feed::new(9, TrafficLevel::Normal, true);
+        let config = Preset::MidfieldTerminal.config();
+        let demand = Demand::of(&config, TrafficLevel::Normal);
+        let mut feed = Feed::new(9, demand, true);
         feed.fill_to(0);
         assert_eq!(feed.hours(), 2);
         feed.fill_to(5 * MS_PER_HOUR + 1);

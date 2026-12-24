@@ -93,12 +93,12 @@ mirror! {
 
 mirror! {
     /// How busy the airport is.
-    TrafficLevel = play::feed::TrafficLevel {
-        /// 15 arrivals an hour on average.
+    TrafficLevel = play::demand::TrafficLevel {
+        /// Half of `Normal`.
         Quiet = 0,
-        /// 30 arrivals an hour on average.
+        /// As much as the airport can take in its busiest hour.
         Normal = 1,
-        /// 45 arrivals an hour on average.
+        /// One and a half times `Normal`.
         Busy = 2,
     }
 }
