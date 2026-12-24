@@ -52,6 +52,10 @@ const FIRST_STAND_M: i32 = 45;
 const PIER_CLEAR_M: i32 = 82;
 /// How far past a runway's end the way round it passes.
 const ROUND_END_M: i32 = 300;
+/// How much of the taxiway at each end of a runway is left to the queue
+/// there, before the first way off it: with the way on to the runway, room for
+/// eight planes.
+const QUEUE_M: i32 = 500;
 /// How far a jet's exit runs along the runway before it meets the taxiway.
 const EXIT_RUN_M: i32 = 140;
 /// Spots in each of the two rows where planes wait for a gate.
@@ -322,7 +326,8 @@ impl Design {
     }
 
     /// The same airport with one end of runway `i`, the eastern one or the
-    /// western, moved to `to`, or as near as it may be.
+    /// western, moved to `to`, or as near as it may be with the other end
+    /// where it is.
     ///
     /// # Errors
     /// Never today: a runway may always be some other length where it is.
@@ -338,7 +343,10 @@ impl Design {
         } else {
             (east, east - x)
         };
-        let length = snapped(length, LENGTH_STEP_M, LENGTHS_M);
+        let to_limit = 2 * (MOST_ALONG_M - if eastern { west } else { -east });
+        assert!(to_limit >= runway.length_m, "stretched: {runway:?}");
+        let limits = (LENGTHS_M.0, LENGTHS_M.1.min(to_limit));
+        let length = snapped(length, LENGTH_STEP_M, limits);
         let half = if eastern { length / 2 } else { -length / 2 };
         self.placed(others, fixed + half, runway.out_m, length)
     }
@@ -660,39 +668,49 @@ impl Drawing {
         (0..=piers).map(move |k| k * PIERS_APART_M - half)
     }
 
+    /// Where the taxiway beside `runway` is joined, from west to east: by the
+    /// lanes beside the piers that leave room for a queue at both its ends,
+    /// or at its middle if there are none.
+    fn joins(&self, runway: DesignRunway) -> Vec<i32> {
+        let (low, high) = runway.ends_m();
+        let inside = low + QUEUE_M..=high - QUEUE_M;
+        assert!(inside.contains(&runway.along_m), "joins: {runway:?}");
+        let lanes: Vec<i32> = self.pier_lanes().filter(|x| inside.contains(x)).collect();
+        if lanes.is_empty() {
+            vec![runway.along_m]
+        } else {
+            lanes
+        }
+    }
+
     /// Joins the terminal to the runways on one side of it, `outwards` from
-    /// the nearest: the first by the lanes beside the piers, and the second
-    /// round both ends of the first, so that nothing crosses a runway. The
-    /// lane beyond the parking stops at the terminal's taxiway, or the queue
-    /// for the first would stand on the way to the second.
+    /// the nearest: the first by its [`Drawing::joins`], and the second round
+    /// both ends of the first, so that nothing crosses a runway. The way to
+    /// the second is along the terminal's own taxiway, which the queue for
+    /// the first reaches only when it is long.
     fn join(&mut self, north: i32, outwards: &[DesignRunway]) {
-        let (mut west, mut east) = (-self.half_m, self.half_m);
-        for (i, runway) in outwards.iter().enumerate() {
+        let inner = north * self.taxiway_m;
+        let mut reach = (-self.half_m, self.east_m());
+        let mut round = None;
+        for runway in outwards {
             let taxiway = runway.out_m - north * TO_TAXIWAY_M;
             let (low, high) = runway.ends_m();
-            let inner = north * self.taxiway_m;
-            if i == 0 {
-                for along in self.pier_lanes() {
-                    self.taxiways.push(vec![(along, inner), (along, taxiway)]);
-                }
-            } else {
-                for along in [west, east] {
-                    self.taxiways.push(vec![(along, inner), (along, taxiway)]);
-                }
+            let joins = round.map_or_else(|| self.joins(*runway), |(west, east)| vec![west, east]);
+            for &along in &joins {
+                self.taxiways.push(vec![(along, inner), (along, taxiway)]);
+                reach = (reach.0.min(along), reach.1.max(along));
             }
-            let ends = (low.min(west), high.max(east));
+            let ends = (low.min(joins[0]), high.max(joins[joins.len() - 1]));
             self.taxiways
                 .push(vec![(ends.0, taxiway), (ends.1, taxiway)]);
             self.taxiways.extend(exits(*runway, taxiway));
-            if i + 1 < outwards.len() {
-                let furthest = ends.1.max(self.east_m());
-                (west, east) = (ends.0 - ROUND_END_M, furthest + ROUND_END_M);
-            }
+            round = Some((
+                low.min(reach.0) - ROUND_END_M,
+                high.max(reach.1) + ROUND_END_M,
+            ));
         }
-        let out = north * self.taxiway_m;
-        self.taxiways
-            .push(vec![(west, out), (east.max(self.east_m()), out)]);
-        assert!(west < east, "join: from {west} to {east}");
+        assert!(reach.0 < reach.1, "join: {reach:?}");
+        self.taxiways.push(vec![(reach.0, inner), (reach.1, inner)]);
     }
 
     /// Calls `make` with the airport as the tables of [`crate::airports`]

@@ -84,6 +84,14 @@ fn an_airport_has_one_to_four_runways_and_two_a_side() {
 
 #[test]
 fn stretching_a_runway_leaves_its_other_end_where_it_was() {
+    let far = Design::parse("small-long/1500.750.1500").unwrap();
+    for (eastern, to, code) in [
+        (true, 3_000, "small-long/1500.750.1500"),
+        (false, 0, "small-long/1100.750.2300"),
+    ] {
+        let stretched = far.stretched(0, eastern, dm(to, 0)).unwrap();
+        assert_eq!(stretched.code(), code);
+    }
     let design = Design::default();
     let east = design.stretched(0, true, dm(1_020, 0)).unwrap();
     assert_eq!(east.code(), "medium-wide/-250.670.2500");
@@ -246,36 +254,47 @@ fn check_queues(code: &str, scene: &play::Scene, field: &Field) {
     clear(&spots, 70 * DM_PER_M);
 }
 
-/// Every way between a gate and an outer runway keeps off the places where
-/// planes queue for the runway inside it, for the same wind.
+/// That nothing going between a gate and runway `r` of `scene`, for the wind
+/// that favours its end `e`, passes the first eight places of the queue for
+/// that end of runway `inner`. A runway's own departures are in its queue.
+fn check_queue_is_passed(code: &str, scene: &play::Scene, (r, inner): (usize, usize), e: usize) {
+    let field = scene.field().unwrap();
+    let place = |k| field.queue_place(2 * inner + e, k).0;
+    let queue: Vec<Point> = (1..=8).map(place).collect();
+    let end = &scene.ends[2 * r + e];
+    for gate in (1..).take(field.stands()[0].len()) {
+        let way_out = scene.way_out(&scene.gate_stand(0, gate), 0);
+        let mut ways = vec![scene.route_to_gate(end.jet_exit, r, 0, gate)];
+        if r != inner {
+            ways.push(scene.route_to_line(*way_out.last().unwrap(), 2 * r + e, 1));
+        }
+        for leg in ways.iter().flat_map(|way| way.windows(2)) {
+            for &place in &queue {
+                assert!(
+                    from_line(place, (leg[0], leg[1])) >= 40 * DM_PER_M,
+                    "{code}, gate {gate}, {}: {place:?} is on the way",
+                    end.name
+                );
+            }
+        }
+    }
+}
+
 #[test]
-fn the_way_to_an_outer_runway_stays_out_of_the_queue_for_the_inner_one() {
-    for terminal in TerminalPlan::ALL {
-        let four = [2_500, 1_000, -1_000, -2_500].map(|out_m| runway(0, out_m, 3_000));
-        let scene = Site::from(Design::of(terminal, &four).unwrap()).scene();
-        let field = scene.field().unwrap();
-        for (outer, inner) in [(0, 1), (3, 2)] {
+fn planes_pass_the_queue_for_the_nearest_runway() {
+    let offset = [
+        "large-wide/0.1710.3000/800.670.3000",
+        "small-long/1500.1790.1500/-1500.750.1500",
+    ];
+    let designs = offset.map(|code| Design::parse(code).unwrap());
+    for design in designs.into_iter().chain((0..40).map(designs::random)) {
+        let scene = Site::from(design).scene();
+        let outs = outs(&design);
+        for r in 0..outs.len() {
+            let beside = (0..outs.len()).filter(|&i| (outs[i] > 0) == (outs[r] > 0));
+            let inner = beside.min_by_key(|&i| outs[i].abs()).unwrap();
             for e in [0, 1] {
-                let queue: Vec<Point> = (1..=8)
-                    .map(|k| field.queue_place(2 * inner + e, k).0)
-                    .collect();
-                for gate in 1..=terminal.gates() {
-                    let way_out = scene.way_out(&scene.gate_stand(0, gate), 0);
-                    let end = &scene.ends[2 * outer + e];
-                    let ways = [
-                        scene.route_to_line(*way_out.last().unwrap(), 2 * outer + e, 1),
-                        scene.route_to_gate(end.jet_exit, outer, 0, gate),
-                    ];
-                    for leg in ways.iter().flat_map(|way| way.windows(2)) {
-                        for &place in &queue {
-                            assert!(
-                                from_line(place, (leg[0], leg[1])) >= 40 * DM_PER_M,
-                                "{terminal:?}, gate {gate}, {}: {place:?} is on the way",
-                                end.name
-                            );
-                        }
-                    }
-                }
+                check_queue_is_passed(&design.code(), &scene, (r, inner), e);
             }
         }
     }
