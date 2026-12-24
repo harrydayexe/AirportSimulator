@@ -56,6 +56,9 @@ pub const SPOTS_PER_ROW: usize = 8;
 pub const LINE_LATERAL_DM: i64 = 1_200;
 /// The gap between places in the line behind a take-off point: 70 m.
 pub const LINE_SPACING_DM: i64 = 700;
+/// How far the final approach fix may be from its distance, because
+/// headings that are not cardinal round a little.
+const FIX_ROUNDING_DM: u64 = 12;
 /// Space left around everything drawn, to the scene's edge: 2 km.
 pub const SCENE_MARGIN_DM: i64 = 20_000;
 
@@ -367,7 +370,7 @@ fn end_geom(
         exit: exit(false),
     };
     assert!(
-        distance(end.fix, end.threshold).abs_diff(final_dm) <= 2,
+        distance(end.fix, end.threshold).abs_diff(final_dm) <= FIX_ROUNDING_DM,
         "end_geom: fix of {} is not on the final",
         end.name
     );
@@ -500,8 +503,8 @@ impl Scene {
     pub fn of(preset: Preset) -> Self {
         let scene = Self::direct(&preset.config(), preset.stand_cap());
         match preset {
-            Preset::ParallelsAndCrossing | Preset::SingleRunway | Preset::CloseParallels => scene,
             Preset::MidfieldTerminal => scene.into_midfield(),
+            _ => scene,
         }
     }
 

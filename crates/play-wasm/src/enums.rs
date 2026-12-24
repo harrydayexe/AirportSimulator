@@ -54,6 +54,26 @@ mirror! {
         CloseParallels = 2,
         /// Two parallels with one terminal of three piers between them.
         MidfieldTerminal = 3,
+        /// London Heathrow.
+        Heathrow = 4,
+        /// London Gatwick.
+        Gatwick = 5,
+        /// London City.
+        LondonCity = 6,
+        /// Paris Charles de Gaulle.
+        CharlesDeGaulle = 7,
+        /// Dubai International.
+        Dubai = 8,
+        /// Hong Kong International.
+        HongKong = 9,
+        /// New York John F. Kennedy.
+        Kennedy = 10,
+        /// Chicago O'Hare.
+        OHare = 11,
+        /// Hartsfield-Jackson Atlanta.
+        Atlanta = 12,
+        /// San Francisco International.
+        SanFrancisco = 13,
     }
 }
 

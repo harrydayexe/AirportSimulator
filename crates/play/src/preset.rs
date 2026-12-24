@@ -1,8 +1,13 @@
 //! The airports a session can be played at.
 
+use airport::config::Terminal;
 use airport::{AirportConfig, GroundConfig, MS_PER_MINUTE, Ms, RunwayConfig};
 use serde::{Deserialize, Serialize};
 
+use crate::airports::{
+    AirportData, At, LAYOUTS, OPERATIONS, Operations, SURROUNDINGS, Surroundings,
+};
+use crate::geom::{DM_PER_M, Point};
 use crate::midfield::GATES;
 use crate::stops::LONGEST_STOP_MS;
 
@@ -16,6 +21,60 @@ const MIDFIELD_JET_EXIT_PERCENT: u8 = 75;
 /// measure from a runway to the terminal, which goes through the piers.
 /// **Check.**
 const MIDFIELD_DETOUR_M: u32 = 600;
+
+/// How far down its runways a real airport's jets turn off, as a percentage
+/// of the runway's length: where the taxiways of [`crate::airports`] meet
+/// it, a quarter of the way from its far end.
+const REAL_JET_EXIT_PERCENT: u8 = 75;
+
+/// `point` to the nearest whole metre, as the airport's settings give it.
+fn in_metres(point: Point) -> At {
+    let nearest = |dm: i64| {
+        let metres = (dm + DM_PER_M / 2).div_euclid(DM_PER_M);
+        assert!(metres.abs_diff(dm / DM_PER_M) <= 1, "in_metres: {dm} dm");
+        i32::try_from(metres).expect("an airport fits an i32 of metres")
+    };
+    (nearest(point.0), nearest(point.1))
+}
+
+/// The settings of the real airport laid out as `layout` and run as
+/// `operations`. Each terminal is at the middle of its stands.
+fn real_config(layout: &AirportData, operations: &Operations) -> AirportConfig {
+    assert_eq!(layout.code, operations.code, "real_config: two airports");
+    let runways = layout
+        .runways
+        .iter()
+        .map(|strip| {
+            let (x, y) = in_metres(layout.point(strip.centre));
+            let mut runway =
+                RunwayConfig::new(strip.low, strip.high, strip.heading_deg, strip.length_m)
+                    .at(x, y);
+            runway.jet_exit_percent = Some(REAL_JET_EXIT_PERCENT);
+            runway
+        })
+        .collect();
+    let mut config = AirportConfig::new(operations.name, runways);
+    let mut ground = GroundConfig::new(&[], 0);
+    ground.terminals = layout
+        .terminals
+        .iter()
+        .enumerate()
+        .map(|(t, &name)| {
+            let berths = layout.berths(t);
+            let count = i64::try_from(berths.len()).expect("few gates");
+            let sum = |of: fn(&Point) -> i64| berths.iter().map(|b| of(&b.point)).sum::<i64>();
+            Terminal {
+                name: name.to_owned(),
+                position_m: in_metres((sum(|p| p.0) / count, sum(|p| p.1) / count)),
+                gates: u16::try_from(count).expect("few gates"),
+            }
+        })
+        .collect();
+    ground.turnaround_ms = operations.turnaround_min * MS_PER_MINUTE;
+    assert!(!ground.terminals.is_empty(), "real_config: no terminals");
+    config.ground = Some(ground);
+    config
+}
 
 /// An airport laid out on the ground, with gates, ready to play.
 #[derive(
@@ -35,16 +94,91 @@ pub enum Preset {
     /// Two parallels 1 400 m apart with one terminal of 60 gates between
     /// them: the airport of the front page.
     MidfieldTerminal,
+    /// London Heathrow, and so on in the order of [`crate::airports`].
+    Heathrow,
+    /// London Gatwick.
+    Gatwick,
+    /// London City.
+    LondonCity,
+    /// Paris Charles de Gaulle.
+    CharlesDeGaulle,
+    /// Dubai International.
+    Dubai,
+    /// Hong Kong International.
+    HongKong,
+    /// New York John F. Kennedy.
+    Kennedy,
+    /// Chicago O'Hare.
+    OHare,
+    /// Hartsfield-Jackson Atlanta.
+    Atlanta,
+    /// San Francisco International.
+    SanFrancisco,
 }
 
 impl Preset {
     /// Every preset, in the order of the browser's enum.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 14] = [
+        Self::ParallelsAndCrossing,
+        Self::SingleRunway,
+        Self::CloseParallels,
+        Self::MidfieldTerminal,
+        Self::Heathrow,
+        Self::Gatwick,
+        Self::LondonCity,
+        Self::CharlesDeGaulle,
+        Self::Dubai,
+        Self::HongKong,
+        Self::Kennedy,
+        Self::OHare,
+        Self::Atlanta,
+        Self::SanFrancisco,
+    ];
+
+    /// The airports made up for tests and the debug page.
+    pub const INVENTED: [Self; 4] = [
         Self::ParallelsAndCrossing,
         Self::SingleRunway,
         Self::CloseParallels,
         Self::MidfieldTerminal,
     ];
+
+    /// The real airports, in the order of [`crate::airports`].
+    pub const REAL: [Self; 10] = [
+        Self::Heathrow,
+        Self::Gatwick,
+        Self::LondonCity,
+        Self::CharlesDeGaulle,
+        Self::Dubai,
+        Self::HongKong,
+        Self::Kennedy,
+        Self::OHare,
+        Self::Atlanta,
+        Self::SanFrancisco,
+    ];
+
+    /// Its place in the tables of [`crate::airports`], if it is real.
+    fn row(self) -> Option<usize> {
+        Self::REAL.iter().position(|&real| real == self)
+    }
+
+    /// Where everything stands, at a real airport.
+    #[must_use]
+    pub fn layout(self) -> Option<&'static AirportData> {
+        self.row().map(|row| LAYOUTS[row])
+    }
+
+    /// How it is run, at a real airport.
+    #[must_use]
+    pub fn operations(self) -> Option<&'static Operations> {
+        self.row().map(|row| &OPERATIONS[row])
+    }
+
+    /// What is round it, at a real airport.
+    #[must_use]
+    pub fn surroundings(self) -> Option<&'static Surroundings> {
+        self.row().map(|row| SURROUNDINGS[row])
+    }
 
     /// The airport's configuration.
     ///
@@ -90,6 +224,10 @@ impl Preset {
                 config.ground = Some(ground);
                 config
             }
+            _ => {
+                let row = self.row().expect("a preset is invented or real");
+                real_config(LAYOUTS[row], &OPERATIONS[row])
+            }
         };
         config.max_mayday_stop_ms = LONGEST_STOP_MS;
         config.mayday_inspection_ms = MAYDAY_INSPECTION_MS;
@@ -116,6 +254,13 @@ impl Preset {
             Self::SingleRunway => 36,
             Self::CloseParallels => 60,
             Self::MidfieldTerminal => GATES,
+            _ => {
+                let airport = self.layout().expect("a preset is invented or real");
+                let most = (0..airport.terminals.len())
+                    .map(|t| airport.berths(t).len())
+                    .max();
+                u16::try_from(most.unwrap_or(0)).expect("few gates")
+            }
         };
         assert!(cap > 0, "stand_cap: no stands");
         assert!(

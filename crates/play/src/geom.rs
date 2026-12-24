@@ -227,6 +227,79 @@ pub fn turn_between(from: u16, to: u16) -> i32 {
     by
 }
 
+/// The point of the line from `a` to `b` nearest `p`, to the nearest
+/// decimetre.
+///
+/// # Panics
+/// If a point is outside [`MAX_COORD_DM`].
+#[must_use]
+pub fn nearest_on(a: Point, b: Point, p: Point) -> Point {
+    assert!(
+        within(a) && within(b) && within(p),
+        "nearest_on: outside any scene"
+    );
+    let line = (i128::from(b.0 - a.0), i128::from(b.1 - a.1));
+    let to = (i128::from(p.0 - a.0), i128::from(p.1 - a.1));
+    let squared = line.0 * line.0 + line.1 * line.1;
+    if squared == 0 {
+        return a;
+    }
+    let along = (to.0 * line.0 + to.1 * line.1).clamp(0, squared);
+    let on = (
+        a.0 + rounded(line.0 * along, squared),
+        a.1 + rounded(line.1 * along, squared),
+    );
+    assert!(
+        (a.0.min(b.0)..=a.0.max(b.0)).contains(&on.0)
+            && (a.1.min(b.1)..=a.1.max(b.1)).contains(&on.1),
+        "nearest_on: {on:?} is off the line"
+    );
+    on
+}
+
+/// Where the lines from `a` to `b` and from `c` to `d` cross, to the
+/// nearest decimetre; `None` if they don't, or run the same way.
+///
+/// # Panics
+/// If a point is outside [`MAX_COORD_DM`].
+#[must_use]
+pub fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
+    assert!(
+        [a, b, c, d].into_iter().all(within),
+        "crossing: outside any scene"
+    );
+    let one = (i128::from(b.0 - a.0), i128::from(b.1 - a.1));
+    let other = (i128::from(d.0 - c.0), i128::from(d.1 - c.1));
+    let between = (i128::from(c.0 - a.0), i128::from(c.1 - a.1));
+    let area = |u: (i128, i128), v: (i128, i128)| u.0 * v.1 - u.1 * v.0;
+    let whole = area(one, other);
+    if whole == 0 {
+        return None;
+    }
+    let sign = whole.signum();
+    let (along_one, along_other) = (area(between, other) * sign, area(between, one) * sign);
+    let whole = whole.abs();
+    let met = (0..=whole).contains(&along_one) && (0..=whole).contains(&along_other);
+    let at = met.then(|| {
+        (
+            a.0 + rounded(one.0 * along_one, whole),
+            a.1 + rounded(one.1 * along_one, whole),
+        )
+    });
+    assert!(
+        at.is_none_or(within),
+        "crossing: {at:?} is outside any scene"
+    );
+    at
+}
+
+/// `scaled / whole` to the nearest whole number, halves up.
+fn rounded(scaled: i128, whole: i128) -> i64 {
+    assert!(whole > 0, "rounded: a share of {whole}");
+    let nearest = (2 * scaled + whole).div_euclid(2 * whole);
+    i64::try_from(nearest).expect("a share of a line within the scene")
+}
+
 /// `a + (b - a) * f`, with `f` in parts per million.
 ///
 /// # Panics

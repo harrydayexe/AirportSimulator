@@ -207,7 +207,7 @@ fn long_hours() -> u64 {
 #[ignore = "simulation: run by `just sims`"]
 fn two_days_of_traffic_are_never_refused_and_the_queue_stays_bounded() {
     let hours = long_hours();
-    for preset in Preset::ALL {
+    for preset in Preset::INVENTED {
         let mut session = Session::new(options(13, preset, SurpriseLevel::Occasional));
         let mut longest = 0;
         for h in 1..=hours {
@@ -232,7 +232,7 @@ fn two_days_of_traffic_are_never_refused_and_the_queue_stays_bounded() {
 #[test]
 #[ignore = "simulation: run by `just sims`"]
 fn a_calm_day_of_normal_traffic_diverts_nobody() {
-    for preset in Preset::ALL {
+    for preset in Preset::INVENTED {
         for seed in 1..=3 {
             let mut session = Session::new(options(seed, preset, SurpriseLevel::Off));
             session.advance_to(24 * MS_PER_HOUR);
@@ -314,7 +314,7 @@ fn surprise_lines(session: &mut Session) -> Vec<EventLine> {
 #[test]
 #[ignore = "simulation: run by `just sims`"]
 fn the_same_triggers_reach_the_same_fingerprint_however_time_passes() {
-    for preset in Preset::ALL {
+    for preset in Preset::INVENTED {
         let play = |step: Ms| {
             let mut session = Session::new(options(21, preset, SurpriseLevel::Occasional));
             for (i, kind) in TRIGGERS.into_iter().enumerate() {
