@@ -9,6 +9,8 @@ use airport::data::{METRES_PER_NM, aircraft};
 use airport::layout;
 use serde::{Deserialize, Serialize};
 
+use crate::airports::AirportData;
+use crate::field::Field;
 use crate::geom::{
     self, DM_PER_M, Point, Point3, distance, from_metres, heading_dd, manhattan, step, turn,
 };
@@ -211,6 +213,8 @@ enum Ground {
     Direct,
     /// Along a taxi graph, between places of its own: [`crate::midfield`].
     Midfield(TaxiGraph),
+    /// Along the taxiways of a real airport.
+    Real(Box<Field>),
 }
 
 /// A terminal and its pier.
@@ -502,9 +506,10 @@ impl Scene {
     #[must_use]
     pub fn of(preset: Preset) -> Self {
         let scene = Self::direct(&preset.config(), preset.stand_cap());
-        match preset {
-            Preset::MidfieldTerminal => scene.into_midfield(),
-            _ => scene,
+        match preset.layout() {
+            Some(airport) => scene.into_real(airport),
+            None if preset == Preset::MidfieldTerminal => scene.into_midfield(),
+            None => scene,
         }
     }
 
@@ -624,6 +629,31 @@ impl Scene {
         self
     }
 
+    /// The same runways with the ground of `airport`.
+    fn into_real(mut self, airport: &'static AirportData) -> Self {
+        assert_eq!(
+            self.runways.len(),
+            airport.runways.len(),
+            "into_real: runways"
+        );
+        assert_eq!(
+            self.terminals.len(),
+            airport.terminals.len(),
+            "into_real: terminals"
+        );
+        for (runway, strip) in self.runways.iter_mut().zip(airport.runways) {
+            runway.width_dm = i64::from(strip.width_m) * DM_PER_M;
+        }
+        let field = Field::new(airport, &self.runways, &self.ends);
+        for (terminal, stands) in self.terminals.iter_mut().zip(field.stands()) {
+            terminal.stands.clone_from(stands);
+        }
+        self.remote_stands = field.parking().to_vec();
+        self.ground = Ground::Real(Box::new(field));
+        self.bounds = self.work_out_bounds();
+        self
+    }
+
     fn work_out_bounds(&self) -> Bounds {
         let mut points: Vec<Point> = Vec::new();
         for (r, g) in self.runways.iter().enumerate() {
@@ -707,6 +737,41 @@ impl Scene {
         spot
     }
 
+    /// Which lot planes off runway `r` wait for a gate in: each runway's own
+    /// or, at a real airport, the one for all of them.
+    ///
+    /// # Panics
+    /// If `r` names no runway.
+    #[must_use]
+    pub fn spot_lot(&self, r: usize) -> usize {
+        assert!(r < self.runways.len(), "spot_lot: runway {r}");
+        match self.ground {
+            Ground::Direct | Ground::Midfield(_) => r,
+            Ground::Real(_) => self.remote_lot(),
+        }
+    }
+
+    /// The lot of the remote stands, after the runways' own.
+    #[must_use]
+    pub fn remote_lot(&self) -> usize {
+        self.runways.len()
+    }
+
+    /// The runways that cross runway `r`.
+    ///
+    /// # Panics
+    /// Never, unless `r` names no runway.
+    pub fn crossing(&self, r: usize) -> impl Iterator<Item = usize> + '_ {
+        assert!(r < self.runways.len(), "crossing: runway {r}");
+        let own = &self.runways[r];
+        (0..self.runways.len()).filter(move |&other| {
+            let (low, high) = (own.low_threshold, own.high_threshold);
+            let across = &self.runways[other];
+            other != r
+                && geom::crossing(low, high, across.low_threshold, across.high_threshold).is_some()
+        })
+    }
+
     /// Where plane `i` off runway `r` waits for a gate: beside the runway's
     /// centre, in rows of [`SPOTS_PER_ROW`], each further out than the last;
     /// or on the waiting apron.
@@ -728,6 +793,7 @@ impl Scene {
                 }
             }
             Ground::Midfield(_) => midfield::spot(runway.centre.1 > 0, i),
+            Ground::Real(field) => field.spot(i),
         }
     }
 
@@ -745,8 +811,10 @@ impl Scene {
         if k == 0 {
             return end.threshold;
         }
-        if matches!(self.ground, Ground::Midfield(_)) {
-            return midfield::line_place(end, k);
+        match &self.ground {
+            Ground::Direct => {}
+            Ground::Midfield(_) => return midfield::line_place(end, k),
+            Ground::Real(field) => return field.queue_place(e, k).0,
         }
         let toward_terminals = self.runways[end.runway].terminal_dd;
         let beside = step(end.threshold, u32::from(toward_terminals), LINE_LATERAL_DM);
@@ -769,6 +837,8 @@ impl Scene {
         let heading = match &self.ground {
             Ground::Direct => self.ends[e].heading_dd,
             Ground::Midfield(_) => midfield::line_heading(&self.ends[e], k),
+            Ground::Real(_) if k == 0 => self.ends[e].heading_dd,
+            Ground::Real(field) => field.queue_place(e, k).1,
         };
         assert!(
             k > 0 || heading == self.ends[e].heading_dd,
@@ -832,6 +902,7 @@ impl Scene {
             .unwrap_or_else(|| match &self.ground {
                 Ground::Direct => remote_stand_of(&self.terminals[0], i),
                 Ground::Midfield(_) => midfield::remote_stand(i),
+                Ground::Real(field) => field.spot(i),
             });
         assert!(
             geom::within(stand.point),
@@ -896,6 +967,7 @@ impl Scene {
         let mut route = match &self.ground {
             Ground::Direct => vec![from],
             Ground::Midfield(taxi) => taxi.route(from, spot.access),
+            Ground::Real(field) => field.taxiways().route(from, spot.access),
         };
         route.push(spot.point);
         assert_eq!(route[0], from, "route_to_spot: starts elsewhere");
@@ -921,6 +993,7 @@ impl Scene {
                 );
                 (!on_a_line).then_some(spot.access)
             }
+            Ground::Real(field) => field.backs_out_to(from, spot),
         }
     }
 
@@ -939,6 +1012,7 @@ impl Scene {
                 route
             }
             Ground::Midfield(taxi) => taxi.route(from, stand.access),
+            Ground::Real(field) => field.taxiways().route(from, stand.access),
         };
         route.push(stand.point);
         assert_eq!(route[0], from, "route_to_gate: starts elsewhere");
@@ -973,6 +1047,7 @@ impl Scene {
         match &self.ground {
             Ground::Direct => self.route_to_end(from, e, place),
             Ground::Midfield(taxi) => taxi.route(from, place),
+            Ground::Real(field) => field.taxiways().route(from, place),
         }
     }
 
@@ -987,14 +1062,25 @@ impl Scene {
         match &self.ground {
             Ground::Direct => vec![from, place],
             Ground::Midfield(taxi) => taxi.route(from, place),
+            Ground::Real(field) => field.taxiways().route(from, place),
         }
     }
 
-    /// The taxi graph planes keep to, if this scene has one.
+    /// The ground of a real airport, if this scene is of one.
+    #[must_use]
+    pub fn field(&self) -> Option<&Field> {
+        match &self.ground {
+            Ground::Direct | Ground::Midfield(_) => None,
+            Ground::Real(field) => Some(field),
+        }
+    }
+
+    /// The taxi graph the midfield airport's planes keep to, if this scene
+    /// is of it.
     #[must_use]
     pub fn taxi_graph(&self) -> Option<&TaxiGraph> {
         match &self.ground {
-            Ground::Direct => None,
+            Ground::Direct | Ground::Real(_) => None,
             Ground::Midfield(taxi) => Some(taxi),
         }
     }
@@ -1007,8 +1093,13 @@ impl Scene {
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn taxi_lines(&self) -> Vec<Vec<Point>> {
-        if let Ground::Midfield(taxi) = &self.ground {
-            return taxi.edges().map(|(a, b)| vec![a, b]).collect();
+        match &self.ground {
+            Ground::Direct => {}
+            Ground::Midfield(taxi) => return taxi.edges().map(|(a, b)| vec![a, b]).collect(),
+            Ground::Real(field) => {
+                let lines = field.taxiways().lines();
+                return lines.iter().map(|&(a, b)| vec![a, b]).collect();
+            }
         }
         let mut lines = Vec::new();
         for r in 0..self.runways.len() {
