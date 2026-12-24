@@ -78,3 +78,7 @@ every way that passes another runway's queue, and every way much longer than the
 - **DXB.** Nothing to change. Planes for Terminal 2 go round the end of 12L/30R.
 - **ATL.** Planes for and from runway 10 drove through 09L's queue. They now join the inner of the two
   taxiways by the concourses, and planes for 08R and 09L join the outer one early.
+- **SFO.** Both 01s shared one taxiway, so each queue stood in the other's way: 01L now has a queue of
+  its own beside the runway. 28R and 10L have their own ways too. The west ends of the piers' taxi lanes
+  are joined, because planes for the International gates looped back round a pier. US-101 ran under the
+  airport, and now goes round it.
