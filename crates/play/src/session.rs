@@ -20,7 +20,9 @@ use crate::preset::Preset;
 use crate::scene::Scene;
 use crate::stats::{History, SAMPLE_MS, Stats, Tally};
 use crate::stops::with_stop;
-use crate::surprise::{Fired, SurpriseKind, SurpriseLevel, Surprises, refusal};
+use crate::surprise::{
+    Fired, SurpriseKind, SurpriseLevel, Surprises, refusal, set_wind, usual_wind,
+};
 use crate::view::{Airfield, Layout, WeatherEnds};
 
 /// The longest real time one tick counts, so a tab back from the
@@ -211,6 +213,7 @@ impl Session {
     #[must_use]
     pub fn new(options: SessionOptions) -> Self {
         let (config, scene) = options.preset.open();
+        let operations = options.preset.operations();
         let demand = Demand::of(&config, options.traffic);
         let airport = Airport::new(config).expect("presets are valid");
         let planner = Planner::new(scene, det::mix(options.seed, TAG_SCENE), &airport);
@@ -222,8 +225,9 @@ impl Session {
                 det::mix(options.seed, TAG_SURPRISES),
                 det::mix(options.seed, TAG_TRIGGERS),
                 options.surprises,
+                operations,
             ),
-            planning: Planning::new(options.preset.operations().map_or(&[], |o| o.plans)),
+            planning: Planning::new(operations.map_or(&[], |o| o.plans)),
             speed: options.speed,
             airport,
             planner,
@@ -242,6 +246,9 @@ impl Session {
             surprise_rejections: 0,
             settled_at: None,
         };
+        if let Some(operations) = operations {
+            session.send(&set_wind(usual_wind(operations)));
+        }
         session.review_runways();
         session.events.clear();
         session.refresh_airfield();

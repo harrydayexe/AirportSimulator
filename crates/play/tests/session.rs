@@ -468,7 +468,10 @@ fn a_trigger_that_cannot_happen_says_why_and_changes_nothing() {
             "There is already a thunderstorm",
         ),
         (SurpriseKind::Fog, "It is already foggy"),
-        (SurpriseKind::Incident, "Every runway is already closed"),
+        (
+            SurpriseKind::Incident,
+            "Every runway in use is already closed",
+        ),
     ] {
         assert!(session.trigger(kind).accepted, "{kind:?}");
         refused(&mut session, kind, message);
