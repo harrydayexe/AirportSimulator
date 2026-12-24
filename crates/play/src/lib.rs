@@ -9,6 +9,7 @@
 pub mod airports;
 pub mod approach;
 pub mod card;
+pub mod catalogue;
 pub mod demand;
 pub mod describe;
 pub mod disruptions;

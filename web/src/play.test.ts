@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { type PlainLayout, type Spot, copyLayout } from "./live";
+import { type PlainAirportCard, type PlainLayout, type Spot, copyCatalogue, copyLayout, copyLayoutOf } from "./live";
 import { seedsToPlay } from "./sims";
 import init, {
   AreaKind,
@@ -303,4 +303,20 @@ test("a real airport's layout is the same in WebAssembly and natively", () => {
   session.free();
   expect(layout.buildings.some((b) => b.corners.length === 24)).toBe(true);
   expect(layout).toEqual(plain(summary.layout));
+  expect(copyLayoutOf(Preset.CharlesDeGaulle)).toEqual(layout);
+});
+
+/** A card as `airport-sim airports` prints it. */
+type Card = Omit<PlainAirportCard, "preset" | "sharePercent"> & { preset: string; share_percent: number };
+
+test("the airports to choose from are the same in WebAssembly and natively", () => {
+  const cards = JSON.parse(native(["airports"])) as Card[];
+  expect(cards).toHaveLength(10);
+  expect(copyCatalogue()).toEqual(
+    cards.map(({ preset, share_percent, ...words }) => ({
+      ...words,
+      preset: member(Preset, preset),
+      sharePercent: share_percent,
+    })),
+  );
 });

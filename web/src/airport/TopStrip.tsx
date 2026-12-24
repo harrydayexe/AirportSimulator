@@ -1,8 +1,7 @@
 import type { ReactNode } from "react";
 import { Speed } from "../wasm/airport_play_wasm.js";
 import type { PlainAirfield } from "../live";
-import { PAGES } from "../pages";
-import { Popover } from "./Popover";
+import { PageMenu } from "./PageMenu";
 
 const SPEEDS: [Speed, string][] = [
   [Speed.X1, "1×"],
@@ -31,25 +30,7 @@ export function TopStrip({
   const paused = speed === Speed.Paused;
   return (
     <div className="card top-strip">
-      <Popover
-        side="below"
-        name="Other pages"
-        label={
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-          </svg>
-        }
-      >
-        {(close) => (
-          <nav className="page-menu" aria-label="Pages">
-            {PAGES.filter((p) => p.hash !== "#airport").map((p) => (
-              <a key={p.hash} href={p.hash} onClick={close}>
-                {p.label}
-              </a>
-            ))}
-          </nav>
-        )}
-      </Popover>
+      <PageMenu />
       <strong className="clock">{clock ?? "--:--"}</strong>
       <strong className="headline" role="status" title={airfield?.headline}>
         {airfield?.headline}

@@ -19,8 +19,8 @@ pub use enums::{
 };
 
 pub use values::{
-    Airfield, BuildingLayout, Card, CommandResult, Disruption, EventLine, GatesState, History,
-    Layout, LineLayout, NameLayout, PatchLayout, RosterEntry, RunwayLayout, RunwayState,
+    Airfield, AirportCard, BuildingLayout, Card, CommandResult, Disruption, EventLine, GatesState,
+    History, Layout, LineLayout, NameLayout, PatchLayout, RosterEntry, RunwayLayout, RunwayState,
     StandLayout, Stats, StopState, SurroundingsLayout, TerminalLayout,
 };
 
@@ -45,6 +45,23 @@ pub fn time_at(at_s: u32) -> String {
 #[must_use]
 pub fn traffic_words(preset: Preset, level: TrafficLevel) -> String {
     play::demand::traffic_words(preset.into(), level.into())
+}
+
+/// A card for each real airport, all of it in words.
+#[wasm_bindgen]
+#[must_use]
+pub fn catalogue() -> Vec<AirportCard> {
+    play::catalogue::catalogue()
+        .into_iter()
+        .map(AirportCard::from)
+        .collect()
+}
+
+/// What [`Session::layout`] gives for a session at `preset`, without one.
+#[wasm_bindgen(js_name = layoutOf)]
+#[must_use]
+pub fn layout_of(preset: Preset) -> Layout {
+    play::view::Layout::of(&play::Scene::of(preset.into())).into()
 }
 
 /// How a session starts. The constructor gives the defaults: seed 1,

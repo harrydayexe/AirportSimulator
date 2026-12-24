@@ -5,8 +5,8 @@
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::{
-    AreaKind, BuildingKind, DisruptionKind, Emergency, EventKind, GroundKind, LineKind, Reason,
-    RunwayMode, Severity, Shape, StopScope, Surface, Visibility, WakeClass,
+    AreaKind, BuildingKind, DisruptionKind, Emergency, EventKind, GroundKind, LineKind, Preset,
+    Reason, RunwayMode, Severity, Shape, StopScope, Surface, Visibility, WakeClass,
 };
 
 /// A count as a `u32`, saturating.
@@ -364,6 +364,44 @@ pub struct BuildingLayout {
     /// Its height in decimetres.
     #[wasm_bindgen(js_name = heightDm)]
     pub height_dm: i32,
+}
+
+/// A real airport to choose.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AirportCard {
+    /// The airport.
+    pub preset: Preset,
+    /// Its three-letter code.
+    pub code: String,
+    /// What people call it.
+    pub name: String,
+    /// Where it is.
+    pub place: String,
+    /// How many flights a day it has, such as "About 1,300 flights a day".
+    pub flights: String,
+    /// Its flights as a percentage of the busiest airport's.
+    #[wasm_bindgen(js_name = sharePercent)]
+    pub share_percent: u8,
+    /// How many runways it has, such as "2 runways".
+    pub runways: String,
+    /// One line on what makes it different.
+    pub note: String,
+}
+
+impl From<play::catalogue::AirportCard> for AirportCard {
+    fn from(c: play::catalogue::AirportCard) -> Self {
+        Self {
+            preset: c.preset.into(),
+            code: c.code,
+            name: c.name,
+            place: c.place,
+            flights: c.flights,
+            share_percent: c.share_percent,
+            runways: c.runways,
+            note: c.note,
+        }
+    }
 }
 
 /// A patch of ground round an airport.

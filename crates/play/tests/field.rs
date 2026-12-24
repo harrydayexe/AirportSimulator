@@ -154,7 +154,7 @@ fn distances_are_the_mean_ways_in_whole_metres() {
         .map(|s| length(&ways.route(s.pushed, end.threshold)))
         .sum();
     let metres = |dm: i64| u32::try_from((dm / count + 5) / 10).unwrap();
-    let distances = field.distances();
+    let distances = field.distances(&scene.ends);
     assert!(distances.to_terminals_m[0][0].abs_diff(metres(into)) <= 1);
     assert!(distances.to_ends_m[0][0].abs_diff(metres(out)) <= 1);
     // From one end to the other: 95 m off the runway, 1 508 m beside it and

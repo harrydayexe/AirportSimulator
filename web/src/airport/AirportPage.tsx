@@ -1,18 +1,20 @@
 // The airport page: the scene, and the controls laid over it. It only draws:
 // every position, time, rule and word of status comes from the session.
-import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type CommandResult,
   EventKind,
-  Preset,
+  type Preset,
   type Session,
   Severity,
   Speed,
   SurpriseKind,
 } from "../wasm/airport_play_wasm.js";
-import { type Event as PlaneEvent, type PlainCard, copyCard } from "../live";
+import { type Event as PlaneEvent, type PlainCard, copyCard, copyCatalogue } from "../live";
+import { airportAt, asksForAirport } from "../pages";
 import { DEFAULT_START, type Live, type Panel, type Start, useSession } from "../useSession";
 import type { View } from "./camera";
+import { AirportPicker } from "./AirportPicker";
 import { AirspaceMap, type AirspaceHandle } from "./AirspaceMap";
 import { DisruptionBar } from "./DisruptionBar";
 import { FindPlane } from "./FindPlane";
@@ -25,10 +27,9 @@ import { AirportScene } from "./scene";
 import { SidePanel } from "./SidePanel";
 import { TopStrip } from "./TopStrip";
 
-/** A busy airport from the first frame. */
-const START: Start = {
+/** How the first airport chosen starts: busy from the first frame. */
+const START: Omit<Start, "preset"> = {
   ...DEFAULT_START,
-  preset: Preset.MidfieldTerminal,
   speed: Speed.X10,
   underWay: true,
 };
@@ -60,15 +61,37 @@ interface Mayday {
   flight?: string;
 }
 
+/** Runs `work` once the page has been painted as it is now. Returns how to call it off. */
+function afterPaint(work: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const request = requestAnimationFrame(() => {
+    timer = setTimeout(work);
+  });
+  return () => {
+    cancelAnimationFrame(request);
+    clearTimeout(timer);
+  };
+}
+
 export function AirportPage({
   ready,
   active,
+  hash,
   loadError,
 }: {
   ready: boolean;
   active: boolean;
+  /** The address's `#`, which says which airport to show. */
+  hash: string;
   loadError: string | undefined;
 }) {
+  const cards = useMemo(() => (ready ? copyCatalogue() : []), [ready]);
+  const chosen = active ? airportAt(hash, cards) : undefined;
+  const choosing = ready ? chosen === undefined : !asksForAirport(hash);
+  /** The airport whose picture is in the scene. */
+  const [drawn, setDrawn] = useState<Preset | undefined>();
+  /** Whether the airport was chosen from the cards, which stay until its picture is ready. */
+  const [picked, setPicked] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
@@ -79,7 +102,7 @@ export function AirportPage({
   const pressRef = useRef<{ x: number; y: number } | undefined>(undefined);
   const maydayRef = useRef<Mayday | undefined>(undefined);
   const resumeRef = useRef<Speed>(START.speed);
-  const [start, setStart] = useState(START);
+  const [start, setStart] = useState<Omit<Start, "preset">>(START);
   const [selected, setSelected] = useState<number | undefined>();
   const [card, setCard] = useState<PlainCard | undefined>();
   const [labels, setLabels] = useState<Label[]>([]);
@@ -167,16 +190,17 @@ export function AirportPage({
   };
 
   const session = useSession({
-    ready,
-    active,
-    defaults: START,
+    active: chosen !== undefined,
+    initialSpeed: START.speed,
     onFrame: (live) => {
       mapRef.current?.update(live, selectedRef.current);
       const scene = sceneRef.current;
       framesRef.current.count++;
-      if (!scene) return;
-      scene.update(live.frame, live.roster);
-      placeLabels(scene, live);
+      if (scene?.layout === live.layout) {
+        scene.update(live.frame, live.roster);
+        placeLabels(scene, live);
+      } else if (blind === undefined) return;
+      if (drawn !== live.preset) setDrawn(live.preset);
     },
     onPanel: (live) => {
       setLabels(labelsFor(live.airfield, live.roster));
@@ -187,11 +211,39 @@ export function AirportPage({
   });
   const { live, layout, airfield, panel, history, speed, stopped, error } = session;
   const problem = loadError ?? stopped ?? error;
+  const waiting = picked && drawn !== chosen?.preset && !problem;
+  const picking = choosing || waiting;
+
+  useEffect(() => {
+    if (choosing) setPicked(true);
+    else if (picked && !waiting) {
+      setPicked(false);
+      canvasRef.current?.focus();
+    }
+  }, [choosing, waiting, picked]);
+
+  /** Starts a session, at the speed there is now. */
+  const begin = (from: Start) => {
+    const next = { ...from, speed: speed === Speed.Paused ? resumeRef.current : speed };
+    setStart(next);
+    session.start(next);
+  };
+  /** Goes to another airport, with everything else as it is now. */
+  const moveTo = (preset: Preset) => begin({ ...start, surprises: panel?.surprises ?? start.surprises, preset });
+  const moveToRef = useRef(moveTo);
+  moveToRef.current = moveTo;
+
+  const preset = chosen?.preset;
+  useEffect(() => {
+    if (preset === undefined || live.current?.preset === preset) return;
+    return afterPaint(() => moveToRef.current(preset));
+  }, [preset, live]);
 
   useEffect(() => {
     const [canvas, root] = [canvasRef.current, rootRef.current];
     if (!canvas || !root || !layout) return;
     select(undefined, undefined);
+    setLabels([]);
     let scene: AirportScene;
     try {
       scene = new AirportScene(canvas, layout);
@@ -251,7 +303,7 @@ export function AirportPage({
   const togglePause = () => changeSpeed(speed === Speed.Paused ? resumeRef.current : Speed.Paused);
 
   useEffect(() => {
-    if (!active) return;
+    if (picking) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       const inControl = (e.target as Element).closest?.("button, input, select, a, summary");
       if (e.key === " " && !inControl) {
@@ -291,121 +343,130 @@ export function AirportPage({
   const lastAlert = panel?.events.find((e) => e.severity === Severity.Alert)?.text;
 
   return (
-    <div
-      ref={rootRef}
-      className="airport"
-      onMouseDown={(e) => {
-        if ((e.target as Element).closest("button")) e.preventDefault();
-      }}
-    >
-      <canvas
-        ref={canvasRef}
-        className="scene"
-        tabIndex={0}
-        role="img"
-        aria-label="The airport from above. Arrow keys move the view, plus and minus zoom."
-        onKeyDown={steer}
-        onPointerDown={(e) => {
-          pressRef.current = e.isPrimary ? { x: e.clientX, y: e.clientY } : undefined;
-        }}
-        onPointerUp={release}
+    <>
+      <AirportPicker
+        cards={cards}
+        showing={active && picking}
+        opening={waiting && !choosing ? preset : undefined}
+        last={drawn}
+        problem={problem}
       />
-      <div className={airfield && AirportScene.foggy(airfield) ? "haze on" : "haze"} />
-      <Places names={layout?.surroundings?.names ?? []} ref={placesRef} />
-      <Labels labels={labels} ref={labelsRef} />
-      <div className="overlay">
-        <div className="top" data-covers="top">
-          <TopStrip clock={panel?.clock} airfield={airfield} speed={speed} onSpeed={changeSpeed} onPause={togglePause}>
-            <div className="buttons" role="group" aria-label="View">
-              {VIEWS.map(([view, label]) => (
-                <button key={view} type="button" onClick={() => sceneRef.current?.setView(view)}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            <button type="button" aria-pressed={panelOpen} onClick={() => setPanelOpen(!panelOpen)}>
-              Panel
-            </button>
-            {panel && (
-              <Popover
-                side="below"
-                align="end"
-                name="Find a plane"
-                label={
-                  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                    <path
-                      d="M7 2a5 5 0 1 0 0 10A5 5 0 1 0 7 2zM10.6 10.6L14 14"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
+      <div
+        ref={rootRef}
+        className="airport"
+        hidden={choosing}
+        inert={picking}
+        onMouseDown={(e) => {
+          if ((e.target as Element).closest("button")) e.preventDefault();
+        }}
+      >
+        <canvas
+          ref={canvasRef}
+          className="scene"
+          tabIndex={0}
+          role="img"
+          aria-label="The airport from above. Arrow keys move the view, plus and minus zoom."
+          onKeyDown={steer}
+          onPointerDown={(e) => {
+            pressRef.current = e.isPrimary ? { x: e.clientX, y: e.clientY } : undefined;
+          }}
+          onPointerUp={release}
+        />
+        <div className={airfield && AirportScene.foggy(airfield) ? "haze on" : "haze"} />
+        <Places names={layout?.surroundings?.names ?? []} ref={placesRef} />
+        <Labels labels={labels} ref={labelsRef} />
+        <div className="overlay">
+          <div className="top" data-covers="top">
+            <TopStrip clock={panel?.clock} airfield={airfield} speed={speed} onSpeed={changeSpeed} onPause={togglePause}>
+              <div className="buttons" role="group" aria-label="View">
+                {VIEWS.map(([view, label]) => (
+                  <button key={view} type="button" onClick={() => sceneRef.current?.setView(view)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button type="button" aria-pressed={panelOpen} onClick={() => setPanelOpen(!panelOpen)}>
+                Panel
+              </button>
+              {panel && (
+                <Popover
+                  side="below"
+                  align="end"
+                  name="Find a plane"
+                  label={
+                    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                      <path
+                        d="M7 2a5 5 0 1 0 0 10A5 5 0 1 0 7 2zM10.6 10.6L14 14"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  }
+                >
+                  {(close) => (
+                    <FindPlane
+                      aircraft={planesInView(panel, live.current)}
+                      selected={selected}
+                      onChoose={(id) => {
+                        select(id, live.current);
+                        close();
+                      }}
                     />
-                  </svg>
-                }
-              >
-                {(close) => (
-                  <FindPlane
-                    aircraft={planesInView(panel, live.current)}
-                    selected={selected}
-                    onChoose={(id) => {
-                      select(id, live.current);
-                      close();
-                    }}
-                  />
-                )}
-              </Popover>
+                  )}
+                </Popover>
+              )}
+              {layout && airfield && preset !== undefined && (
+                <Popover side="below" align="end" label="Options">
+                  {(close) => (
+                    <Options
+                      stopped={stopped !== undefined}
+                      layout={layout}
+                      airfield={airfield}
+                      start={{ ...start, preset }}
+                      level={panel?.surprises ?? start.surprises}
+                      command={command}
+                      onStart={(from) => {
+                        begin(from);
+                        close();
+                      }}
+                    />
+                  )}
+                </Popover>
+              )}
+            </TopStrip>
+            {blind && (
+              <p className="card notice" role="alert">
+                {blind} <a href="#live">The debug page</a> draws a flat map instead.
+              </p>
             )}
-            {layout && airfield && (
-              <Popover side="below" align="end" label="Options">
-                {(close) => (
-                  <Options
-                    stopped={stopped !== undefined}
-                    layout={layout}
-                    airfield={airfield}
-                    start={start}
-                    level={panel?.surprises ?? start.surprises}
-                    command={command}
-                    onStart={(from) => {
-                      const next = { ...from, speed: speed === Speed.Paused ? resumeRef.current : speed };
-                      setStart(next);
-                      session.start(next);
-                      close();
-                    }}
-                  />
-                )}
-              </Popover>
+            {COUNTING && <p className="card cost">{cost}</p>}
+            {problem && (
+              <p className="card notice" role="alert">
+                {problem}
+                {stopped && " Reload the page to start afresh."}
+              </p>
             )}
-          </TopStrip>
-          {blind && (
-            <p className="card notice" role="alert">
-              {blind} <a href="#live">The debug page</a> draws a flat map instead.
-            </p>
-          )}
-          {COUNTING && <p className="card cost">{cost}</p>}
-          {problem && (
-            <p className="card notice" role="alert">
-              {problem}
-              {stopped && " Reload the page to start afresh."}
-            </p>
-          )}
+          </div>
+          <div className="chosen" data-covers="left">
+            {selected !== undefined && card && (
+              <PlaneCard id={selected} card={card} command={command} onClose={() => select(undefined, undefined)} />
+            )}
+          </div>
+          <div className="side" data-covers="right">
+            {panelOpen && panel && <SidePanel panel={panel} history={history} />}
+          </div>
+          <div className="bottom" data-covers="bottom">
+            <DisruptionBar airfield={airfield} message={message} command={command} onMayday={mayday} />
+            <AirspaceMap ref={mapRef} onPick={(id) => select(id, live.current)} />
+          </div>
         </div>
-        <div className="chosen" data-covers="left">
-          {selected !== undefined && card && (
-            <PlaneCard id={selected} card={card} command={command} onClose={() => select(undefined, undefined)} />
-          )}
-        </div>
-        <div className="side" data-covers="right">
-          {panelOpen && panel && <SidePanel panel={panel} history={history} />}
-        </div>
-        <div className="bottom" data-covers="bottom">
-          <DisruptionBar airfield={airfield} message={message} command={command} onMayday={mayday} />
-          <AirspaceMap ref={mapRef} onPick={(id) => select(id, live.current)} />
-        </div>
+        <p className="visually-hidden" role="log" aria-live="assertive">
+          {lastAlert}
+        </p>
       </div>
-      <p className="visually-hidden" role="log" aria-live="assertive">
-        {lastAlert}
-      </p>
-    </div>
+    </>
   );
 }
 

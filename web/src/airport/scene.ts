@@ -82,6 +82,10 @@ export interface Cost {
   textures: number;
 }
 
+/** What draws scenes on `canvas`. Throws if the browser cannot give it a WebGL context. */
+export const rendererFor = (canvas: HTMLCanvasElement): WebGLRenderer =>
+  new WebGLRenderer({ canvas, antialias: true, stencil: true });
+
 export class AirportScene {
   private readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
@@ -113,15 +117,17 @@ export class AirportScene {
   };
 
   /**
-   * Draws the airport of `layout` on `canvas`.
+   * Draws the airport of `layout` on `canvas`, with `lent`, a renderer for
+   * that canvas that outlives the scene, or one of its own.
    *
    * Throws if the browser cannot give the canvas a WebGL context.
    */
   constructor(
     private readonly canvas: HTMLCanvasElement,
-    private readonly layout: PlainLayout,
+    readonly layout: PlainLayout,
+    private readonly lent?: WebGLRenderer,
   ) {
-    this.renderer = new WebGLRenderer({ canvas, antialias: true, stencil: true });
+    this.renderer = lent ?? rendererFor(canvas);
     const fall = shadowFall(layout.viewDeg);
     this.sun.position.set(-fall[0], 1, fall[1]).multiplyScalar(100);
     this.scene.add(this.sky, this.sun);
@@ -457,9 +463,10 @@ export class AirportScene {
     return this.pixel(placeOf(frame, row, this.position));
   }
 
-  /** Where on the canvas the middle of runway `index` is. */
-  pixelOfRunway(index: number): Pixel {
-    const r = this.layout.runways[index]!;
+  /** Where on the canvas the middle of runway `index` is, if there is one. */
+  pixelOfRunway(index: number): Pixel | undefined {
+    const r = this.layout.runways[index];
+    if (!r) return undefined;
     return this.pixel(
       this.position.set((r.lowX + r.highX) / 2 / DM_PER_UNIT, 0, -(r.lowY + r.highY) / 2 / DM_PER_UNIT),
     );
@@ -518,6 +525,6 @@ export class AirportScene {
     for (const material of this.materials) material.dispose();
     this.sun.dispose();
     this.sky.dispose();
-    this.renderer.dispose();
+    if (!this.lent) this.renderer.dispose();
   }
 }

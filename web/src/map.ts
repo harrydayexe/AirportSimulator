@@ -50,12 +50,19 @@ interface Sheet {
   muted: string;
 }
 
+/** The west, south, east and north edges of a box of decimetres. */
+type Box = [number, number, number, number];
+
 const RED = "#d03b3b";
 const AMBER = "#e0a030";
 const GREEN = "#2f8a4c";
 
 /** Clears `canvas` and fits the box to it. */
-function sheet(canvas: HTMLCanvasElement, minX: number, minY: number, maxX: number, maxY: number): Sheet | undefined {
+function sheet(
+  canvas: HTMLCanvasElement,
+  [minX, minY, maxX, maxY]: Box,
+  ground: string | undefined = undefined,
+): Sheet | undefined {
   const ctx = canvas.getContext("2d");
   if (!ctx) return undefined;
   const dpr = window.devicePixelRatio || 1;
@@ -67,7 +74,7 @@ function sheet(canvas: HTMLCanvasElement, minX: number, minY: number, maxX: numb
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const style = getComputedStyle(canvas);
-  ctx.fillStyle = style.getPropertyValue("--surface-1") || "#fff";
+  ctx.fillStyle = ground ?? (style.getPropertyValue("--surface-1") || "#fff");
   ctx.fillRect(0, 0, w, h);
   const scale = Math.min(w / (maxX - minX), h / (maxY - minY));
   const offX = (w - (maxX - minX) * scale) / 2;
@@ -137,28 +144,51 @@ function drawAircraft({ ctx, px, py, ink }: Sheet, frame: Frame, row: number, ra
   }
 }
 
+function drawTaxiways({ ctx, px, py }: Sheet, { taxiOffsets, taxiPoints }: PlainLayout): void {
+  for (let line = 0; line + 1 < taxiOffsets.length; line++) {
+    ctx.beginPath();
+    for (let p = taxiOffsets[line]!; p < taxiOffsets[line + 1]!; p++) {
+      ctx.lineTo(px(taxiPoints[2 * p]!), py(taxiPoints[2 * p + 1]!));
+    }
+    ctx.stroke();
+  }
+}
+
+/** Draws an airport's runways and taxiways alone, flat, in these colours. */
+export function drawPlan(
+  canvas: HTMLCanvasElement,
+  layout: PlainLayout,
+  { ground, taxiway, runway }: { ground: string; taxiway: string; runway: string },
+): void {
+  const { groundMinX, groundMinY, groundMaxX, groundMaxY } = layout;
+  const page = sheet(canvas, [groundMinX, groundMinY, groundMaxX, groundMaxY], ground);
+  if (!page) return;
+  const { ctx, px, py, scale } = page;
+  ctx.strokeStyle = taxiway;
+  ctx.lineWidth = Math.max(1, layout.taxiwayWidthDm * scale);
+  drawTaxiways(page, layout);
+  ctx.strokeStyle = runway;
+  for (const r of layout.runways) {
+    ctx.lineWidth = Math.max(2, r.widthDm * scale);
+    ctx.beginPath();
+    ctx.moveTo(px(r.lowX), py(r.lowY));
+    ctx.lineTo(px(r.highX), py(r.highY));
+    ctx.stroke();
+  }
+}
+
 /** Draws the layout and the aircraft of the frame now: the ground alone, or the whole scene. */
 export function drawMap(canvas: HTMLCanvasElement, picture: MapPicture, ground: boolean): void {
   const { layout: l, airfield, frame, roster } = picture;
   const page = ground
-    ? sheet(canvas, l.groundMinX, l.groundMinY, l.groundMaxX, l.groundMaxY)
-    : sheet(canvas, l.minX, l.minY, l.maxX, l.maxY);
+    ? sheet(canvas, [l.groundMinX, l.groundMinY, l.groundMaxX, l.groundMaxY])
+    : sheet(canvas, [l.minX, l.minY, l.maxX, l.maxY]);
   if (!page) return;
   const { ctx, px, py, ink, muted } = page;
 
-  // Taxi lines.
   ctx.strokeStyle = muted;
   ctx.lineWidth = 1;
-  for (let line = 0; line + 1 < l.taxiOffsets.length; line++) {
-    ctx.beginPath();
-    for (let p = l.taxiOffsets[line]!; p < l.taxiOffsets[line + 1]!; p++) {
-      const x = px(l.taxiPoints[2 * p]!);
-      const y = py(l.taxiPoints[2 * p + 1]!);
-      if (p === l.taxiOffsets[line]) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
+  drawTaxiways(page, l);
 
   drawRunways(page, picture, 3);
   ctx.font = "11px system-ui, sans-serif";
@@ -219,7 +249,7 @@ export interface MapSpot {
  */
 export function drawAirspace(canvas: HTMLCanvasElement, picture: MapPicture, selected: number | undefined): MapSpot[] {
   const { layout: l, frame } = picture;
-  const page = sheet(canvas, l.minX, l.minY, l.maxX, l.maxY);
+  const page = sheet(canvas, [l.minX, l.minY, l.maxX, l.maxY]);
   if (!page) return [];
   const { ctx, px, py, ink } = page;
   drawRunways(page, picture, 2.5);
