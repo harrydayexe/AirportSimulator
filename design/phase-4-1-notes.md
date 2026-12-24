@@ -47,6 +47,8 @@ number that was tuned.
 - Pressing Close runway with nothing left to close says "Every runway in use is already closed".
 
 **T7, drawing**
+- M5 lets a forced take-off roll pass over any runway, not only one that crosses its own, because a
+  plane cleared before it has lined up starts its roll from wherever it is.
 - "Airport" fits the runways, buildings and aprons. "Gates" fits the busiest terminal's stands.
 - Planes are drawn at most 72 m wide.
 
@@ -56,6 +58,9 @@ number that was tuned.
 
 **T9 and T10, the picker**
 - The catalogue draws layouts without measuring taxi distances, so that it opens quickly.
+- An airport takes 0.1 s (Heathrow) to 0.5 s (O'Hare) to start in the browser. Its first frame comes
+  0.8 to 1.3 s after the click without a graphics card.
+- If the simulation has stopped, choosing another airport leaves the picker up with the reason.
 - Choosing another airport while paused starts it at the last running speed, as "New session" does.
 - The top strip's runway use may wrap to two lines, or three at O'Hare and Atlanta.
 
