@@ -1,7 +1,7 @@
 // The page where people design an airport. Every rule of what can be drawn,
 // and everything worked out from it, is Rust's: the page only says what the
 // person did, and shows the design that comes back or why there is none.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { type PlainDesign, changeDesign, furthestOut, takenBands } from "../live";
 import { designAddress, drawingAddress } from "../pages";
 import { type Design, TerminalPlan } from "../wasm/airport_play_wasm.js";
@@ -83,6 +83,7 @@ export function DrawPage({
   /** The code of the design whose address this page is at. */
   const writtenRef = useRef<string | undefined>(undefined);
   const code = design?.code;
+  const reasonId = useId();
 
   const setDragging = (to: Drag | undefined) => {
     dragRef.current = to;
@@ -122,22 +123,27 @@ export function DrawPage({
     return () => clearTimeout(timer);
   }, [showing, drag, code]);
 
-  /** Shows `from` after `change`, with the runway selected that it drew or changed, or says why it can't be. */
-  const show = (from: PlainDesign, change: (d: Design) => Design, select: (to: PlainDesign) => number | undefined) => {
+  /** Shows `from` after `change`, with the runway selected that it drew or changed, or says why it can't be. Returns whether it could. */
+  const show = (
+    from: PlainDesign,
+    change: (d: Design) => Design,
+    select: (to: PlainDesign) => number | undefined,
+  ): boolean => {
     let next: PlainDesign | string;
     try {
       next = changeDesign(from.code, change);
     } catch (e: unknown) {
       onPanic(e);
-      return;
+      return false;
     }
     if (typeof next === "string") {
       setReason(next);
-      return;
+      return false;
     }
     setReason(undefined);
     setDesign(next);
     setSelected(select(next));
+    return true;
   };
 
   /** Puts what `grip` holds in `from` at `to`. */
@@ -177,10 +183,10 @@ export function DrawPage({
     onRemove: (runway) => remove(runway),
   };
 
-  /** Removes a runway, and selects the one next to it. */
-  const remove = (runway: number) => {
-    if (!design) return;
-    show(
+  /** Removes a runway, and selects the one next to it. Returns whether it could. */
+  const remove = (runway: number): boolean => {
+    if (!design) return false;
+    return show(
       design,
       (d) => d.without(runway),
       (after) => Math.min(runway, after.runways.length - 1),
@@ -208,12 +214,18 @@ export function DrawPage({
   };
 
   return (
-    <div className="airport picker" hidden={!showing}>
+    <div
+      className="airport picker"
+      hidden={!showing}
+      onClickCapture={(e) => {
+        if ((e.target as Element).closest("a")) writeAddress();
+      }}
+    >
       <div className="drawing">
         <header>
           <PageMenu />
           <div>
-            <h1 ref={headingRef} tabIndex={-1}>
+            <h1 ref={headingRef} tabIndex={-1} aria-describedby={reason && reasonId}>
               Design an airport
             </h1>
             <p className="sub">Choose a terminal, then draw runways round it.</p>
@@ -238,7 +250,7 @@ export function DrawPage({
                 placing={placing}
                 actions={actions}
               />
-              <p className="refusal" role="status">
+              <p id={reasonId} className="refusal" role="status">
                 {reason}
               </p>
               {opening && <span className="opening">{opening.opening}</span>}
@@ -311,7 +323,7 @@ export function DrawPage({
                 <span>{design.trafficWords}</span>
                 <span className="sub">Traffic depends on the terminal, so more runways cope better.</span>
               </section>
-              <a className="open" href={designAddress(design.code)} onClick={writeAddress}>
+              <a className="open" href={designAddress(design.code)}>
                 Open airport
               </a>
             </div>

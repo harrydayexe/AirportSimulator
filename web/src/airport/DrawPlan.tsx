@@ -26,7 +26,8 @@ export interface PlanActions {
   onDrop: (kept: boolean) => void;
   /** Puts what `grip` holds at `to` at once. */
   onNudge: (grip: Grip, to: Spot) => void;
-  onRemove: (runway: number) => void;
+  /** Removes a runway, and returns whether it could. */
+  onRemove: (runway: number) => boolean;
 }
 
 /** A pointer that is down on the plan. */
@@ -106,11 +107,10 @@ export function DrawPlan({
   }, [dragging]);
 
   useEffect(() => {
-    if (dragging || selected === undefined) return;
-    if (focusRef.current || svgRef.current?.contains(document.activeElement)) {
-      runwaysRef.current[selected]?.focus({ preventScroll: true });
-    }
+    if (dragging) return;
+    const wanted = focusRef.current || svgRef.current?.contains(document.activeElement);
     focusRef.current = false;
+    if (wanted && selected !== undefined) runwaysRef.current[selected]?.focus({ preventScroll: true });
   }, [dragging, selected, runways.length]);
 
   const down = (e: PointerEvent<SVGSVGElement>) => {
@@ -167,10 +167,14 @@ export function DrawPlan({
 
   const steer = (e: KeyboardEvent, runway: number) => {
     if (dragging) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      actions.onSelect(runway);
+      return;
+    }
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
-      focusRef.current = true;
-      actions.onRemove(runway);
+      focusRef.current = actions.onRemove(runway);
       return;
     }
     const step = STEPS[e.key];
@@ -189,7 +193,7 @@ export function DrawPlan({
       ref={svgRef}
       className={placing ? "plan placing" : "plan"}
       viewBox={`${-PLAN.width / 2} ${-PLAN.height / 2} ${PLAN.width} ${PLAN.height}`}
-      role="group"
+      role="application"
       aria-label="Plan of the airport, with north at the top"
       onPointerDown={down}
       onPointerMove={move}
@@ -259,7 +263,7 @@ export function DrawPlan({
       })}
       <g className="names" aria-hidden="true" fontSize={12 * dm} strokeWidth={4 * dm}>
         {runways.map(({ alongM, outM, lengthM }, i) => (
-          <text key={i} x={alongM * 10} y={-outM * 10 + (outM > 0 ? -13 : 22) * dm}>
+          <text key={i} x={alongM * 10} y={-outM * 10 + (isNameAbove(outM * 10, dm) ? -13 : 22) * dm}>
             <tspan>{layout.runways[i]!.name}</tspan> {inMetres(lengthM)}
           </text>
         ))}
@@ -275,6 +279,12 @@ const STEPS: Record<string, [number, number]> = {
   ArrowUp: [0, 1],
   ArrowDown: [0, -1],
 };
+
+/** Whether the name of a runway `y` north of the terminal goes above it: on its far side, if the plan has room there. */
+function isNameAbove(y: number, dm: number): boolean {
+  const hasRoom = Math.abs(y) + 28 * dm <= PLAN.height / 2;
+  return y > 0 === hasRoom;
+}
 
 /** What a press on `element`, at the place `at`, takes hold of. */
 function gripOf(element: Element, at: Spot): Grip {

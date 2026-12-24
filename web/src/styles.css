@@ -1290,7 +1290,7 @@ th {
   pointer-events: none;
 }
 .plan-holder .refusal:empty {
-  display: none;
+  opacity: 0;
 }
 .plan-holder .opening {
   position: absolute;
