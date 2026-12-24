@@ -266,7 +266,6 @@ impl std::error::Error for ConfigError {}
 
 /// [`ConfigError::OutOfRange`] for `field` unless `ok`.
 fn within(ok: bool, field: &'static str) -> Result<(), ConfigError> {
-    assert!(!field.is_empty(), "within: a number with no name");
     if ok {
         Ok(())
     } else {

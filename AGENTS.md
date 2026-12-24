@@ -51,7 +51,7 @@ In `play`, a `Scene` is one of two kinds. The three older presets have hand-plac
 east-west and north-south lanes, and every route on the ground is the shortest way along it.
 Where a landing leaves its runway is worked out in one place, `airport::layout::exit_point`, for
 the airport and the scene alike. Planes waiting to land share one ring round the airport
-(`Scene::ring`), each on a level of its own, and `approach.rs` plans the way down from it.
+(`Scene::ring`), at eight heights, and `approach.rs` plans the way down from it.
 `demand.rs` works out how much traffic an airport can take and which types can use it, `stops.rs`
 how long a plane stands on the runway after a mayday, and `disruptions.rs` keeps the panel's list.
 

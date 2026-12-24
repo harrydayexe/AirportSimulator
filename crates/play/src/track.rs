@@ -33,9 +33,9 @@ pub const MOST_HASTE_PERCENT: Ms = 150;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Phase {
-    /// Flying in from the edge of the scene to its holding fix.
+    /// Flying in from the edge of the scene to the ring round the airport.
     Inbound = 0,
-    /// Circling a holding fix.
+    /// Circling the airport on that ring.
     Holding = 1,
     /// On final approach.
     Approach = 2,

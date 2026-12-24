@@ -230,11 +230,13 @@ fn two_days_of_traffic_are_never_refused_and_the_queue_stays_bounded() {
 #[test]
 fn a_calm_day_of_normal_traffic_diverts_nobody() {
     for preset in Preset::ALL {
-        let mut session = Session::new(options(1, preset, SurpriseLevel::Off));
-        session.advance_to(24 * MS_PER_HOUR);
-        let stats = session.airport().stats();
-        assert_eq!(stats.diverted, 0, "{preset:?}: {stats:?}");
-        assert!(stats.landed > 100, "{preset:?}: {stats:?}");
+        for seed in 1..=3 {
+            let mut session = Session::new(options(seed, preset, SurpriseLevel::Off));
+            session.advance_to(24 * MS_PER_HOUR);
+            let stats = session.airport().stats();
+            assert_eq!(stats.diverted, 0, "{preset:?}, seed {seed}: {stats:?}");
+            assert!(stats.landed > 100, "{preset:?}, seed {seed}: {stats:?}");
+        }
     }
 }
 
@@ -789,4 +791,32 @@ fn a_mayday_stops_for_the_same_time_whoever_declares_it() {
         }
     }
     assert!(stopped > 0 && taxied_off > 0, "{stopped}, {taxied_off}");
+}
+
+#[test]
+fn a_mayday_that_comes_as_a_surprise_stops_for_that_time_too() {
+    let mut stopped = 0;
+    for seed in 0..4 {
+        let mut session = Session::new(options(
+            seed,
+            Preset::MidfieldTerminal,
+            SurpriseLevel::Frequent,
+        ));
+        let mut seen = std::collections::BTreeSet::new();
+        while session.now_ms() < 12 * MS_PER_HOUR {
+            session.advance_to(session.now_ms() + MS_PER_MINUTE);
+            for track in session.planner().tracks().values() {
+                let now = track.leg_at(session.now_ms());
+                let Some(leg) = now.filter(|l| l.phase == Phase::Stopped) else {
+                    continue;
+                };
+                let stood = leg.end_ms.expect("a stop ends") - leg.start_ms;
+                if seen.insert(track.flight.clone()) {
+                    assert_eq!(stood, stop_ms(seed, &track.flight), "{}", track.flight);
+                    stopped += 1;
+                }
+            }
+        }
+    }
+    assert!(stopped > 5, "only {stopped} stops");
 }

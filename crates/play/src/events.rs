@@ -102,10 +102,15 @@ pub fn seconds(ms: Ms) -> u32 {
 }
 
 /// The text of [`describe_with`] without its leading clock, other times
-/// written as times of day, and a refusal with its reason in words.
+/// written as times of day, and a refusal with its reason in words. An
+/// inspection is told as its plane lands, when nobody knows yet how long
+/// the plane will stand on the runway, so its end is left out.
 fn text_of(output: &Output) -> Option<String> {
     if let Output::Rejected { reason, .. } = output {
         return Some(format!("Refused: {}", refusal_text(*reason)));
+    }
+    if let Output::RunwayInspection { runway, .. } = output {
+        return Some(format!("runway {runway} shut for inspection"));
     }
     let line = describe_with(output, &time_of_day)?;
     let text = match line.split_once(' ') {
@@ -197,6 +202,7 @@ mod tests {
             (EventKind::Inspection, Severity::Alert, 90)
         );
         assert_eq!(line.runway.as_deref(), Some("09/27"));
+        assert_eq!(line.text, "runway 09/27 shut for inspection");
         let line = line_for(&Output::Rejected {
             at_ms: 0,
             subject: String::new(),

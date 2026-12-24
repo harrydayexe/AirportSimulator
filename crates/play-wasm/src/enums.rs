@@ -118,9 +118,9 @@ mirror! {
 mirror! {
     /// What an aircraft is doing, as `aircraftPhase` numbers it.
     Phase = play::track::Phase {
-        /// Flying in from the edge of the scene to its holding fix.
+        /// Flying in from the edge of the scene to the ring round the airport.
         Inbound = 0,
-        /// Circling a holding fix.
+        /// Circling the airport on that ring.
         Holding = 1,
         /// On final approach.
         Approach = 2,

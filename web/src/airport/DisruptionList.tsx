@@ -1,9 +1,6 @@
 import { DisruptionKind, timeAt } from "../wasm/airport_play_wasm.js";
 import type { PlainDisruption } from "../live";
 
-/** How many rows show, unless more disruptions than this last. */
-const ROWS = 6;
-
 /** Each kind's icon, drawn in a box of 16 by 16. */
 const ICONS: Record<DisruptionKind, string> = {
   [DisruptionKind.RunwayClosed]: "M6 1L3 15M10 1l3 14M4.5 5l7 6M11.5 5l-7 6",
@@ -17,16 +14,18 @@ const ICONS: Record<DisruptionKind, string> = {
 
 /** What disrupts the airport now, then the latest that has ended. */
 export function DisruptionList({
-  disruptions,
+  shown,
   highlighted,
-  onHighlight,
+  onPoint,
+  onFocus,
 }: {
-  disruptions: PlainDisruption[];
+  shown: PlainDisruption[];
   highlighted: number | undefined;
-  onHighlight: (number: number | undefined) => void;
+  /** The pointer is over a row now, or over none. */
+  onPoint: (number: number | undefined) => void;
+  /** A row has the keyboard's focus now, or none has. */
+  onFocus: (number: number | undefined) => void;
 }) {
-  const lasting = disruptions.filter((d) => d.endedS === undefined).length;
-  const shown = disruptions.slice(0, Math.max(ROWS, lasting));
   return (
     <section className="disruption-list" aria-label="Disruptions">
       <strong>Disruptions</strong>
@@ -39,10 +38,10 @@ export function DisruptionList({
               .filter(Boolean)
               .join(" ")}
             tabIndex={0}
-            onPointerEnter={() => onHighlight(d.number)}
-            onPointerLeave={() => onHighlight(undefined)}
-            onFocus={() => onHighlight(d.number)}
-            onBlur={() => onHighlight(undefined)}
+            onPointerEnter={() => onPoint(d.number)}
+            onPointerLeave={() => onPoint(undefined)}
+            onFocus={() => onFocus(d.number)}
+            onBlur={() => onFocus(undefined)}
           >
             <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
               <path d={ICONS[d.kind]} />

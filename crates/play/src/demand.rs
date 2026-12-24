@@ -149,7 +149,6 @@ fn movements_per_hour(config: &AirportConfig) -> u64 {
 fn average_per_hour(config: &AirportConfig, level: TrafficLevel) -> u32 {
     let ground = config.ground.as_ref().expect("an airport with gates");
     let gates: u64 = ground.terminals.iter().map(|t| u64::from(t.gates)).sum();
-    // Both as a number of arrivals over the same divisor.
     let turn_ms = ground.turnaround_ms + GATE_CHANGE_MS;
     let by_gates = 2 * gates * MS_PER_HOUR;
     let by_runways = movements_per_hour(config) * turn_ms;

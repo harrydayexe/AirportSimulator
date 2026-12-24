@@ -45,7 +45,10 @@ What was decided while building `phase-3-4-tidy-up.md`, where the design left a 
   may change while the plane stands there.
 - While the plane is still rolling, the runway is "being inspected" with no time. Giving the time then
   would give away how long the stop will be. The time appears once the plane has moved off.
-- The debug page (`#live`) still shows when the inspection ends, and its event log says so at touchdown.
+  The alert read out to screen readers as the plane lands has no time in it either. The debug page
+  (`#live`) still shows when the inspection ends.
+- Closing a runway while a plane stands on it shows the closure in the headline and on the runway's
+  label, because that outlasts the stop. The plane's card still says that it has stopped.
 - Stops are whole seconds.
 
 **T7, traffic**
