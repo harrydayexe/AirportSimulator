@@ -327,24 +327,6 @@ pub struct TerminalLayout {
     pub stands: Vec<StandLayout>,
 }
 
-/// A runway end's holding fix.
-#[wasm_bindgen(getter_with_clone)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FixLayout {
-    /// The runway end it serves.
-    pub end: String,
-    /// The fix, decimetres east.
-    pub x: i32,
-    /// The fix, decimetres north.
-    pub y: i32,
-    /// The centre of its holding circle, decimetres east.
-    #[wasm_bindgen(js_name = holdX)]
-    pub hold_x: i32,
-    /// The centre of its holding circle, decimetres north.
-    #[wasm_bindgen(js_name = holdY)]
-    pub hold_y: i32,
-}
-
 /// A rectangle on the ground, square to the compass.
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,8 +391,15 @@ pub struct Layout {
     pub buildings: Vec<BuildingLayout>,
     /// The paved aprons, if the airport has any.
     pub aprons: Vec<RectLayout>,
-    /// The holding fixes.
-    pub fixes: Vec<FixLayout>,
+    /// The centre of the ring planes wait on, decimetres east.
+    #[wasm_bindgen(js_name = ringX)]
+    pub ring_x: i32,
+    /// The centre of the ring, decimetres north.
+    #[wasm_bindgen(js_name = ringY)]
+    pub ring_y: i32,
+    /// The radius of the ring.
+    #[wasm_bindgen(js_name = ringRadius)]
+    pub ring_radius: i32,
     /// The scene's west edge.
     #[wasm_bindgen(js_name = minX)]
     pub min_x: i32,
@@ -479,17 +468,9 @@ impl From<play::view::Layout> for Layout {
                 })
                 .collect(),
             aprons: l.aprons.into_iter().map(RectLayout::from).collect(),
-            fixes: l
-                .fixes
-                .into_iter()
-                .map(|f| FixLayout {
-                    end: f.end,
-                    x: f.point.0,
-                    y: f.point.1,
-                    hold_x: f.hold_centre.0,
-                    hold_y: f.hold_centre.1,
-                })
-                .collect(),
+            ring_x: l.ring.centre.0,
+            ring_y: l.ring.centre.1,
+            ring_radius: l.ring.radius,
             min_x,
             min_y,
             max_x,

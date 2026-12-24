@@ -101,7 +101,8 @@ export interface PlainLayout {
   taxiOffsets: Uint32Array;
   buildings: { kind: BuildingKind; footprint: Rect; heightDm: number }[];
   aprons: Rect[];
-  fixes: { end: string; x: number; y: number; holdX: number; holdY: number }[];
+  /** The circle planes wait on. */
+  ring: { x: number; y: number; radius: number };
   minX: number;
   minY: number;
   maxX: number;
@@ -174,7 +175,7 @@ export function copyLayout(session: Session): PlainLayout {
       return { kind: b.kind, footprint, heightDm: b.heightDm };
     }),
     aprons: each(l.aprons, rect),
-    fixes: each(l.fixes, (f) => ({ end: f.end, x: f.x, y: f.y, holdX: f.holdX, holdY: f.holdY })),
+    ring: { x: l.ringX, y: l.ringY, radius: l.ringRadius },
     minX: l.minX,
     minY: l.minY,
     maxX: l.maxX,

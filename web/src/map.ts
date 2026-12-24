@@ -100,13 +100,15 @@ function circle(ctx: CanvasRenderingContext2D, x: number, y: number, radius: num
   ctx.arc(x, y, radius, 0, 2 * Math.PI);
 }
 
-function drawFixes({ ctx, px, py, muted }: Sheet, layout: PlainLayout): void {
+/** The ring planes wait on, faintly. */
+function drawRing({ ctx, px, py, scale, muted }: Sheet, { ring }: PlainLayout): void {
+  ctx.save();
+  ctx.globalAlpha = 0.45;
   ctx.strokeStyle = muted;
   ctx.lineWidth = 1;
-  for (const f of layout.fixes) {
-    circle(ctx, px(f.x), py(f.y), 3);
-    ctx.stroke();
-  }
+  circle(ctx, px(ring.x), py(ring.y), ring.radius * scale);
+  ctx.stroke();
+  ctx.restore();
 }
 
 /** One aircraft: a dot coloured by phase, a tick along its heading, and a ring in an emergency. */
@@ -188,7 +190,7 @@ export function drawMap(canvas: HTMLCanvasElement, picture: MapPicture, ground: 
   }
   for (const s of l.remoteStands) ctx.strokeRect(px(s.x) - 2, py(s.y) - 2, 4, 4);
 
-  drawFixes(page, l);
+  drawRing(page, l);
 
   ctx.font = "10px system-ui, sans-serif";
   for (let i = 0; i < frame.ids.length; i++) {
@@ -208,7 +210,7 @@ export interface MapSpot {
 }
 
 /**
- * Draws the runways, the holding fixes and the planes in the air, over the
+ * Draws the runways, the holding ring and the planes in the air, over the
  * whole scene, with a ring round the `selected` one. Returns where each is.
  */
 export function drawAirspace(canvas: HTMLCanvasElement, picture: MapPicture, selected: number | undefined): MapSpot[] {
@@ -217,7 +219,7 @@ export function drawAirspace(canvas: HTMLCanvasElement, picture: MapPicture, sel
   if (!page) return [];
   const { ctx, px, py, ink } = page;
   drawRunways(page, picture, 2.5);
-  drawFixes(page, l);
+  drawRing(page, l);
   const spots: MapSpot[] = [];
   for (let i = 0; i < frame.ids.length; i++) {
     if (frame.z[i]! === 0) continue;

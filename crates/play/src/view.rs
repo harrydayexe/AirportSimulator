@@ -63,15 +63,13 @@ pub struct TerminalLayout {
     pub stands: Vec<StandLayout>,
 }
 
-/// One holding fix as drawn.
+/// The ring planes wait on, as drawn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FixLayout {
-    /// The runway end it serves.
-    pub end: String,
-    /// The fix.
-    pub point: (i32, i32),
-    /// The centre of the hold's orbit.
-    pub hold_centre: (i32, i32),
+pub struct RingLayout {
+    /// Its centre.
+    pub centre: (i32, i32),
+    /// Its radius.
+    pub radius: i32,
 }
 
 /// One building as drawn.
@@ -99,8 +97,8 @@ pub struct Layout {
     /// Where each taxi line starts in `taxi_points`, counting pairs, with
     /// one more entry for the end.
     pub taxi_offsets: Vec<u32>,
-    /// One holding fix per runway end.
-    pub fixes: Vec<FixLayout>,
+    /// The ring planes wait on.
+    pub ring: RingLayout,
     /// Every building; none where the scene has only taxi lines.
     pub buildings: Vec<BuildingLayout>,
     /// Paved areas, each by its west, south, east and north edges.
@@ -159,15 +157,10 @@ impl Layout {
             remote_stands: scene.remote_stands.iter().map(stand).collect(),
             taxi_points,
             taxi_offsets,
-            fixes: scene
-                .ends
-                .iter()
-                .map(|e| FixLayout {
-                    end: e.name.clone(),
-                    point: xy(e.fix),
-                    hold_centre: xy(e.hold_centre),
-                })
-                .collect(),
+            ring: RingLayout {
+                centre: xy(scene.ring.centre),
+                radius: i32::try_from(scene.ring.radius).expect("a ring's radius"),
+            },
             buildings: scene
                 .buildings
                 .iter()

@@ -109,8 +109,9 @@ fn near(actual: (i32, i32, i32), expected: (i32, i32, i32)) -> bool {
 fn one_arrival_flies_lands_and_taxis_to_its_gate() {
     let mut rig = Rig::new(Preset::SingleRunway);
     assert_eq!(rig.airport.active_runways(), ["09"]);
-    // Held by a stop on arrivals from the time it asks for, 1 minute, until
-    // 10 minutes: three turns of its 3-minute orbit, so back at the fix.
+    // Held by a stop on arrivals from the time it asks for, 1 minute, for a
+    // quarter of its 380 s lap: from the west of the ring, by the final of
+    // 09, to its north.
     rig.send(
         0,
         &Command::GroundStop {
@@ -120,14 +121,15 @@ fn one_arrival_flies_lands_and_taxis_to_its_gate() {
     );
     rig.send(0, &landing("BAW1", 60_000));
     let id = rig.planner.id_of("BAW1").unwrap();
-    assert_eq!(rig.at(id, 300_000).3, Phase::Holding);
+    let (x, y, z, phase) = rig.at(id, 60_000);
+    assert_eq!((x, y, z, phase), (-60_000, 0, 10_000, Phase::Holding));
     rig.send(
-        600_000,
+        155_000,
         &Command::LiftGroundStop {
             reason: Reason::Other,
         },
     );
-    rig.to(600_001);
+    rig.to(155_001);
     // 6 nm at 137 kt is 157 665 ms.
     let (at, lands) = rig.find(|o| match o {
         Output::ApproachStarted {
@@ -135,15 +137,16 @@ fn one_arrival_flies_lands_and_taxis_to_its_gate() {
         } => Some((*at_ms, *lands_ms)),
         _ => None,
     });
-    assert_eq!((at, lands), (600_000, 757_665));
-    // The fix of 09 is 6 nm = 11 112 m west of the threshold at
-    // (-1 600 m, 0), on a 3-degree glide: 11 112 x 0.0524 = 582.2 m up.
-    let (x, y, z, phase) = rig.at(id, 600_000);
-    assert_eq!((x, y, z, phase), (-127_120, 0, 5_822, Phase::Approach));
-    // Halfway down final, the blend is long over: halfway from the fix to
-    // the threshold, and half as high.
-    let (x, y, z, phase) = rig.at(id, 600_000 + 78_832);
-    assert!(near((x, y, z), (-71_560, 0, 2_911)), "{x} {y} {z}");
+    assert_eq!((at, lands), (155_000, 312_665));
+    let (x, y, z, phase) = rig.at(id, 155_000);
+    assert_eq!((x, y, z, phase), (0, 60_000, 10_000, Phase::Approach));
+    // An A320 is best flown down at 81 m/s, 12 778 m in the time it has.
+    // Joining the final 4 km out, 209.6 m up, comes nearest: 6 909 m to the
+    // point 2 km north of there, 2 008 m to the final and 4 005.5 m down it,
+    // 12 922.4 m in all. Half of the last part is left after 84.50% of the
+    // time.
+    let (x, y, z, phase) = rig.at(id, 155_000 + 133_230);
+    assert!(near((x, y, z), (-36_000, 0, 1_048)), "{x} {y} {z}");
     assert_eq!(phase, Phase::Approach);
     let (x, y, z, _) = rig.at(id, lands);
     assert_eq!((x, y, z), (-16_000, 0, 0));
@@ -172,6 +175,51 @@ fn one_arrival_flies_lands_and_taxis_to_its_gate() {
     assert_eq!(phase, Phase::TaxiIn);
     let (x, y, z, phase) = rig.at(id, parks.0);
     assert_eq!((x, y, z, phase), (-500, -9_600, 0, Phase::AtGate));
+}
+
+#[test]
+fn a_waiting_plane_flies_on_round_the_ring_when_the_runways_turn_round() {
+    let mut rig = Rig::new(Preset::ParallelsAndCrossing);
+    let stop = Command::GroundStop {
+        reason: Reason::Other,
+        scope: StopScope::Arrivals,
+    };
+    rig.send(0, &stop);
+    let flights = 12;
+    for k in 0..flights {
+        rig.send(0, &landing(&format!("BAW{k}"), k * 10_000));
+    }
+    let circle = Scene::of(Preset::ParallelsAndCrossing).ring;
+    let before = rig.airport.active_runways();
+    rig.send(
+        300_000,
+        &Command::SetWind {
+            direction_deg: 270,
+            speed_kt: 20,
+            gust_kt: None,
+        },
+    );
+    let mut last: Vec<(i32, i32, i32, Phase)> = Vec::new();
+    for t in (300_000..700_000).step_by(1_000) {
+        let now: Vec<_> = (0..flights)
+            .map(|k| rig.at(rig.planner.id_of(&format!("BAW{k}")).unwrap(), t))
+            .collect();
+        for (i, p) in now.iter().enumerate() {
+            assert_eq!(p.3, Phase::Holding, "BAW{i} at {t}");
+            let (dx, dy) = (
+                i64::from(p.0) - circle.centre.0,
+                i64::from(p.1) - circle.centre.1,
+            );
+            let out = (dx * dx + dy * dy).isqrt();
+            assert!(out.abs_diff(circle.radius) <= 20, "BAW{i}: {out} dm out");
+            if let Some(was) = last.get(i) {
+                let moved = (p.0 - was.0).abs().max((p.1 - was.1).abs());
+                assert!(moved <= 1_100 && p.2 == was.2, "BAW{i} jumped at {t}");
+            }
+        }
+        last = now;
+    }
+    assert_ne!(rig.airport.active_runways(), before);
 }
 
 #[test]

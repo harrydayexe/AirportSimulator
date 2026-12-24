@@ -20,12 +20,13 @@ use airport::data::{START_UP_MS, WET_LENGTH_PERCENT, WakeClass, aircraft, aircra
 use airport::{MS_PER_MINUTE, Ms, Snapshot};
 use det::{Fnv1a, Rng, mix};
 
+use crate::approach::{straight_in, way_down};
 use crate::describe::emergency_name;
 use crate::geom::{
     self, DM_PER_M, Point, Point3, distance, distance3, heading_dd, step, turn_between,
 };
 use crate::looks::{Shape, livery_of, look_of};
-use crate::scene::{EndGeom, HOLD_LEVEL_DM, HOLD_PERIOD_MS, HOLD_RADIUS_DM, Scene, Stand};
+use crate::scene::{EndGeom, RING_LAP_MS, Scene, Stand};
 use crate::track::{Blend, Leg, MAX_SPEED_DM_S, Motion, Phase, Profile, Slot, hurried_turn_time};
 
 /// How long before the time it asked to land an arrival appears at the
@@ -48,11 +49,8 @@ const GO_AROUND_MS: Ms = 120_000;
 const GO_AROUND_DM: i64 = 90_000;
 /// How high a go-around climbs, at least: 600 m.
 const GO_AROUND_HEIGHT_DM: i64 = 6_000;
-/// Speed back to a hold, or to a new holding fix: 80 m/s.
+/// Speed back to the holding ring: 80 m/s.
 const RETURN_DM_S: i64 = 800;
-/// The fastest an approach that has to join its final from afar is
-/// planned: 150 m/s.
-const APPROACH_JOIN_DM_S: i64 = 1_500;
 /// Speed of moving up the line or to a remote spot: 10 m/s.
 const SHUFFLE_DM_S: i64 = 100;
 /// Speed of backing out of a spot on an apron: 6 m/s.
@@ -206,7 +204,7 @@ pub struct Track {
     asked_ms: Ms,
     onward_due_ms: Option<Ms>,
     landing_delay_ms: Option<Ms>,
-    hold: Option<(usize, u32)>,
+    hold: Option<u32>,
     /// The runway end it is on or last used.
     used_end: Option<usize>,
     /// The runway end it is bound for.
@@ -433,7 +431,7 @@ pub struct Planner {
     next_id: u32,
     active: Vec<usize>,
     modes: Vec<RunwayMode>,
-    holds: Vec<BTreeMap<u32, u32>>,
+    holds: BTreeMap<u32, u32>,
     lines: Vec<Vec<u32>>,
     spots: Vec<BTreeSet<usize>>,
     remote: BTreeSet<usize>,
@@ -524,7 +522,7 @@ impl Planner {
             next_id: 1,
             active,
             modes,
-            holds: vec![BTreeMap::new(); ends],
+            holds: BTreeMap::new(),
             lines: vec![Vec::new(); ends],
             spots: vec![BTreeSet::new(); runways],
             remote: BTreeSet::new(),
@@ -661,8 +659,8 @@ impl Planner {
     fn remove(&mut self, id: u32) {
         let track = self.tracks.remove(&id).expect("remove: a track");
         self.by_flight.retain(|_, v| *v != id);
-        if let Some((e, level)) = track.hold {
-            self.holds[e].remove(&level);
+        if let Some(level) = track.hold {
+            self.holds.remove(&level);
         }
         if let Some(e) = track.end {
             self.lines[e].retain(|v| *v != id);
@@ -795,7 +793,7 @@ impl Planner {
                     track.onward = None;
                 }
             }
-            Output::ActiveRunways { at_ms, runways } => self.active_runways(runways, *at_ms),
+            Output::ActiveRunways { runways, .. } => self.active_runways(runways),
             Output::RunwayModeChanged { runway, mode, .. } => {
                 if let Some(r) = self.scene.runways.iter().position(|g| &g.name == runway) {
                     self.modes[r] = *mode;
@@ -851,27 +849,27 @@ impl Planner {
             last_seen: ((0, 0, 0), 0),
         };
         if request.landing {
-            let e = self.choose_hold_end(None);
-            let level = self.take_level(e, id);
-            track.hold = Some((e, level));
+            let level = self.take_level(id);
+            track.hold = Some(level);
             let start = request.earliest_ms.saturating_sub(INBOUND_MS).max(at);
-            let fix = self.hold_point(e, level);
+            let entry_dd = self.entry_dd(id);
+            let entry = self.scene.ring_point(entry_dd, level);
             let edge = self.scene.edge_point(self.edge_angle(flight));
             let edge = (edge.0, edge.1, INBOUND_HEIGHT_DM);
             let span = request.earliest_ms - start;
             let f = geom::fraction(span, 0, INBOUND_MS);
             let from = (
-                geom::lerp(fix.0, edge.0, f),
-                geom::lerp(fix.1, edge.1, f),
-                geom::lerp(fix.2, edge.2, f),
+                geom::lerp(entry.0, edge.0, f),
+                geom::lerp(entry.1, edge.1, f),
+                geom::lerp(entry.2, edge.2, f),
             );
             track.push(Leg::new(
                 Phase::Inbound,
                 start,
                 Some(request.earliest_ms),
-                Motion::path(vec![from, fix], Profile::Even, false),
+                Motion::path(vec![from, entry], Profile::Even, false),
             ));
-            track.push(self.orbit_leg(e, level, request.earliest_ms, None));
+            track.push(self.orbit_leg(entry_dd, level, request.earliest_ms));
         } else {
             let i = (0..=self.remote.len())
                 .find(|i| !self.remote.contains(i))
@@ -920,7 +918,10 @@ impl Planner {
         angle
     }
 
-    fn choose_hold_end(&self, current: Option<usize>) -> usize {
+    /// Where on the ring aircraft `id` arrives, as a heading from its
+    /// centre: by the final of a runway end it may land on, which arrivals
+    /// take in turn.
+    fn entry_dd(&self, id: u32) -> u16 {
         let landing: Vec<usize> = self
             .active
             .iter()
@@ -932,52 +933,46 @@ impl Planner {
         } else {
             &landing
         };
-        if current.is_some_and(|c| candidates.contains(&c)) {
-            return current.expect("checked");
-        }
-        let chosen = candidates
-            .iter()
-            .copied()
-            .min_by_key(|&e| (self.holds[e].len(), e))
-            .or(current)
-            .unwrap_or(0);
-        assert!(chosen < self.scene.ends.len(), "choose_hold_end: {chosen}");
-        chosen
+        let turn = usize::try_from(id).expect("an identifier fits a usize");
+        let e = match candidates.len() {
+            0 => 0,
+            n => candidates[turn % n],
+        };
+        let fix = self.scene.ends[e].fix;
+        assert!(
+            distance(self.scene.ring.centre, fix) > 0,
+            "entry_dd: a fix in the middle of the airport"
+        );
+        heading_dd(self.scene.ring.centre, fix)
     }
 
-    fn take_level(&mut self, e: usize, id: u32) -> u32 {
-        let taken = u32::try_from(self.holds[e].len()).expect("few holding levels");
+    /// Takes the lowest free level of the ring for aircraft `id`.
+    fn take_level(&mut self, id: u32) -> u32 {
+        let taken = u32::try_from(self.holds.len()).expect("few holding levels");
         let level = (0..=taken)
-            .find(|l| !self.holds[e].contains_key(l))
+            .find(|l| !self.holds.contains_key(l))
             .expect("a free level");
-        self.holds[e].insert(level, id);
-        assert!(self.holds[e][&level] == id, "take_level: {level}");
+        self.holds.insert(level, id);
+        assert!(self.holds[&level] == id, "take_level: {level}");
         level
     }
 
-    fn hold_point(&self, e: usize, level: u32) -> Point3 {
-        let end = &self.scene.ends[e];
-        let height = end.fix_height_dm + i64::from(level) * HOLD_LEVEL_DM;
-        assert!(height > 0, "hold_point: height {height}");
-        (end.fix.0, end.fix.1, height)
-    }
-
-    /// The orbit of end `e` at `level` from `from_ms`, starting at the fix,
-    /// or at the point nearest `near`.
-    fn orbit_leg(&self, e: usize, level: u32, from_ms: Ms, near: Option<Point>) -> Leg {
-        let end = &self.scene.ends[e];
-        let start_dd = near.map_or(end.hold_fix_dd, |p| heading_dd(end.hold_centre, p));
+    /// Flying the ring at `level` from `from_ms` on, starting on heading
+    /// `start_dd` from its centre.
+    fn orbit_leg(&self, start_dd: u16, level: u32, from_ms: Ms) -> Leg {
+        let height = self.scene.ring_point(start_dd, level).2;
+        assert!(height > 0, "orbit_leg: height {height}");
         Leg::new(
             Phase::Holding,
             from_ms,
             None,
             Motion::Orbit {
-                centre: end.hold_centre,
-                radius: HOLD_RADIUS_DM,
-                height: self.hold_point(e, level).2,
+                centre: self.scene.ring.centre,
+                radius: self.scene.ring.radius,
+                height,
                 start_dd,
                 from_ms,
-                period_ms: HOLD_PERIOD_MS,
+                period_ms: RING_LAP_MS,
             },
         )
     }
@@ -1030,75 +1025,41 @@ impl Planner {
         };
         let (p0, _) = self.position(id, at);
         self.release_hold(id);
-        let end = self.scene.ends[e].clone();
-        let threshold = ground(end.threshold);
-        let fix = (end.fix.0, end.fix.1, end.fix_height_dm);
+        let end = &self.scene.ends[e];
         let span = lands.saturating_sub(at);
         let track = self.tracks.get_mut(&id).expect("a track");
-        let old = track.legs.iter().rev().find(|l| l.start_ms <= at).cloned();
+        let seen = track.seen_before(at);
         track.cut(at);
         track.used_end = Some(e);
         track.end = Some(e);
-        let mut planned = Leg::new(
-            Phase::Approach,
-            at,
-            Some(lands),
-            Motion::path(vec![fix, threshold], Profile::Even, false),
-        );
-        if let Some(old) = old {
-            planned.blend = Some(Box::new(Blend {
-                from: strip(old, at),
-                until_ms: at + BLEND_MS.min(span / 2),
-            }));
-        }
-        if span > 1 && planned.top_speed() <= APPROACH_JOIN_DM_S {
-            track.push(planned);
-            return;
-        }
-        let mut forced = true;
-        let mut chosen = None;
-        let seen = track.seen_before(at) || !track.legs.is_empty();
-        for quarter in (0..=4).rev() {
-            let d = distance(end.fix, end.threshold) * quarter / 4;
-            let join = step(
-                end.threshold,
-                u32::from(geom::turn(end.heading_dd, 1_800)),
-                d,
-            );
-            let join = (join.0, join.1, d * crate::scene::GLIDE_E4 / 10_000);
-            let points = if seen {
-                vec![p0, join, threshold]
-            } else {
-                vec![join, threshold]
-            };
-            let points = dedup(points);
-            let motion = if points.len() == 1 {
-                Motion::Still {
-                    at: threshold,
-                    heading_dd: end.heading_dd,
-                }
-            } else {
-                Motion::path(points, Profile::Even, false)
-            };
-            let leg = Leg::new(Phase::Approach, at, Some(lands), motion).ending_on(end.heading_dd);
-            let fits = leg.top_speed() <= APPROACH_JOIN_DM_S;
-            chosen = Some(leg);
-            if fits {
-                forced = false;
-                break;
-            }
-        }
-        track.push(chosen.expect("five tries"));
-        if forced {
+        let way = if seen || !track.legs.is_empty() {
+            way_down(p0, end, track.aircraft, span)
+        } else {
+            straight_in(end, span)
+        };
+        let fits = way.fits();
+        let motion = match way.points[..] {
+            [at] => Motion::Still {
+                at,
+                heading_dd: end.heading_dd,
+            },
+            _ => Motion::path(way.points, Profile::Even, false),
+        };
+        track.push(Leg::new(Phase::Approach, at, Some(lands), motion).ending_on(end.heading_dd));
+        if !fits {
             self.forced_blends += 1;
         }
+        assert!(
+            self.tracks[&id].hold.is_none(),
+            "approach: {flight} still holds a level"
+        );
     }
 
     fn release_hold(&mut self, id: u32) {
         let track = self.tracks.get_mut(&id).expect("release_hold: a track");
-        if let Some((e, level)) = track.hold.take() {
-            let freed = self.holds[e].remove(&level);
-            assert_eq!(freed, Some(id), "release_hold: level {level} of end {e}");
+        if let Some(level) = track.hold.take() {
+            let freed = self.holds.remove(&level);
+            assert_eq!(freed, Some(id), "release_hold: level {level}");
         }
         assert!(
             self.tracks[&id].hold.is_none(),
@@ -1117,11 +1078,10 @@ impl Planner {
         let heading = self.scene.ends[e].heading_dd;
         let out = self.scene.ray(flat(p0), u32::from(heading), GO_AROUND_DM);
         let out = (out.0, out.1, p0.2.max(GO_AROUND_HEIGHT_DM));
-        let to = self.choose_hold_end(None);
-        let level = self.take_level(to, id);
+        let level = self.take_level(id);
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(at);
-        track.hold = Some((to, level));
+        track.hold = Some(level);
         track.end = None;
         track.climbing_until_ms = at + GO_AROUND_MS;
         track.push(Leg::new(
@@ -1130,29 +1090,30 @@ impl Planner {
             Some(at + GO_AROUND_MS),
             Motion::path(vec![p0, out], Profile::Even, false),
         ));
-        self.return_to_hold(id, at + GO_AROUND_MS, Phase::GoAround);
+        self.return_to_ring(id, at + GO_AROUND_MS);
     }
 
     /// From `from_ms`, flies aircraft `id` from where its plan has it then
-    /// to its holding fix at [`RETURN_DM_S`], and into the orbit.
-    fn return_to_hold(&mut self, id: u32, from_ms: Ms, phase: Phase) {
-        let (e, level) = self.tracks[&id].hold.expect("return_to_hold: a hold");
+    /// to the nearest point of the ring at [`RETURN_DM_S`], and round it.
+    fn return_to_ring(&mut self, id: u32, from_ms: Ms) {
+        let level = self.tracks[&id].hold.expect("return_to_ring: a level");
         let (p, _) = self.position(id, from_ms);
-        let fix = self.hold_point(e, level);
-        let arrives = from_ms + time_for(distance3(p, fix), RETURN_DM_S, 1_000);
-        let orbit = self.orbit_leg(e, level, arrives, None);
+        let entry_dd = heading_dd(self.scene.ring.centre, flat(p));
+        let entry = self.scene.ring_point(entry_dd, level);
+        let arrives = from_ms + time_for(distance3(p, entry), RETURN_DM_S, 1_000);
+        let orbit = self.orbit_leg(entry_dd, level, arrives);
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(from_ms);
         track.push(Leg::new(
-            phase,
+            Phase::GoAround,
             from_ms,
             Some(arrives),
-            Motion::path(vec![p, fix], Profile::Even, false),
+            Motion::path(vec![p, entry], Profile::Even, false),
         ));
         track.push(orbit);
         assert!(
             track.legs.last().is_some_and(|l| l.end_ms.is_none()),
-            "return_to_hold"
+            "return_to_ring"
         );
     }
 
@@ -1709,98 +1670,18 @@ impl Planner {
         track.removes_ms = Some(at + DIVERT_MS);
     }
 
-    fn active_runways(&mut self, runways: &[String], at: Ms) {
+    /// The runway ends now in use. Waiting planes stay on the ring, which
+    /// serves every end.
+    fn active_runways(&mut self, runways: &[String]) {
         self.active = runways
             .iter()
             .filter_map(|name| self.scene.end_index(name))
             .collect();
-        let holders: Vec<u32> = self
-            .tracks
-            .values()
-            .filter(|t| t.hold.is_some())
-            .map(|t| t.id)
-            .collect();
-        for id in holders {
-            let (e, level) = self.tracks[&id].hold.expect("a holder");
-            let to = self.choose_hold_end(Some(e));
-            if to == e {
-                continue;
-            }
-            self.holds[e].remove(&level);
-            let new_level = self.take_level(to, id);
-            self.tracks.get_mut(&id).expect("a track").hold = Some((to, new_level));
-            self.move_hold(id, at);
-        }
-    }
-
-    /// Sends a holding or inbound aircraft to its new holding fix from
-    /// `at`.
-    fn move_hold(&mut self, id: u32, at: Ms) {
-        let track = &self.tracks[&id];
-        let (e, level) = track.hold.expect("move_hold: a hold");
-        if track.appears_ms() > at {
-            let start = track.appears_ms();
-            let from = track.legs[0].motion.first(start);
-            let asked = track.asked_ms;
-            let fix = self.hold_point(e, level);
-            let orbit = self.orbit_leg(e, level, asked.max(start), None);
-            let track = self.tracks.get_mut(&id).expect("a track");
-            track.legs.clear();
-            track.push(Leg::new(
-                Phase::Inbound,
-                start,
-                Some(asked.max(start)),
-                Motion::path(vec![from, fix], Profile::Even, false),
-            ));
-            track.push(orbit);
-            return;
-        }
-        let leg = track.leg_at(at).expect("a leg now");
-        match leg.phase {
-            Phase::Holding => {
-                let (p, _) = track.at(at);
-                let old = strip(leg.clone(), at);
-                let fix = self.hold_point(e, level);
-                let span = time_for(distance3(p, fix), RETURN_DM_S * 3 / 4, BLEND_MS);
-                let mut orbit = self.orbit_leg(e, level, at, Some(flat(p)));
-                orbit.blend = Some(Box::new(Blend {
-                    from: old,
-                    until_ms: at + span,
-                }));
-                if orbit.top_speed() <= MAX_SPEED_DM_S {
-                    let track = self.tracks.get_mut(&id).expect("a track");
-                    track.cut(at);
-                    track.push(orbit);
-                } else {
-                    self.return_to_hold(id, at, Phase::Holding);
-                }
-            }
-            Phase::GoAround if at < track.climbing_until_ms => {
-                let until = track.climbing_until_ms;
-                self.return_to_hold(id, until, Phase::GoAround);
-            }
-            phase => {
-                let phase = if phase == Phase::Inbound {
-                    phase
-                } else {
-                    Phase::GoAround
-                };
-                let asked = track.asked_ms;
-                let (p, _) = track.at(at);
-                let fix = self.hold_point(e, level);
-                let arrives = asked.max(at + time_for(distance3(p, fix), RETURN_DM_S, 1_000));
-                let orbit = self.orbit_leg(e, level, arrives, None);
-                let track = self.tracks.get_mut(&id).expect("a track");
-                track.cut(at);
-                track.push(Leg::new(
-                    phase,
-                    at,
-                    Some(arrives),
-                    Motion::path(vec![p, fix], Profile::Even, false),
-                ));
-                track.push(orbit);
-            }
-        }
+        assert_eq!(
+            self.active.len(),
+            runways.len(),
+            "active_runways: an end the scene lacks"
+        );
     }
 
     fn flags(track: &Track, t: Ms) -> u8 {

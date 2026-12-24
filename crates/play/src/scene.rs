@@ -1,7 +1,7 @@
 //! Where things are drawn, worked out once from the configuration, in
 //! integer decimetres (see [`crate::geom`]). The engine's points (runway
 //! thresholds and centres, terminal points) are kept exactly; everything
-//! else (holding fixes, gate stands, remote stands and spots, the lines
+//! else (the holding ring, gate stands, remote stands and spots, the lines
 //! behind take-off points) is cosmetic.
 
 use airport::config::{AirportConfig, RunwayConfig};
@@ -10,7 +10,7 @@ use airport::layout;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{
-    self, DM_PER_M, Point, distance, from_metres, heading_dd, manhattan, step, turn,
+    self, DM_PER_M, Point, Point3, distance, from_metres, heading_dd, manhattan, step, turn,
 };
 use crate::midfield;
 use crate::preset::Preset;
@@ -20,12 +20,19 @@ use crate::taxi::TaxiGraph;
 pub const RUNWAY_WIDTH_DM: i64 = 450;
 /// `tan 3° * 10 000`: the glide path's slope.
 pub const GLIDE_E4: i64 = 524;
-/// The radius of a holding orbit: 1.5 km.
-pub const HOLD_RADIUS_DM: i64 = 15_000;
-/// How long one turn of a holding orbit takes. **Check.**
-pub const HOLD_PERIOD_MS: u64 = 180_000;
-/// The height between levels of a holding stack: 300 m.
+/// The least radius of the holding ring: 6 km. **Check.**
+pub const RING_RADIUS_DM: i64 = 60_000;
+/// How far the holding ring passes beyond the furthest threshold, at
+/// least: 3.5 km.
+pub const RING_CLEARANCE_DM: i64 = 35_000;
+/// How long one lap of the holding ring takes. **Check.**
+pub const RING_LAP_MS: u64 = 380_000;
+/// The height of the lowest level of the holding ring: 1 000 m.
+pub const RING_HEIGHT_DM: i64 = 10_000;
+/// The height between levels of the holding ring: 300 m.
 pub const HOLD_LEVEL_DM: i64 = 3_000;
+/// How many levels the holding ring has; more planes than this share them.
+pub const HOLD_LEVELS: u32 = 8;
 /// The gap between gates along a pier: 80 m. **Check.**
 pub const STAND_SPACING_DM: i64 = 800;
 /// How far from the pier's centreline a gate stand is: 50 m.
@@ -74,7 +81,7 @@ pub struct RunwayGeom {
     /// Width of the surface.
     pub width_dm: i64,
     /// The heading pointing across the runway away from the other runways
-    /// (or, for a runway alone, from the terminals): where its holds and
+    /// (or, for a runway alone, from the terminals): where its
     /// remote spots go.
     pub away_dd: u16,
     /// The heading pointing across the runway towards the terminals: where
@@ -95,14 +102,40 @@ pub struct EndGeom {
     pub threshold: Point,
     /// The direction of landings and take-offs.
     pub heading_dd: u16,
-    /// The final approach fix, which is also the holding fix.
+    /// The final approach fix.
     pub fix: Point,
-    /// The glide path's height at the fix.
-    pub fix_height_dm: i64,
-    /// The centre of the holding orbit, which passes through the fix.
-    pub hold_centre: Point,
-    /// The heading from the orbit's centre to the fix.
-    pub hold_fix_dd: u16,
+}
+
+/// The ring round the whole airport that every waiting plane flies,
+/// clockwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ring {
+    /// The middle of the runways.
+    pub centre: Point,
+    /// Its radius.
+    pub radius: i64,
+}
+
+impl Ring {
+    /// The ring round `runways`.
+    fn round(runways: &[RunwayGeom]) -> Self {
+        let count = i64::try_from(runways.len()).expect("few runways");
+        assert!(count > 0, "Ring::round: no runways");
+        let sum = |of: fn(&RunwayGeom) -> i64| runways.iter().map(of).sum::<i64>();
+        let centre = (sum(|r| r.centre.0) / count, sum(|r| r.centre.1) / count);
+        let furthest = runways
+            .iter()
+            .flat_map(|r| [r.low_threshold, r.high_threshold])
+            .map(|t| distance(t, centre))
+            .max()
+            .expect("an airport has runways");
+        let radius = RING_RADIUS_DM.max(furthest + RING_CLEARANCE_DM);
+        assert!(
+            radius > furthest,
+            "Ring::round: a threshold outside the ring"
+        );
+        Self { centre, radius }
+    }
 }
 
 /// A place where a plane stands still: a gate, a remote stand or a spot
@@ -203,6 +236,8 @@ pub struct Scene {
     pub runways: Vec<RunwayGeom>,
     /// Every runway end: `2r` is runway `r`'s low end, `2r + 1` its high end.
     pub ends: Vec<EndGeom>,
+    /// Where planes wait to land.
+    pub ring: Ring,
     /// Every terminal, in configuration order.
     pub terminals: Vec<TerminalGeom>,
     /// Remote stands near terminal 1.
@@ -289,7 +324,6 @@ fn end_geom(runway: &RunwayGeom, r: usize, high: bool, final_dm: i64) -> EndGeom
         (runway.low_threshold, runway.heading_dd, runway.low.clone())
     };
     let fix = step(threshold, u32::from(turn(heading_dd, 1_800)), final_dm);
-    let hold_centre = step(fix, u32::from(runway.away_dd), HOLD_RADIUS_DM);
     let end = EndGeom {
         name,
         runway: r,
@@ -297,9 +331,6 @@ fn end_geom(runway: &RunwayGeom, r: usize, high: bool, final_dm: i64) -> EndGeom
         threshold,
         heading_dd,
         fix,
-        fix_height_dm: final_dm * GLIDE_E4 / 10_000,
-        hold_centre,
-        hold_fix_dd: heading_dd_between(hold_centre, fix),
     };
     assert!(
         distance(end.fix, end.threshold).abs_diff(final_dm) <= 2,
@@ -307,14 +338,10 @@ fn end_geom(runway: &RunwayGeom, r: usize, high: bool, final_dm: i64) -> EndGeom
         end.name
     );
     assert!(
-        end.fix_height_dm > 0 || final_dm == 0,
-        "end_geom: fix on the ground"
+        final_dm == 0 || end.fix != end.threshold,
+        "end_geom: no final"
     );
     end
-}
-
-fn heading_dd_between(from: Point, to: Point) -> u16 {
-    heading_dd(from, to)
 }
 
 /// The cardinal heading pointing away from the nearest runway centre.
@@ -510,6 +537,7 @@ impl Scene {
             })
             .collect();
         let mut scene = Self {
+            ring: Ring::round(&runways),
             runways,
             ends,
             terminals,
@@ -567,13 +595,13 @@ impl Scene {
         }
         for (e, end) in self.ends.iter().enumerate() {
             points.extend([end.fix, end.threshold]);
-            let c = end.hold_centre;
-            points.extend([
-                (c.0 - HOLD_RADIUS_DM, c.1 - HOLD_RADIUS_DM),
-                (c.0 + HOLD_RADIUS_DM, c.1 + HOLD_RADIUS_DM),
-            ]);
             points.extend((0..16).map(|k| self.line_place(e, k)));
         }
+        let Ring { centre, radius } = self.ring;
+        points.extend([
+            (centre.0 - radius, centre.1 - radius),
+            (centre.0 + radius, centre.1 + radius),
+        ]);
         for t in &self.terminals {
             points.push(t.point);
             points.extend(t.stands.iter().flat_map(|s| [s.point, s.pushed]));
@@ -595,6 +623,20 @@ impl Scene {
             "work_out_bounds: an empty scene"
         );
         bounds
+    }
+
+    /// The point of the holding ring on heading `dd` from its centre, at
+    /// the height of `level`.
+    ///
+    /// # Panics
+    /// If `dd` is not a heading.
+    #[must_use]
+    pub fn ring_point(&self, dd: u16, level: u32) -> Point3 {
+        assert!(dd < 3_600, "ring_point: heading {dd}");
+        let at = step(self.ring.centre, u32::from(dd), self.ring.radius);
+        let height = RING_HEIGHT_DM + i64::from(level % HOLD_LEVELS) * HOLD_LEVEL_DM;
+        assert!(self.bounds.contains(at), "ring_point: {at:?} outside");
+        (at.0, at.1, height)
     }
 
     /// The end called `name`, if any.
@@ -1090,15 +1132,37 @@ mod tests {
         assert_eq!(s.runways[0].low_threshold, (-16_000, 0));
         assert_eq!(s.runways[0].high_threshold, (16_000, 0));
         assert_eq!(s.terminals[0].point, (0, -9_000));
-        // 6 nm is 11 112 m; 3 degrees up from there is 582 m.
+        // 6 nm is 11 112 m.
         assert_eq!(s.ends[0].fix, (-16_000 - 111_120, 0));
-        assert_eq!(s.ends[0].fix_height_dm, 5_822);
         assert_eq!(s.ends[1].fix, (16_000 + 111_120, 0));
-        // The terminal is south of the runway, so the pier runs south and
-        // holds circle on the north side.
+        // The terminal is south of the runway, so the pier runs south.
         assert_eq!(s.terminals[0].pier_dd, 1_800);
         assert_eq!(s.runways[0].away_dd, 0);
-        assert_eq!(s.ends[0].hold_centre, (-127_120, 15_000));
+    }
+
+    #[test]
+    fn the_holding_ring_goes_round_every_runway() {
+        // The thresholds are 1 600 m from the centre: 3.5 km beyond is less
+        // than 6 km.
+        let s = Scene::of(Preset::SingleRunway);
+        let ring = Ring {
+            centre: (0, 0),
+            radius: 60_000,
+        };
+        assert_eq!(s.ring, ring);
+        assert_eq!(s.ring_point(0, 0), (0, 60_000, 10_000));
+        assert_eq!(s.ring_point(900, 2), (60_000, 0, 16_000));
+        // The ninth plane shares the lowest level.
+        assert_eq!(s.ring_point(1_800, 8), (0, -60_000, 10_000));
+        // A runway 6 km long puts its thresholds 3 km out, and the ring
+        // 6.5 km.
+        let long = RunwayConfig::new("09", "27", 90, 6_000).at(100, 0);
+        let runway = runway_geom(&long, (0, 0), (0, -9_000));
+        let ring = Ring {
+            centre: (1_000, 0),
+            radius: 65_000,
+        };
+        assert_eq!(Ring::round(&[runway]), ring);
     }
 
     #[test]
