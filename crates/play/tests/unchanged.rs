@@ -14,7 +14,7 @@ fn digest(preset: Preset, seed: u64) -> u64 {
     use play::surprise::SurpriseKind::{Incident, Thunderstorm, WindShift};
     let mut session = Session::new(SessionOptions {
         seed,
-        preset,
+        site: preset.into(),
         traffic: TrafficLevel::Normal,
         surprises: SurpriseLevel::Frequent,
         ..SessionOptions::default()

@@ -12,7 +12,7 @@ use play::{Preset, Session, SessionOptions};
 
 /// The requests that `preset` gets in its first day at `level`.
 fn first_day(preset: Preset, level: TrafficLevel, rush_hours: bool) -> Vec<Command> {
-    let demand = Demand::at(preset, &preset.config(), level);
+    let demand = Demand::at(preset.into(), &preset.config(), level);
     let mut feed = Feed::new(3, demand, rush_hours);
     feed.fill_to(22 * MS_PER_HOUR);
     assert_eq!(feed.hours(), 24);
@@ -86,7 +86,7 @@ fn calm_days(preset: Preset) {
     for seed in 1..=3 {
         let mut session = Session::new(SessionOptions {
             seed,
-            preset,
+            site: preset.into(),
             surprises: SurpriseLevel::Off,
             ..SessionOptions::default()
         });
@@ -132,7 +132,7 @@ copes_with_a_normal_day! {
 fn a_real_airport_opens_at_half_past_eight_with_planes_at_its_gates() {
     for preset in Preset::REAL {
         let mut session = Session::new(SessionOptions {
-            preset,
+            site: preset.into(),
             ..SessionOptions::default()
         });
         session.skip_to_opening();

@@ -78,6 +78,24 @@ mirror! {
 }
 
 mirror! {
+    /// A terminal to build an airport round.
+    TerminalPlan = play::design::TerminalPlan {
+        /// 20 gates on one long pier.
+        SmallLong = 0,
+        /// 20 gates on two short piers.
+        SmallWide = 1,
+        /// 48 gates on two long piers.
+        MediumLong = 2,
+        /// 48 gates on three shorter piers.
+        MediumWide = 3,
+        /// 80 gates on four long piers.
+        LargeLong = 4,
+        /// 80 gates on five shorter piers.
+        LargeWide = 5,
+    }
+}
+
+mirror! {
     /// What a building is, which says how it is drawn.
     BuildingKind = play::scene::BuildingKind {
         /// A pier, with gates along both sides.

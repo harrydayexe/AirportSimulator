@@ -9,13 +9,16 @@
 
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
+mod design;
 mod enums;
 mod values;
+
+pub use design::{Design, DesignRunway};
 
 pub use enums::{
     AreaKind, BuildingKind, DisruptionKind, Emergency, EventKind, GroundKind, LineKind, Phase,
     Preset, Reason, RunwayMode, Severity, Shape, Speed, StopScope, Surface, SurpriseKind,
-    SurpriseLevel, TrafficLevel, Visibility, WakeClass,
+    SurpriseLevel, TerminalPlan, TrafficLevel, Visibility, WakeClass,
 };
 
 pub use values::{
@@ -44,7 +47,7 @@ pub fn time_at(at_s: u32) -> String {
 #[wasm_bindgen(js_name = trafficWords)]
 #[must_use]
 pub fn traffic_words(preset: Preset, level: TrafficLevel) -> String {
-    play::demand::traffic_words(preset.into(), level.into())
+    play::demand::traffic_words(play::Preset::from(preset).into(), level.into())
 }
 
 /// A card for each real airport, all of it in words.
@@ -90,25 +93,27 @@ impl SessionOptions {
     #[wasm_bindgen(constructor)]
     #[must_use]
     pub fn new() -> Self {
-        Self::from(play::SessionOptions::default())
+        Self::default()
     }
 }
 
 impl Default for SessionOptions {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl From<play::SessionOptions> for SessionOptions {
-    fn from(o: play::SessionOptions) -> Self {
+        let play::SessionOptions {
+            seed,
+            site: _,
+            traffic,
+            rush_hours,
+            surprises,
+            speed,
+        } = play::SessionOptions::default();
         Self {
-            seed: o.seed,
-            preset: o.preset.into(),
-            traffic: o.traffic.into(),
-            rush_hours: o.rush_hours,
-            surprises: o.surprises.into(),
-            speed: o.speed.into(),
+            seed,
+            preset: play::Preset::default().into(),
+            traffic: traffic.into(),
+            rush_hours,
+            surprises: surprises.into(),
+            speed: speed.into(),
         }
     }
 }
@@ -117,7 +122,7 @@ impl From<SessionOptions> for play::SessionOptions {
     fn from(o: SessionOptions) -> Self {
         Self {
             seed: o.seed,
-            preset: o.preset.into(),
+            site: play::Preset::from(o.preset).into(),
             traffic: o.traffic.into(),
             rush_hours: o.rush_hours,
             surprises: o.surprises.into(),
@@ -144,6 +149,19 @@ impl Session {
         Ok(Self {
             inner: play::Session::new((*options).into()),
         })
+    }
+
+    /// A new session at an airport the user designed: `options` but for its
+    /// preset.
+    #[wasm_bindgen(js_name = ofDesign)]
+    #[must_use]
+    pub fn of_design(design: &Design, options: &SessionOptions) -> Self {
+        Self {
+            inner: play::Session::new(play::SessionOptions {
+                site: design.site(),
+                ..(*options).into()
+            }),
+        }
     }
 
     /// Moves sim time on by `real_elapsed_ms` (capped at 250) times the speed.

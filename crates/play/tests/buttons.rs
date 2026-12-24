@@ -5,13 +5,15 @@
 //! run more, best with `--release`; `PLAY_BUTTON_PRESET` keeps to one
 //! preset, by its serde name.
 
+mod designs;
+
 use airport::MS_PER_HOUR;
 use airport::command::{Emergency, StopScope};
 use det::Rng;
-use play::Preset;
 use play::demand::TrafficLevel;
 use play::session::{Session, SessionOptions};
 use play::surprise::{SurpriseKind, SurpriseLevel};
+use play::{Preset, Site};
 
 const KINDS: [SurpriseKind; 6] = [
     SurpriseKind::Mayday,
@@ -95,25 +97,39 @@ fn press(session: &mut Session, rng: &mut Rng) {
     );
 }
 
+/// Presses buttons at `site` for [`hours`], all of them drawn from `seed`.
+fn press_for_hours(seed: u64, site: Site) {
+    let mut rng = Rng::new(det::mix(seed, 77));
+    let traffic = pick(&mut rng, &[TrafficLevel::Normal, TrafficLevel::Busy]);
+    let mut session = Session::new(SessionOptions {
+        seed,
+        site,
+        traffic,
+        surprises: SurpriseLevel::Occasional,
+        ..SessionOptions::default()
+    });
+    session.skip(75);
+    while session.now_ms() < hours() * MS_PER_HOUR {
+        press(&mut session, &mut rng);
+        session.skip(u16::try_from(rng.below(25)).unwrap());
+    }
+}
+
 #[test]
 #[ignore = "simulation: run by `just sims`"]
 fn the_session_survives_any_buttons_in_any_order() {
     for seed in seeds() {
         for preset in presets() {
-            let mut rng = Rng::new(det::mix(seed, 77));
-            let traffic = pick(&mut rng, &[TrafficLevel::Normal, TrafficLevel::Busy]);
-            let mut session = Session::new(SessionOptions {
-                seed,
-                preset,
-                traffic,
-                surprises: SurpriseLevel::Occasional,
-                ..SessionOptions::default()
-            });
-            session.skip(75);
-            while session.now_ms() < hours() * MS_PER_HOUR {
-                press(&mut session, &mut rng);
-                session.skip(u16::try_from(rng.below(25)).unwrap());
-            }
+            press_for_hours(seed, preset.into());
         }
+    }
+}
+
+#[test]
+#[ignore = "simulation: run by `just sims`"]
+fn the_session_survives_any_buttons_at_any_design() {
+    const DESIGNS_A_SEED: u64 = 10;
+    for seed in seeds().start * DESIGNS_A_SEED..seeds().end * DESIGNS_A_SEED {
+        press_for_hours(seed, designs::random(seed).into());
     }
 }

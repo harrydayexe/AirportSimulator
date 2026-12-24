@@ -132,7 +132,7 @@ mod tests {
     fn a_layout_without_a_session_is_the_session_s() {
         for preset in Preset::ALL {
             let options = SessionOptions {
-                preset,
+                site: preset.into(),
                 ..SessionOptions::default()
             };
             assert_eq!(

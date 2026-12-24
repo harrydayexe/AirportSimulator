@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::airports::Operations;
 use crate::feed::{PROFILE, arrivals_in_hour};
-use crate::preset::Preset;
+use crate::site::Site;
 
 /// The least time to an onward flight at an invented airport.
 const ONWARD_AFTER_MS: Ms = 60 * MS_PER_MINUTE;
@@ -144,26 +144,37 @@ fn owned(weights: &[(&str, u32)]) -> Vec<(String, u32)> {
 }
 
 impl Demand {
-    /// What `preset`, whose airport is `config`, is sent at `level`.
+    /// What `site`, whose airport is `config`, is sent at `level`.
     ///
     /// # Panics
     /// If `config` is not a valid airport with gates.
     #[must_use]
-    pub fn at(preset: Preset, config: &AirportConfig, level: TrafficLevel) -> Self {
-        preset.operations().map_or_else(
-            || Self::of(config, level),
-            |operations| Self::in_life(operations, level),
-        )
+    pub fn at(site: Site, config: &AirportConfig, level: TrafficLevel) -> Self {
+        match (site, site.operations()) {
+            (Site::Design(design), _) => design.demand(level),
+            (Site::Preset(_), Some(operations)) => Self::in_life(operations, level),
+            (Site::Preset(_), None) => Self::of(config, level),
+        }
     }
 
     /// What the real airport run as `operations` is sent at `level`.
-    fn in_life(operations: &'static Operations, level: TrafficLevel) -> Self {
+    pub(crate) fn in_life(operations: &'static Operations, level: TrafficLevel) -> Self {
+        Self::of_types(operations, operations.types, level)
+    }
+
+    /// What an airport run as `operations` is sent at `level` if only
+    /// `types` come there.
+    pub(crate) fn of_types(
+        operations: &'static Operations,
+        types: &[(&str, u32)],
+        level: TrafficLevel,
+    ) -> Self {
         let demand = Self {
             arrivals: Arrivals::ADay {
                 hundredths: operations.arrivals_a_day * level.percent(),
                 profile: operations.profile,
             },
-            mix: owned(operations.types),
+            mix: owned(types),
             airlines: owned(operations.airlines),
             onward_after_ms: operations.turnaround_min * MS_PER_MINUTE,
             early_departures: false,
@@ -215,12 +226,13 @@ impl Demand {
     }
 }
 
-/// How busy `preset` is at `level`, in words.
+/// How busy `site` is at `level`, in words.
 #[must_use]
-pub fn traffic_words(preset: Preset, level: TrafficLevel) -> String {
-    let demand = match preset.operations() {
-        Some(operations) => Demand::in_life(operations, level),
-        None => Demand::of(&preset.config(), level),
+pub fn traffic_words(site: Site, level: TrafficLevel) -> String {
+    let demand = match (site, site.operations()) {
+        (Site::Design(design), _) => design.demand(level),
+        (Site::Preset(_), Some(operations)) => Demand::in_life(operations, level),
+        (Site::Preset(preset), None) => Demand::of(&preset.config(), level),
     };
     demand.words(level)
 }
@@ -378,7 +390,7 @@ mod tests {
 
     #[test]
     fn a_level_says_how_many_arrivals_it_brings() {
-        let words = LEVELS.map(|level| traffic_words(Preset::MidfieldTerminal, level));
+        let words = LEVELS.map(|level| traffic_words(Preset::MidfieldTerminal.into(), level));
         assert_eq!(
             words,
             [
@@ -388,7 +400,7 @@ mod tests {
             ]
         );
         // Half of 657 is 328.5, and 120% of it 788.4.
-        let words = LEVELS.map(|level| traffic_words(Preset::Heathrow, level));
+        let words = LEVELS.map(|level| traffic_words(Preset::Heathrow.into(), level));
         assert_eq!(
             words,
             [

@@ -14,17 +14,19 @@
 //! Four real ones, where planes queue across or beside busy runways, have
 //! limits of their own: see [`most_forced`].
 
+mod designs;
+
 use std::collections::BTreeSet;
 
 use airport::command::StopScope;
 use airport::{MS_PER_HOUR, MS_PER_MINUTE, Ms};
-use play::Preset;
 use play::demand::TrafficLevel;
 use play::geom::{distance3, turn_between};
 use play::motion::FrameColumns;
 use play::session::{Session, SessionOptions};
 use play::surprise::SurpriseLevel;
 use play::track::{Leg, MAX_SPEED_DM_S, Motion, Phase};
+use play::{Preset, Site};
 
 /// A test setting from the environment, if set.
 #[expect(
@@ -44,11 +46,12 @@ fn seeds() -> std::ops::Range<u64> {
         .unwrap_or(0..1)
 }
 
-/// How long to play `preset` for: a real airport is busier, so half as long.
-fn hours(preset: Preset) -> u64 {
+/// How long to play at `site` for: a real airport or a designed one is
+/// busier, so half as long.
+fn hours(site: Site) -> u64 {
     setting("PLAY_MOTION_HOURS")
         .and_then(|h| h.parse().ok())
-        .unwrap_or(if preset.layout().is_some() { 3 } else { 6 })
+        .unwrap_or(if site.operations().is_some() { 3 } else { 6 })
 }
 
 fn presets() -> Vec<Preset> {
@@ -177,7 +180,7 @@ fn check_frame(session: &Session, now: &FrameColumns, second_ago: Option<&FrameC
 fn play_through(session: &mut Session, mut meddle: impl FnMut(&mut Session, Ms)) {
     let mut ring: Vec<FrameColumns> = vec![FrameColumns::default(); 4];
     let mut sampled: u64 = 0;
-    let end = hours(session.options().preset) * MS_PER_HOUR;
+    let end = hours(session.options().site) * MS_PER_HOUR;
     let mut t = 0;
     while t < end {
         let next = t + MS_PER_MINUTE;
@@ -207,7 +210,7 @@ fn the_planner_invariants_hold_over_disrupted_days() {
         for seed in seeds() {
             let mut session = Session::new(SessionOptions {
                 seed,
-                preset,
+                site: preset.into(),
                 surprises: SurpriseLevel::Occasional,
                 ..SessionOptions::default()
             });
@@ -247,7 +250,7 @@ fn the_planner_invariants_hold_when_a_busy_airport_reopens_after_a_long_stop() {
         for preset in presets() {
             let mut session = Session::new(SessionOptions {
                 seed,
-                preset,
+                site: preset.into(),
                 traffic: TrafficLevel::Busy,
                 surprises: SurpriseLevel::Occasional,
                 ..SessionOptions::default()
@@ -267,4 +270,49 @@ fn the_planner_invariants_hold_when_a_busy_airport_reopens_after_a_long_stop() {
             assert!(session.planner().movements() > 0, "seed {seed} {preset:?}");
         }
     }
+}
+
+/// How many of a thousand movements may be forced over all the designs.
+const MOST_FORCED_AT_DESIGNS: u64 = 40;
+
+#[test]
+#[ignore = "simulation: run by `just sims`"]
+fn the_planner_invariants_hold_at_any_design() {
+    let count = setting("PLAY_DESIGNS").map_or(20, |n| n.parse().unwrap());
+    let (mut movements, mut forced) = (0, 0);
+    for seed in seeds().start..seeds().start + count {
+        let design = designs::random(seed);
+        let mut session = Session::new(SessionOptions {
+            seed,
+            site: design.into(),
+            surprises: SurpriseLevel::Occasional,
+            ..SessionOptions::default()
+        });
+        let runway = session.scene().runways[0].name.clone();
+        let code = design.code();
+        let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            play_through(&mut session, |session, at| {
+                if at == 90 * MS_PER_MINUTE {
+                    assert!(session.close_runway(&runway, 30).accepted);
+                }
+            });
+        }));
+        assert!(played.is_ok(), "seed {seed} at {code}");
+        assert_eq!(
+            session.airport().stats().rejected,
+            0,
+            "seed {seed} at {code}"
+        );
+        let here = (
+            session.planner().movements(),
+            session.planner().forced_blends(),
+        );
+        if setting("PLAY_MOTION_VERBOSE").is_some() {
+            eprintln!("seed {seed} {code}: {} forced in {}", here.1, here.0);
+        }
+        movements += here.0;
+        forced += here.1;
+    }
+    eprintln!("{count} designs: {forced} forced blends in {movements} movements");
+    assert!(forced * 1_000 < movements * MOST_FORCED_AT_DESIGNS);
 }

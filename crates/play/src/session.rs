@@ -18,6 +18,7 @@ use crate::motion::{FrameColumns, Planner, RosterEntry};
 use crate::plans::{Planning, REVIEW_MS};
 use crate::preset::Preset;
 use crate::scene::Scene;
+use crate::site::Site;
 use crate::stats::{History, SAMPLE_MS, Stats, Tally};
 use crate::stops::with_stop;
 use crate::surprise::{
@@ -79,7 +80,7 @@ pub struct SessionOptions {
     /// Seeds the traffic, the surprises and the motion.
     pub seed: u64,
     /// The airport.
-    pub preset: Preset,
+    pub site: Site,
     /// How busy it is.
     pub traffic: TrafficLevel,
     /// Whether traffic follows the day's peaks.
@@ -94,7 +95,7 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             seed: 1,
-            preset: Preset::ParallelsAndCrossing,
+            site: Site::Preset(Preset::ParallelsAndCrossing),
             traffic: TrafficLevel::Normal,
             rush_hours: true,
             surprises: SurpriseLevel::Occasional,
@@ -212,9 +213,9 @@ impl Session {
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn new(options: SessionOptions) -> Self {
-        let (config, scene) = options.preset.open();
-        let operations = options.preset.operations();
-        let demand = Demand::at(options.preset, &config, options.traffic);
+        let (config, scene) = options.site.open();
+        let operations = options.site.operations();
+        let demand = Demand::at(options.site, &config, options.traffic);
         let airport = Airport::new(config).expect("presets are valid");
         let planner = Planner::new(scene, det::mix(options.seed, TAG_SCENE), &airport);
         let airfield = Airfield::of(&airport.snapshot(), WeatherEnds::default());
@@ -350,7 +351,7 @@ impl Session {
     /// # Panics
     /// Never, unless a check on its own state fails, which would be a bug here.
     pub fn skip_to_opening(&mut self) {
-        let opening = self.options.preset.opening_minutes();
+        let opening = self.options.site.opening_minutes();
         self.skip(opening.saturating_sub(self.minutes_played()));
         assert!(
             self.minutes_played() >= opening,

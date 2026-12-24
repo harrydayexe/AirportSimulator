@@ -42,7 +42,7 @@ fn in_metres(point: Point) -> At {
 /// The settings of the real airport laid out as `layout` and run as
 /// `operations`, but for its taxi table, which needs the scene. Each terminal
 /// is at the middle of its stands.
-fn real_config(layout: &AirportData<'_>, operations: &Operations) -> AirportConfig {
+pub(crate) fn real_config(layout: &AirportData<'_>, operations: &Operations) -> AirportConfig {
     assert_eq!(layout.code, operations.code, "real_config: two airports");
     let runways = layout
         .runways
@@ -86,6 +86,26 @@ fn real_config(layout: &AirportData<'_>, operations: &Operations) -> AirportConf
     assert!(!ground.terminals.is_empty(), "real_config: no terminals");
     config.ground = Some(ground);
     config
+}
+
+/// Lets a plane that lands after a mayday stop on the runway, which is then
+/// inspected.
+pub(crate) fn set_mayday_stops(config: &mut AirportConfig) {
+    config.max_mayday_stop_ms = LONGEST_STOP_MS;
+    config.mayday_inspection_ms = MAYDAY_INSPECTION_MS;
+}
+
+/// `config` with how far planes taxi in `scene`, if its taxiways say, and
+/// the scene.
+pub(crate) fn measured(mut config: AirportConfig, scene: Scene) -> (AirportConfig, Scene) {
+    let ground = config
+        .ground
+        .as_mut()
+        .expect("an airport to play has gates");
+    ground.taxi = scene.field().map(|field| field.distances(&scene.ends));
+    let checked = config.validate();
+    assert!(checked.is_ok(), "measured: no airport: {checked:?}");
+    (config, scene)
 }
 
 /// An airport laid out on the ground, with gates, ready to play.
@@ -214,18 +234,12 @@ impl Preset {
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn open(self) -> (AirportConfig, Scene) {
-        let mut config = self.settings();
+        let config = self.settings();
         let scene = Scene::laid_out(self, &config);
-        let ground = config.ground.as_mut().expect("a preset has gates");
-        ground.taxi = scene.field().map(|field| field.distances(&scene.ends));
+        let (config, scene) = measured(config, scene);
         assert!(
-            ground.taxi.is_some() == self.row().is_some(),
+            config.ground.as_ref().is_some_and(|g| g.taxi.is_some()) == self.row().is_some(),
             "open: {self:?} measured by the wrong rule"
-        );
-        assert!(
-            config.validate().is_ok(),
-            "open: {self:?} is no airport: {:?}",
-            config.validate()
         );
         (config, scene)
     }
@@ -274,8 +288,7 @@ impl Preset {
                 real_config(LAYOUTS[row], &OPERATIONS[row])
             }
         };
-        config.max_mayday_stop_ms = LONGEST_STOP_MS;
-        config.mayday_inspection_ms = MAYDAY_INSPECTION_MS;
+        set_mayday_stops(&mut config);
         assert!(
             config.ground.is_some() && config.runways.iter().all(|r| r.centre_m.is_some()),
             "preset {self:?} has no gates or an unplaced runway"

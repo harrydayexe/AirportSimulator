@@ -152,7 +152,7 @@ fn session_options(seed: u64, options: &PlayOptions, fallback: Preset) -> Sessio
     let defaults = SessionOptions::default();
     SessionOptions {
         seed,
-        preset: options.preset.unwrap_or(fallback),
+        site: options.preset.unwrap_or(fallback).into(),
         traffic: options.traffic.unwrap_or(defaults.traffic),
         surprises: options.surprises.unwrap_or(defaults.surprises),
         ..defaults
@@ -185,6 +185,7 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
         let presets = options.airports.presets();
         let turn = seed % u64::try_from(presets.len()).expect("a few presets");
         let fallback = presets[usize::try_from(turn).expect("a few presets")];
+        let preset = options.preset.unwrap_or(fallback);
         let session_options = session_options(seed, options, fallback);
         let outcome = unless_stopped(|| {
             let mut session = Session::new(session_options);
@@ -207,15 +208,14 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
             Err(message) => Some(format!("stopped by an assertion in the code: {message}")),
         };
         if let Some(message) = failure {
-            let preset = name(&session_options.preset);
-            let mut text = format!("seed {seed} failed ({preset}): {message}\n");
+            let mut text = format!("seed {seed} failed ({}): {message}\n", name(&preset));
             if seed > first {
                 let _ = writeln!(text, "seeds {first} to {} passed before it", seed - 1);
             }
             let _ = writeln!(
                 text,
                 "\nreplay it: cargo run --release -p airport-sim --features paranoid -- {}",
-                replay_args(seed, session_options.preset, hours, options)
+                replay_args(seed, preset, hours, options)
             );
             return Printed {
                 text,

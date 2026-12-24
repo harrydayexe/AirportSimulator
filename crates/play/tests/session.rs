@@ -18,7 +18,7 @@ use play::track::Phase;
 fn options(seed: u64, preset: Preset, surprises: SurpriseLevel) -> SessionOptions {
     SessionOptions {
         seed,
-        preset,
+        site: preset.into(),
         surprises,
         ..SessionOptions::default()
     }

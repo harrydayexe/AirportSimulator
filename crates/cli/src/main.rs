@@ -1329,7 +1329,7 @@ mod tests {
         let summary: serde_json::Value = serde_json::from_str(&first.text).unwrap();
         assert_eq!(summary["end_ms"], 7_200_000);
         assert_eq!(summary["frames"].as_array().unwrap().len(), 4);
-        assert_eq!(summary["options"]["preset"], "single_runway");
+        assert_eq!(summary["options"]["site"]["preset"], "single_runway");
         assert_eq!(summary["rejected"], 0);
         assert!(run(&args(&["play", "--preset", "nowhere"])).is_err());
         assert!(run(&args(&["play", "--hours", "0"])).is_err());

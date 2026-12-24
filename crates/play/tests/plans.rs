@@ -58,7 +58,7 @@ const TABLE: [Row; 22] = [
 
 fn calm_day(preset: Preset) -> Session {
     Session::new(SessionOptions {
-        preset,
+        site: preset.into(),
         traffic: TrafficLevel::Quiet,
         surprises: SurpriseLevel::Off,
         ..SessionOptions::default()
@@ -98,7 +98,7 @@ fn assert_uses(session: &Session, lands: &[&str], takes_off: &[&str]) {
         in_use(session),
         [sorted(lands), sorted(takes_off)],
         "{:?} in {:?}",
-        session.options().preset,
+        session.options().site,
         session.snapshot().wind
     );
 }
@@ -161,7 +161,7 @@ fn closing_a_runway_at_gatwick_brings_the_other_into_use_until_it_reopens() {
 fn with_planes_on_approach(preset: Preset, coming: usize) -> Session {
     let mut session = Session::new(SessionOptions {
         seed: 1,
-        preset,
+        site: preset.into(),
         surprises: SurpriseLevel::Off,
         ..SessionOptions::default()
     });
