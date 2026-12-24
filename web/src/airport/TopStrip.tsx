@@ -14,6 +14,7 @@ const SPEEDS: [Speed, string][] = [
 /** The airport, the time, what is happening, the wind, the runways in use and the speed. */
 export function TopStrip({
   name,
+  edit,
   clock,
   airfield,
   speed,
@@ -23,6 +24,8 @@ export function TopStrip({
 }: {
   /** The airport's name, which leads back to the others. */
   name: string | undefined;
+  /** The address where the airport is drawn, if it is one of the user's own. */
+  edit: string | undefined;
   clock: string | undefined;
   airfield: PlainAirfield | undefined;
   speed: Speed;
@@ -37,6 +40,11 @@ export function TopStrip({
       {name && (
         <a className="airport-name" href="#airport" title="Choose another airport">
           {name}
+        </a>
+      )}
+      {edit && (
+        <a className="edit" href={edit}>
+          Edit
         </a>
       )}
       <strong className="clock">{clock ?? "--:--"}</strong>

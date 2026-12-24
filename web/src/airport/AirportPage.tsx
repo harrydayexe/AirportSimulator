@@ -10,7 +10,7 @@ import {
   SurpriseKind,
 } from "../wasm/airport_play_wasm.js";
 import { type Event as PlaneEvent, type PlainAirportCard, type PlainCard, copyCard, copyCatalogue, isTrap, readDesign } from "../live";
-import { airportAt, asksForAirport, designAt } from "../pages";
+import { airportAt, asksForAirport, designAt, drawingAddress } from "../pages";
 import { type Airport, DEFAULT_START, type Live, type Panel, type Start, useSession } from "../useSession";
 import type { View } from "./camera";
 import { AirportPicker, type Chosen } from "./AirportPicker";
@@ -35,7 +35,7 @@ const START: Omit<Start, "airport"> = {
 };
 
 const APP_NAME = "Airport Simulator";
-const DESIGN_NAME = "Your airport";
+const DESIGN_WORDS = { name: "Your airport", opening: "Opening your airport…" };
 
 const VIEWS: [View, string][] = [
   ["airport", "Airport"],
@@ -379,6 +379,7 @@ export function AirportPage({
     <>
       <AirportPicker
         cards={cards}
+        design={design}
         showing={active && cover === "cards"}
         opening={opening}
         last={drawn}
@@ -420,6 +421,7 @@ export function AirportPage({
           <div className="top" data-covers="top">
             <TopStrip
               name={chosen?.name}
+              edit={typeof airport === "string" ? drawingAddress(airport) : undefined}
               clock={panel?.clock}
               airfield={airfield}
               speed={speed}
@@ -518,11 +520,11 @@ export function AirportPage({
   );
 }
 
-/** The airport the address asks to play, if there is one, and its name. */
+/** The airport the address asks to play, if there is one, and its words. */
 function chosenAt(hash: string, cards: readonly PlainAirportCard[], asked: Asked | undefined): Chosen | undefined {
-  if (asked?.playing && asked.design) return { airport: asked.design.code, name: DESIGN_NAME };
+  if (asked?.playing && asked.design) return { airport: asked.design.code, ...DESIGN_WORDS };
   const card = airportAt(hash, cards);
-  return card && { airport: card.preset, name: card.name };
+  return card && { airport: card.preset, name: card.name, opening: `Opening ${card.name}…` };
 }
 
 /** Whether the address asks to play an airport, known or not. */

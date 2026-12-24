@@ -783,6 +783,9 @@ th {
   color: var(--text-primary);
   font-weight: 600;
 }
+.top-strip .edit {
+  color: var(--text-primary);
+}
 .top-strip .use {
   flex: 0 1 auto;
   max-width: 200px;

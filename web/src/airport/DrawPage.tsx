@@ -241,7 +241,7 @@ export function DrawPage({
               <p className="refusal" role="status">
                 {reason}
               </p>
-              {opening && <span className="opening">Opening {opening.name}…</span>}
+              {opening && <span className="opening">{opening.opening}</span>}
             </div>
             <div className="card drawing-panel">
               <section>
@@ -318,7 +318,7 @@ export function DrawPage({
           </div>
         )}
         <p className="visually-hidden" role="status">
-          {opening && `Opening ${opening.name}…`}
+          {opening?.opening}
         </p>
       </div>
     </div>
