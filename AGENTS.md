@@ -6,7 +6,9 @@ all of them run in one Rust program on simulated hosts that share a fake network
 natively for seeded tests and as WebAssembly for the React demo. The full plan is in
 `design/design-proposal.md`; Phase 2 is in `design/phase-2-spec.md` and the airport page in
 `design/phase-3-3-isometric-front-end.md`, tidied up in `design/phase-3-4-tidy-up.md` (what was
-decided while building that is in `design/phase-3-4-notes.md`).
+decided while building that is in `design/phase-3-4-notes.md`). The real airports are in
+`design/phase-4-1-presets.md`, and what was decided while building them in
+`design/phase-4-1-notes.md`.
 
 ## Vocabulary
 
@@ -46,32 +48,49 @@ thin wrapper around `play`. There are two wasm crates: `just wasm` compiles both
 their JS bindings to `web/src/wasm/` (generated, not committed): `airport_sim_wasm`, which
 `web/src/sim.ts` loads, and `airport_play_wasm`, which `web/src/live.ts` loads.
 
-In `play`, a `Scene` is one of two kinds. The three older presets have hand-placed taxi routes;
-`Preset::MidfieldTerminal`, the airport of the `#airport` page, has a `TaxiGraph` (`taxi.rs`) of
-east-west and north-south lanes, and every route on the ground is the shortest way along it.
+A `Preset` is an invented airport (`Preset::INVENTED`, for tests and the debug page) or a real one
+(`Preset::REAL`, the ten of the airport page). A real one is data and nothing else, in `play`'s
+`airports` module, in metres on the airport's own grid: `layouts.rs` says where everything stands,
+`operations.rs` how it is run (runway plans, winds, traffic, surprises), `surroundings.rs` what is
+round it, and `places.rs` works out stands and buildings from the first. To move a building or
+change an airport's day, change its data, not the code.
+
+In `play`, a `Scene` is one of three kinds. The three oldest presets have hand-placed taxi routes;
+`Preset::MidfieldTerminal` has a `TaxiGraph` (`taxi.rs`) of east-west and north-south lanes; and a
+real airport has a `Field` (`field.rs`), whose taxiways are lines at any angle that join where they
+touch or cross. On the last two, every route on the ground is the shortest way along the taxiways.
 Where a landing leaves its runway is worked out in one place, `airport::layout::exit_point`, for
 the airport and the scene alike. Planes waiting to land share one ring round the airport
 (`Scene::ring`), at eight heights, and `approach.rs` plans the way down from it.
-`demand.rs` works out how much traffic an airport can take and which types can use it, `stops.rs`
-how long a plane stands on the runway after a mayday, and `disruptions.rs` keeps the panel's list.
+`demand.rs` gives each airport its traffic: a real one's own day, types and airlines, or as much as an
+invented one can take. `feed.rs` sends it hour by hour. `plans.rs` picks a real airport's runway plan
+for the wind and gives it to the airport as `Command::UseRunways`. `stops.rs` works out how long a
+plane stands on the runway after a mayday, `disruptions.rs` keeps the panel's list, and
+`catalogue.rs` writes the cards the airports are chosen from. `view::Layout` is everything fixed that
+the browser draws; `Scene::of` makes one without measuring how far planes taxi, which only a session
+needs.
 
 The web app only draws. TypeScript calls the wasm methods, stores what they return and turns
 decimetres and tenths of a degree into pixels; it does no geometry, timing or rules of its own,
 and writes no words about what is happening. Anything that works something out belongs in Rust
 (`play`), and TS imports the API's types from the generated bindings rather than writing its own.
 These drawing jobs do belong in TS: the camera and its glides, the shapes of planes and buildings
-and where their shadows fall, picking the plane nearest the pointer, placing labels, and easing
-light, rain and haze.
+and where their shadows fall, scattering houses and trees, picking the plane nearest the pointer,
+placing labels, and easing light, rain and haze.
 
 `web/src/useSession.ts` runs a session and its frame loop for both pages that show one: the
 airport page (`#airport`, the default, in `web/src/airport/`) and the debug page (`#live`,
 `LiveView.tsx`). It hands each frame to the page outside React, and updates React state four times
-a second. In `web/src/airport/`, `scene.ts` is the three.js scene, which knows nothing of React or
-the session; `ground.ts` builds its fixed shapes from the layout, `models.ts` the planes,
-`planes.ts` draws every plane as instances of them, and `camera.ts` moves the view. A page that
+a second. The airport page starts at `AirportPicker.tsx`, where each card links to an airport's own
+address, such as `#airport/lhr` (`pages.ts` reads them); `AirportPage.tsx` pauses its session while
+the picker shows, and starts another only when the address names another airport. In
+`web/src/airport/`, `scene.ts` is the three.js scene, which knows nothing of React or the session;
+`ground.ts` builds its fixed shapes from the layout, `surroundings.ts` the land round the airport,
+`models.ts` the planes, `planes.ts` draws every plane as instances of them, and `camera.ts` moves the
+view. `previews.ts` draws the picker's pictures with the same scene and one renderer. A page that
 isn't showing neither ticks nor draws, and each wasm bundle loads when a page first needs it.
-Keep the scene within 40 draw calls and 100,000 triangles with 110 planes: open `/?debug` to see
-what a frame costs.
+Keep the scene within 40 draw calls and 100,000 triangles with 110 planes, 25,000 of them for the
+land round the airport: open `/?debug` to see what a frame costs.
 
 ## The airport crate
 
@@ -134,8 +153,8 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just wasm-mistakes` | Rebuild only the wasm bindings, with E4's switches; `just wasm` puts the normal ones back |
 | `just run ARGS` | Run the CLI, e.g. `just run demo --seed 7` (`just run` alone prints usage) |
 | `just seeds` | Play 300 seeds under faults at each level in a release build with the `paranoid` scans on (`just seeds 1000 hostile` for others); stops at the first failure and prints the command that replays it |
-| `just play-seeds` | Play 1,000 live sessions of 24 sim hours each (`just play-seeds 300 6` for others) in a release build with the `paranoid` scans on, presets in turn; each must have no request refused and must reach the same fingerprint by the minute and in one stride. `airport-sim play --seed S` prints one session's summary |
-| `just play-motion` | Check the motion invariants M1 to M6 every 250 ms over 1,000 seeds on each preset (`just play-motion 0..50 6` for fewer) |
+| `just play-seeds` | Play 1,000 live sessions of 24 sim hours each (`just play-seeds 300 6` for others, and `just play-seeds 10 3 real` for only the real airports, or `invented`) in a release build with the `paranoid` scans on, presets in turn; each must have no request refused and must reach the same fingerprint by the minute and in one stride. `airport-sim play --seed S --preset heathrow` prints one session's summary |
+| `just play-motion` | Check the motion invariants M1 to M6 every 250 ms over 1,000 seeds on each preset (`just play-motion 0..20 24` for fewer: a seed of all 14 takes minutes of processor time) |
 | `just play-buttons` | Press the airport page's buttons at random over 500 seeds on each preset, 10 sim hours each (`just play-buttons 0..50 6` for fewer), to see that nothing a person does stops the session |
 | `just seeds-overnight` | Play hostile seeds until one fails or you press Ctrl-C |
 | `just seeds-mistake N` | Play seeds with E4's switch N on until one fails or Ctrl-C (`just seeds-mistake 3 rough 1000` starts at seed 1000); prints the failing seed, how to replay it, and what to type into `just dev-mistakes`. With 3 replicas the first few seeds catch 1, 2, 3, 5 and 9; an assertion stops 10; 7 needs `--replicas 5`; 4, 6 and 8 need the steered runs of `cargo test -p host --test mistakes switch_N -- --ignored` |

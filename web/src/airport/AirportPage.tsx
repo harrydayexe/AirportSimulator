@@ -34,6 +34,8 @@ const START: Omit<Start, "preset"> = {
   underWay: true,
 };
 
+const APP_NAME = "Airport Simulator";
+
 const VIEWS: [View, string][] = [
   ["airport", "Airport"],
   ["gates", "Gates"],
@@ -110,6 +112,8 @@ export function AirportPage({
   /** Why the scene can't be drawn, if it can't. */
   const [blind, setBlind] = useState<string | undefined>();
   const [cost, setCost] = useState("");
+  /** How far clockwise from the top of the picture north is, in degrees. */
+  const [north, setNorth] = useState<number | undefined>();
   const framesRef = useRef({ count: 0, sinceMs: performance.now() });
   const [panelOpen, setPanelOpen] = useState(() => window.matchMedia(WIDE_ENOUGH).matches);
 
@@ -254,6 +258,7 @@ export function AirportPage({
     setBlind(undefined);
     if (live.current) scene.setAirfield(live.current.airfield);
     sceneRef.current = scene;
+    setNorth(scene.slantOf(0));
     const fit = () => {
       scene.setInsets(insetsOf(root));
       scene.resize();
@@ -277,6 +282,10 @@ export function AirportPage({
   useEffect(() => {
     if (airfield) sceneRef.current?.setAirfield(airfield);
   }, [airfield]);
+
+  useEffect(() => {
+    document.title = chosen ? `${chosen.name}, ${APP_NAME}` : APP_NAME;
+  }, [chosen]);
 
   useEffect(() => {
     if (message === undefined) return;
@@ -377,7 +386,14 @@ export function AirportPage({
         <Labels labels={labels} ref={labelsRef} />
         <div className="overlay">
           <div className="top" data-covers="top">
-            <TopStrip clock={panel?.clock} airfield={airfield} speed={speed} onSpeed={changeSpeed} onPause={togglePause}>
+            <TopStrip
+              name={chosen?.name}
+              clock={panel?.clock}
+              airfield={airfield}
+              speed={speed}
+              onSpeed={changeSpeed}
+              onPause={togglePause}
+            >
               <div className="buttons" role="group" aria-label="View">
                 {VIEWS.map(([view, label]) => (
                   <button key={view} type="button" onClick={() => sceneRef.current?.setView(view)}>
@@ -454,6 +470,7 @@ export function AirportPage({
               <PlaneCard id={selected} card={card} command={command} onClose={() => select(undefined, undefined)} />
             )}
           </div>
+          {north !== undefined && blind === undefined && <North slant={north} />}
           <div className="side" data-covers="right">
             {panelOpen && panel && <SidePanel panel={panel} history={history} />}
           </div>
@@ -467,6 +484,18 @@ export function AirportPage({
         </p>
       </div>
     </>
+  );
+}
+
+/** An arrow to the north, because the picture is turned to suit the runways. */
+function North({ slant }: { slant: number }) {
+  return (
+    <div className="north" role="img" aria-label="An arrow to the north">
+      <svg viewBox="0 0 16 16" width="22" height="22" aria-hidden="true" style={{ transform: `rotate(${slant}deg)` }}>
+        <path d="M8 1l5 13-5-3-5 3z" fill="currentColor" />
+      </svg>
+      N
+    </div>
   );
 }
 
