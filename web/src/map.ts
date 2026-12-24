@@ -29,6 +29,7 @@ export const PHASE_COLOURS = [
   "#c4448f", // TakeOffRoll
   "#8f4fc4", // Climb
   "#5a5a5a", // Diverting
+  "#a02020", // Stopped
 ];
 
 /** What the map draws. */

@@ -171,6 +171,7 @@ pub fn demo(seed: u64, hours: u32, arrivals_per_hour: u32, departures_per_hour: 
             command: Command::DeclareEmergency {
                 flight: flight.clone(),
                 kind: Emergency::Mayday,
+                stops_ms: 0,
             },
         }),
         _ => None,

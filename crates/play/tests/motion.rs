@@ -487,6 +487,7 @@ fn a_mayday_is_flagged_until_the_plane_parks_and_not_after() {
         &Command::DeclareEmergency {
             flight: "BAW1".into(),
             kind: Emergency::Mayday,
+            stops_ms: 0,
         },
     );
     rig.planner.take_roster();
@@ -542,6 +543,7 @@ fn a_departures_pan_pan_lasts_until_it_leaves_the_scene() {
         &Command::DeclareEmergency {
             flight: "EZY1".into(),
             kind: Emergency::PanPan,
+            stops_ms: 0,
         },
     );
     let mut t = 120_000;

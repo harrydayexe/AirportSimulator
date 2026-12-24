@@ -370,6 +370,7 @@ impl Airport {
             ready_ms: leaves_ms,
             seq,
             emergency: None,
+            stops_ms: 0,
             route: Route::Any,
             due_ms: onward.earliest_ms,
             onward: None,

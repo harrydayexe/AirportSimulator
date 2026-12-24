@@ -6,7 +6,7 @@ use airport::state::RunwaySnapshot;
 use airport::{Ms, Snapshot};
 use serde::{Deserialize, Serialize};
 
-use crate::describe::hour_and_minute;
+use crate::describe::{hour_and_minute, stopped_on};
 use crate::events::seconds;
 use crate::scene::{Bounds, BuildingKind, Scene};
 use crate::surprise::storming;
@@ -385,7 +385,8 @@ fn until(ms: Option<Ms>) -> String {
 }
 
 /// Why nothing can use `runway` at `now` and until when, in words, if
-/// nothing can.
+/// nothing can. Nobody knows when an inspection will end while the plane it
+/// waits for is still on the runway.
 fn runway_notice(runway: &RunwaySnapshot, now: Ms) -> Option<String> {
     assert!(!runway.name.is_empty(), "runway_notice: no name");
     if !runway.closures.is_empty() {
@@ -395,11 +396,14 @@ fn runway_notice(runway: &RunwaySnapshot, now: Ms) -> Option<String> {
             until(runway.reopens_ms)
         ));
     }
+    if let Some(standing) = &runway.standing {
+        return Some(stopped_on(&standing.flight, &standing.runway));
+    }
     let ends = runway.inspection_until_ms.filter(|&t| t > now)?;
     Some(format!(
         "{} being inspected{}",
         runway.name,
-        until(Some(ends))
+        until((!runway.inspection_waits).then_some(ends))
     ))
 }
 
@@ -504,7 +508,7 @@ fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use airport::Airport;
-    use airport::command::Command;
+    use airport::command::{Command, Emergency};
 
     use super::*;
     use crate::preset::Preset;
@@ -555,6 +559,47 @@ mod tests {
             then(stop(Reason::Storm, StopScope::All)),
             "Thunderstorm: all movements stopped until 09:40"
         );
+    }
+
+    #[test]
+    fn a_plane_standing_on_a_runway_is_named_and_nobody_says_until_when() {
+        // An A320 lands on 09L at 0, comes to a stop 68.4 s later and
+        // stands for ten minutes, until 668.4 s. The inspection then takes
+        // five, until 06:16:08.
+        let mut airport = airport();
+        for command in [
+            Command::RequestLanding {
+                flight: "BAW12".to_owned(),
+                aircraft: "A320".to_owned(),
+                earliest_ms: 0,
+                onward: None,
+                hold_ms: None,
+            },
+            Command::DeclareEmergency {
+                flight: "BAW12".to_owned(),
+                kind: Emergency::Mayday,
+                stops_ms: 600_000,
+            },
+        ] {
+            let _ = airport.apply(&command);
+        }
+        let mut at = |now_ms| {
+            let _ = airport.apply(&Command::AdvanceTime { now_ms });
+            let airfield = Airfield::of(&airport.snapshot(), WeatherEnds::default());
+            let runway = &airfield.runways[0];
+            assert_eq!(airfield.headline, runway.notice, "at {now_ms}");
+            assert!(runway.inspection_until_s.is_some(), "at {now_ms}");
+            airfield.headline
+        };
+        let stopped = "BAW12 stopped on 09L, emergency services attending";
+        assert_eq!(at(1_000), "09L/27R being inspected");
+        assert_eq!(at(69_000), stopped);
+        assert_eq!(at(668_000), stopped);
+        assert_eq!(at(669_000), "09L/27R being inspected until 06:16");
+        let _ = airport.apply(&Command::AdvanceTime { now_ms: 969_000 });
+        let after = Airfield::of(&airport.snapshot(), WeatherEnds::default());
+        assert_eq!(after.headline, "Normal operations");
+        assert_eq!(after.runways[0].inspection_until_s, None);
     }
 
     #[test]

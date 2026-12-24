@@ -1,9 +1,13 @@
 //! The airports a session can be played at.
 
-use airport::{AirportConfig, GroundConfig, RunwayConfig};
+use airport::{AirportConfig, GroundConfig, MS_PER_MINUTE, Ms, RunwayConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::midfield::GATES;
+use crate::stops::LONGEST_STOP_MS;
+
+/// How long a runway is inspected for after a mayday landing.
+const MAYDAY_INSPECTION_MS: Ms = 5 * MS_PER_MINUTE;
 
 /// How far down its runways the midfield airport's jets turn off, as a
 /// percentage of the runway's length.
@@ -49,7 +53,7 @@ impl Preset {
     /// here.
     #[must_use]
     pub fn config(self) -> AirportConfig {
-        let config = match self {
+        let mut config = match self {
             Self::ParallelsAndCrossing => AirportConfig::demo_with_ground(),
             Self::SingleRunway => {
                 let mut config = AirportConfig::new(
@@ -87,6 +91,8 @@ impl Preset {
                 config
             }
         };
+        config.max_mayday_stop_ms = LONGEST_STOP_MS;
+        config.mayday_inspection_ms = MAYDAY_INSPECTION_MS;
         assert!(
             config.ground.is_some() && config.runways.iter().all(|r| r.centre_m.is_some()),
             "preset {self:?} has no gates or an unplaced runway"

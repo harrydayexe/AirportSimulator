@@ -148,6 +148,8 @@ mirror! {
         Climb = 13,
         /// Flying away to another airport.
         Diverting = 14,
+        /// Standing on the runway after a mayday landing.
+        Stopped = 15,
     }
 }
 

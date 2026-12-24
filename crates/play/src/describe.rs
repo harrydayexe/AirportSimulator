@@ -39,6 +39,18 @@ pub fn hour_and_minute(ms: u64) -> String {
     text.to_owned()
 }
 
+/// What is happening while `flight` stands on the runway after landing on
+/// `end` with a mayday. Nobody there knows when it will move off.
+///
+/// # Panics
+/// If the flight or the runway end has no name.
+#[must_use]
+pub fn stopped_on(flight: &str, end: &str) -> String {
+    assert!(!flight.is_empty(), "stopped_on: no flight");
+    assert!(!end.is_empty(), "stopped_on: {flight} on no runway");
+    format!("{flight} stopped on {end}, emergency services attending")
+}
+
 /// The name of an emergency, as a sentence starts with it.
 #[must_use]
 pub fn emergency_name(kind: Emergency) -> &'static str {

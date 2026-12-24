@@ -485,6 +485,7 @@ mod tests {
         let declare = |flight: &str, kind| Command::DeclareEmergency {
             flight: flight.to_owned(),
             kind,
+            stops_ms: 0,
         };
         rig.send(&landing("BAW1", "A320"));
         rig.send(&landing("BAW2", "A388"));

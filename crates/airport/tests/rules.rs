@@ -71,6 +71,16 @@ fn emergency(flight: &str, kind: Emergency) -> Command {
     Command::DeclareEmergency {
         flight: flight.into(),
         kind,
+        stops_ms: 0,
+    }
+}
+
+/// A mayday that will stand on its runway for `stops_ms`.
+fn mayday_stopping(flight: &str, stops_ms: Ms) -> Command {
+    Command::DeclareEmergency {
+        flight: flight.into(),
+        kind: Emergency::Mayday,
+        stops_ms,
     }
 }
 
@@ -2520,10 +2530,7 @@ fn a_diverted_arrival_cancels_its_onward_flight() {
         ],
     );
     // A2 has not pushed back, so no emergency can be declared for it.
-    let out = a.apply(&Command::DeclareEmergency {
-        flight: "A2".into(),
-        kind: Emergency::Mayday,
-    });
+    let out = a.apply(&emergency("A2", Emergency::Mayday));
     assert!(matches!(
         &out[..],
         [Output::Rejected {
@@ -3567,4 +3574,181 @@ fn an_exit_or_a_detour_outside_its_limits_is_refused() {
     let mut config = far_exit();
     config.ground.as_mut().unwrap().detour_m = 20_001;
     assert!(config.validate().is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3-4, T6: maydays that stop on the runway.
+
+/// `config` with maydays allowed to stand on a runway for 15 minutes.
+fn stopping(mut config: AirportConfig) -> Airport {
+    config.max_mayday_stop_ms = 15 * MS_PER_MINUTE;
+    Airport::new(config).unwrap()
+}
+
+#[test]
+fn a_mayday_that_stops_keeps_the_runway_until_it_moves_off() {
+    let mut a = stopping(AirportConfig::single_runway());
+    send(
+        &mut a,
+        &[
+            land("NEXT", "A320", 0),
+            land("MAYDAY", "A320", 0),
+            mayday_stopping("MAYDAY", 10 * MS_PER_MINUTE),
+        ],
+    );
+    let standing = |a: &Airport| {
+        let runway = a.snapshot().runways[0].clone();
+        assert!(runway.inspection_until_ms.is_some());
+        assert_eq!(runway.inspection_waits, a.now_ms() < 650_000);
+        runway.standing.map(|s| (s.flight, s.runway))
+    };
+    let stopped = Some(("MAYDAY".to_owned(), "09".to_owned()));
+    // It lands at 0, comes to a stop at 50 s, and stands there for ten
+    // minutes, until 650 s. The 15 minute inspection then runs to 1 550 s,
+    // when the arrival behind it lands.
+    let mut out = advance(&mut a, 49_000, 1_000);
+    assert_eq!(standing(&a), None);
+    out.extend(advance(&mut a, 50_000, 1_000));
+    assert_eq!(standing(&a), stopped);
+    out.extend(advance(&mut a, 649_000, 1_000));
+    assert_eq!(standing(&a), stopped);
+    out.extend(advance(&mut a, 650_000, 1_000));
+    assert_eq!(standing(&a), None);
+    out.extend(advance(&mut a, MS_PER_HOUR, 1_000));
+    assert!(out.contains(&Output::Landed {
+        flight: "MAYDAY".into(),
+        aircraft: "A320".into(),
+        runway: "09".into(),
+        at_ms: 0,
+        vacated_ms: 650_000,
+        stopped_ms: 600_000,
+        delay_ms: 0,
+        emergency: Some(Emergency::Mayday),
+    }));
+    assert!(out.contains(&Output::RunwayInspection {
+        runway: "09/27".into(),
+        from_ms: 650_000,
+        until_ms: 1_550_000
+    }));
+    assert_eq!(
+        movements(&out),
+        [("MAYDAY", "09", 0), ("NEXT", "09", 1_550_000)]
+    );
+}
+
+#[test]
+fn a_landing_behind_a_mayday_that_stops_goes_around() {
+    // A is due at 300 000 and B at 378 833, with no inspection to follow.
+    // A stands on the runway from 350 000 to 950 000, which covers B. B
+    // goes round, and can land again at 250 000 + 720 000 = 970 000.
+    let mut config = AirportConfig::single_runway();
+    config.mayday_inspection_ms = 0;
+    let mut a = stopping(config);
+    send(
+        &mut a,
+        &[land("A", "A320", 300_000), land("B", "A320", 300_000)],
+    );
+    advance(&mut a, 250_000, 1_000);
+    assert_eq!(a.approach_count(), 2);
+    let out = send(&mut a, &[mayday_stopping("A", 10 * MS_PER_MINUTE)]);
+    assert_eq!(went_around(&out), [("B", GoAroundReason::Inspection)]);
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(
+        movements(&out),
+        [("A", "09", 300_000), ("B", "09", 970_000)]
+    );
+}
+
+#[test]
+fn a_crossing_runway_waits_for_a_mayday_that_stops() {
+    // As in `an_inspection_holds_the_crossing_runway_too`, but M stands on
+    // 27R from 50 s for ten minutes, so the inspection ends at 1 550 s.
+    let mut a = stopping(AirportConfig::demo());
+    send(
+        &mut a,
+        &[
+            wind(270, 10),
+            land("M", "A320", 0),
+            mayday_stopping("M", 10 * MS_PER_MINUTE),
+        ],
+    );
+    let out = advance(&mut a, 1_000, 1_000);
+    assert_eq!(movements(&out), [("M", "27R", 0)]);
+    send(&mut a, &[wind(180, 30), land("E", "E190", 1_000)]);
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(movements(&out), [("E", "18", 1_550_000)]);
+}
+
+#[test]
+fn a_stop_the_airport_does_not_allow_is_refused() {
+    let refused = |a: &mut Airport, command: &Command| {
+        let before = a.snapshot();
+        let out = a.apply(command);
+        assert_eq!(a.snapshot().queue, before.queue);
+        matches!(
+            &out[..],
+            [Output::Rejected {
+                reason: RejectReason::InvalidTime,
+                ..
+            }]
+        )
+    };
+    let mut a = stopping(AirportConfig::single_runway());
+    send(&mut a, &[land("M", "A320", MS_PER_HOUR)]);
+    assert!(refused(
+        &mut a,
+        &mayday_stopping("M", 15 * MS_PER_MINUTE + 1)
+    ));
+    let pan_pan = Command::DeclareEmergency {
+        flight: "M".into(),
+        kind: Emergency::PanPan,
+        stops_ms: 1,
+    };
+    assert!(refused(&mut a, &pan_pan));
+    send(&mut a, &[mayday_stopping("M", 15 * MS_PER_MINUTE)]);
+    // An airport that says nothing about stops allows none.
+    let mut a = single();
+    send(&mut a, &[land("M", "A320", MS_PER_HOUR)]);
+    assert!(refused(&mut a, &mayday_stopping("M", 1)));
+}
+
+#[test]
+fn a_departure_that_declares_never_stops() {
+    let mut a = stopping(AirportConfig::single_runway());
+    send(
+        &mut a,
+        &[
+            depart("D", "A320", 0),
+            mayday_stopping("D", 10 * MS_PER_MINUTE),
+            land("L", "A320", 0),
+        ],
+    );
+    let out = advance(&mut a, MS_PER_HOUR, 1_000);
+    assert_eq!(movements(&out)[0], ("D", "09", 0));
+    assert_eq!(movements(&out)[1].0, "L");
+    assert!(movements(&out)[1].2 < 5 * MS_PER_MINUTE);
+}
+
+#[test]
+fn an_airport_that_allows_stops_changes_nothing_until_a_plane_makes_one() {
+    let play = |mut a: Airport| {
+        let mut out = Vec::new();
+        for i in 0..12 {
+            out.extend(send(&mut a, &[land(&format!("F{i}"), "A320", 0)]));
+        }
+        out.extend(send(&mut a, &[emergency("F9", Emergency::Mayday)]));
+        out.extend(advance(&mut a, 2 * MS_PER_HOUR, 1_000));
+        out
+    };
+    assert_eq!(
+        play(single()),
+        play(stopping(AirportConfig::single_runway()))
+    );
+}
+
+#[test]
+fn a_declaration_saved_before_stops_existed_still_reads() {
+    let saved = r#"{"type":"declare_emergency","flight":"M","kind":"mayday"}"#;
+    let read: Command = serde_json::from_str(saved).unwrap();
+    assert_eq!(read, emergency("M", Emergency::Mayday));
 }

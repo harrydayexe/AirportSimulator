@@ -280,6 +280,9 @@ pub const MAX_FILING_AHEAD_MS: Ms = 120 * 3_600_000;
 pub const MAX_EXIT_EXTRA_MS: Ms = 10 * 60_000;
 /// See [`MAX_EXIT_EXTRA_MS`].
 pub const MAX_MAYDAY_INSPECTION_MS: Ms = 24 * 3_600_000;
+/// The longest a mayday landing may be allowed to stand on its runway. See
+/// [`MAX_EXIT_EXTRA_MS`].
+pub const MAX_MAYDAY_STOP_MS: Ms = 3_600_000;
 /// See [`MAX_EXIT_EXTRA_MS`].
 pub const MAX_ARRIVAL_HOLD_MS: Ms = 24 * 3_600_000;
 /// See [`MAX_EXIT_EXTRA_MS`].
@@ -469,6 +472,7 @@ const _: () = {
                 - MAX_FILING_AHEAD_MS
                 - MAX_ARRIVAL_HOLD_MS
                 - MAX_MAYDAY_INSPECTION_MS
+                - MAX_MAYDAY_STOP_MS
                 - MAX_EXIT_EXTRA_MS
                 - MAX_SLOWING_MS
                 - MAX_CLOSURE_MS

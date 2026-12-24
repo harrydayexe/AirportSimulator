@@ -102,7 +102,7 @@ fn check_frame(session: &Session, now: &FrameColumns, second_ago: Option<&FrameC
         let phase = Phase::ALL[usize::from(now.phase[i])];
         if matches!(
             phase,
-            Phase::AtGate | Phase::AtStand | Phase::WaitingForGate
+            Phase::AtGate | Phase::AtStand | Phase::WaitingForGate | Phase::Stopped
         ) {
             assert!(
                 standing.insert((x, y)),
@@ -115,6 +115,7 @@ fn check_frame(session: &Session, now: &FrameColumns, second_ago: Option<&FrameC
                     phase,
                     Phase::Approach
                         | Phase::Rollout
+                        | Phase::Stopped
                         | Phase::TakeOffRoll
                         | Phase::Climb
                         | Phase::HoldingShort

@@ -409,6 +409,7 @@ impl Surprises {
                     commands: vec![Command::DeclareEmergency {
                         flight,
                         kind: emergency,
+                        stops_ms: 0,
                     }],
                 }
             }

@@ -751,9 +751,16 @@ impl Planner {
                 runway,
                 at_ms,
                 vacated_ms,
+                stopped_ms,
                 delay_ms,
                 ..
-            } => self.landed(flight, runway, *at_ms, *vacated_ms, *delay_ms),
+            } => self.landed(
+                flight,
+                runway,
+                *at_ms,
+                (*vacated_ms, *stopped_ms),
+                *delay_ms,
+            ),
             Output::WaitingForGate { flight, at_ms } => self.wait_for_gate(flight, *at_ms),
             Output::GateAssigned {
                 flight,
@@ -800,15 +807,22 @@ impl Planner {
                 }
             }
             Output::ConditionsChanged { surface, at_ms, .. } => {
-                let wet = *surface == Surface::Wet;
-                if wet != self.wet {
-                    self.wet = wet;
-                    for e in 0..self.lines.len() {
-                        self.relay_line(e, *at_ms);
-                    }
-                }
+                self.surface_changed(*surface, *at_ms);
             }
             _ => {}
+        }
+    }
+
+    /// The lines for take-off are laid out again if the runways are now wet,
+    /// or no longer are.
+    fn surface_changed(&mut self, surface: Surface, at: Ms) {
+        assert!(at >= self.now_ms, "surface_changed: at {at}, in the past");
+        let wet = surface == Surface::Wet;
+        if wet != self.wet {
+            self.wet = wet;
+            for e in 0..self.lines.len() {
+                self.relay_line(e, at);
+            }
         }
     }
 
@@ -1117,7 +1131,20 @@ impl Planner {
         );
     }
 
-    fn landed(&mut self, flight: &str, runway: &str, at: Ms, vacated: Ms, delay: Ms) {
+    /// `flight` lands on `runway` at `at` and rolls to its exit. The last
+    /// `stopped` ms until it leaves the runway at `vacated` it stands there.
+    fn landed(
+        &mut self,
+        flight: &str,
+        runway: &str,
+        at: Ms,
+        (vacated, stopped): (Ms, Ms),
+        delay: Ms,
+    ) {
+        assert!(
+            at + stopped < vacated,
+            "landed: {flight} stands on the runway for {stopped} ms from {at} to {vacated}"
+        );
         let Some(e) = self.scene.end_index(runway) else {
             return;
         };
@@ -1140,12 +1167,29 @@ impl Planner {
         track.used_end = Some(e);
         track.end = None;
         track.landing_delay_ms = Some(delay);
+        let profile = if stopped > 0 {
+            Profile::Slowing
+        } else {
+            Profile::Rolling
+        };
+        let halts = vacated - stopped;
         track.push_on_course(Leg::new(
             Phase::Rollout,
             at,
-            Some(vacated),
-            Motion::path(dedup(vec![p0, threshold, exit]), Profile::Rolling, false),
+            Some(halts),
+            Motion::path(dedup(vec![p0, threshold, exit]), profile, false),
         ));
+        if stopped > 0 {
+            track.push(Leg::new(
+                Phase::Stopped,
+                halts,
+                Some(vacated),
+                Motion::Still {
+                    at: exit,
+                    heading_dd: heading,
+                },
+            ));
+        }
         track.push(Leg::new(
             Phase::Rollout,
             vacated,
@@ -1792,7 +1836,13 @@ impl Planner {
                 named
                     || matches!(
                         phase,
-                        Some(Phase::Rollout | Phase::Climb | Phase::TakeOffRoll | Phase::Diverting)
+                        Some(
+                            Phase::Rollout
+                                | Phase::Stopped
+                                | Phase::Climb
+                                | Phase::TakeOffRoll
+                                | Phase::Diverting
+                        )
                     ),
                 "M1: {} ({phase:?}) is not handled by the airport",
                 track.flight
@@ -1858,7 +1908,11 @@ impl Planner {
         for r in self.scene.runways_under(flat(p)) {
             let own = named(r);
             let allowed = match leg.phase {
-                Phase::Rollout | Phase::Approach | Phase::TakeOffRoll | Phase::Climb => on_named,
+                Phase::Rollout
+                | Phase::Stopped
+                | Phase::Approach
+                | Phase::TakeOffRoll
+                | Phase::Climb => on_named,
                 Phase::HoldingShort => own && (moving || track.line_place == Some(0)),
                 Phase::TaxiIn | Phase::TaxiOut | Phase::WaitingForGate => moving,
                 _ => false,

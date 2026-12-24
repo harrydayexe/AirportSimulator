@@ -11,6 +11,7 @@ use play::events::{EventKind, EventLine};
 use play::feed::TrafficLevel;
 use play::motion::FrameColumns;
 use play::session::{CommandResult, MAX_TICK_MS, Session, SessionOptions, Speed};
+use play::stops::stop_ms;
 use play::surprise::{SurpriseKind, SurpriseLevel};
 use play::track::Phase;
 
@@ -716,4 +717,63 @@ fn the_session_lists_its_disruptions_as_they_begin_and_end() {
     for text in ["Fog", "Thunderstorm"] {
         assert!(until(&session, text).starts_with("Lasted "), "{text}");
     }
+}
+
+/// The longest unbroken time from `session`'s now that `flight` is shown
+/// standing on a runway, watched every second until it has moved off to its
+/// gate, and what its card, its runway and the headline said meanwhile.
+fn watch_stop(session: &mut Session, flight: &str) -> Ms {
+    let id = session.planner().id_of(flight).expect("a plane");
+    let end = session.now_ms() + 2 * MS_PER_HOUR;
+    let mut stood = 0;
+    while session.now_ms() < end {
+        session.advance_to(session.now_ms() + 1_000);
+        let track = &session.planner().tracks()[&id];
+        let Some(phase) = track.leg_at(session.now_ms()).map(|leg| leg.phase) else {
+            continue;
+        };
+        if phase == Phase::Stopped {
+            stood += 1_000;
+            let card = session.card(id).expect("a card");
+            let end = card.place.strip_prefix("Runway ").expect("a runway");
+            let words = format!("{flight} stopped on {end}, emergency services attending");
+            assert_eq!(card.doing, words);
+            assert_eq!(session.airfield().headline, words);
+            assert!(session.airfield().runways.iter().any(|r| r.notice == words));
+        } else if stood > 0 || phase == Phase::TaxiIn {
+            assert!(session.airfield().headline.contains("being inspected"));
+            return stood;
+        }
+    }
+    panic!("{flight} never left its runway");
+}
+
+#[test]
+fn a_mayday_stops_for_the_same_time_whoever_declares_it() {
+    let (mut stopped, mut taxied_off) = (0, 0);
+    for seed in 0..6 {
+        let start = || {
+            let mut session =
+                Session::new(options(seed, Preset::MidfieldTerminal, SurpriseLevel::Off));
+            session.advance_to(75 * MS_PER_MINUTE);
+            session.events();
+            session
+        };
+        let mut button = start();
+        assert!(button.trigger(SurpriseKind::Mayday).accepted, "{seed}");
+        let flight = button.events().into_iter().find_map(|e| e.flight);
+        let flight = flight.expect("the mayday names its flight");
+        let stood = watch_stop(&mut button, &flight);
+        assert_eq!(stood, stop_ms(seed, &flight), "seed {seed}: {flight}");
+        let mut card = start();
+        let id = card.planner().id_of(&flight).expect("a plane");
+        assert!(card.declare_emergency(id, Emergency::Mayday).accepted);
+        assert_eq!(watch_stop(&mut card, &flight), stood, "seed {seed}");
+        if stood > 0 {
+            stopped += 1;
+        } else {
+            taxied_off += 1;
+        }
+    }
+    assert!(stopped > 0 && taxied_off > 0, "{stopped}, {taxied_off}");
 }

@@ -178,6 +178,9 @@ fn random_airport(rng: &mut Rng) -> AirportConfig {
         }
     }
     config.mayday_inspection_ms = rng.below(20) * MS_PER_MINUTE;
+    if rng.below(2) == 0 {
+        config.max_mayday_stop_ms = rng.below(30) * MS_PER_MINUTE;
+    }
     config.max_arrival_hold_ms = match rng.below(3) {
         0 => None,
         _ => Some((10 + rng.below(60)) * MS_PER_MINUTE),
@@ -296,23 +299,31 @@ fn disruption(
         8 if !flights.is_empty() => {
             let (flight, filed_ms) = &flights[index(rng, flights.len())];
             let declared_ms = filed_ms + rng.below(40 * MS_PER_MINUTE);
-            let kinds = [Emergency::PanPan, Emergency::Mayday];
+            // Mostly one the airport allows; the longest is a minute over.
+            let longest_ms = airport.max_mayday_stop_ms + MS_PER_MINUTE;
+            let declare = |rng: &mut Rng| {
+                let kind = [Emergency::PanPan, Emergency::Mayday][index(rng, 2)];
+                let stops = kind == Emergency::Mayday || rng.below(8) == 0;
+                Command::DeclareEmergency {
+                    flight: flight.clone(),
+                    kind,
+                    stops_ms: if stops && rng.below(3) != 0 {
+                        rng.below(longest_ms + 1)
+                    } else {
+                        0
+                    },
+                }
+            };
             timed.push(Timed {
                 at_ms: declared_ms,
-                command: Command::DeclareEmergency {
-                    flight: flight.clone(),
-                    kind: kinds[index(rng, 2)],
-                },
+                command: declare(rng),
             });
             // Sometimes declared again: a repeat, an upgrade or a
             // downgrade.
             if rng.below(3) == 0 {
                 timed.push(Timed {
                     at_ms: declared_ms + rng.below(10 * MS_PER_MINUTE),
-                    command: Command::DeclareEmergency {
-                        flight: flight.clone(),
-                        kind: kinds[index(rng, 2)],
-                    },
+                    command: declare(rng),
                 });
             }
             return timed;
@@ -349,6 +360,7 @@ fn refusal(
         1 => Command::DeclareEmergency {
             flight: unknown_name(rng),
             kind: Emergency::Mayday,
+            stops_ms: 0,
         },
         // An onward flight with no gates, its arrival's own identifier,
         // or a time too far ahead.
@@ -637,6 +649,8 @@ struct FlightRecord {
     declared: Option<(Ms, usize)>,
     /// The most serious emergency it has declared.
     emergency: Option<Emergency>,
+    /// How long it stands on the runway if it lands.
+    stops_ms: Ms,
     ended: u32,
 }
 
@@ -1172,6 +1186,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         onward_of: onward_of.clone(),
                         declared: None,
                         emergency: None,
+                        stops_ms: 0,
                         ended: 0,
                     };
                     if !landing
@@ -1228,12 +1243,23 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     if let Some(model) = &mut ground {
                         model.declared(flight);
                     }
-                    let asked = matches!(
-                        command,
-                        Command::DeclareEmergency { flight: f, kind: k } if f == flight && k == kind
-                    );
-                    if !asked && !low_fuel {
+                    let asked = match command {
+                        Command::DeclareEmergency {
+                            flight: f,
+                            kind: k,
+                            stops_ms,
+                        } if f == flight && k == kind => Some(*stops_ms),
+                        _ => None,
+                    };
+                    if asked.is_none() && !low_fuel {
                         fail("an emergency nobody declared", output);
+                    }
+                    let allowed_ms = match kind {
+                        Emergency::Mayday => config.max_mayday_stop_ms,
+                        Emergency::PanPan => 0,
+                    };
+                    if asked.is_some_and(|ms| ms > allowed_ms) {
+                        fail("a stop the airport does not allow", output);
                     }
                     let Some(record) = flights.get_mut(flight.as_str()) else {
                         fail("emergency for an unknown flight", output)
@@ -1245,6 +1271,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         fail("emergency repeated or downgraded", output);
                     }
                     record.emergency = Some(*kind);
+                    record.stops_ms = asked.unwrap_or(0);
                     if record.declared.is_none() {
                         record.declared = Some((*at_ms, step));
                         record.declared_on_approach = record.approach.is_some();
@@ -1547,6 +1574,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     vacated_ms,
                     delay_ms,
                     emergency,
+                    ..
                 }
                 | Output::Departed {
                     flight,
@@ -1610,6 +1638,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     // Nobody moves before they asked, and the delay is
                     // measured from then.
                     let ready_ms = flight_record.ready_ms;
+                    let stops_ms = flight_record.stops_ms;
                     if *at_ms < ready_ms || *delay_ms != at_ms - flight_record.due_ms {
                         fail("moved before it was ready, or wrong delay", output);
                     }
@@ -1731,7 +1760,12 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         };
                         let occupancy = rolling_ms(&config.runways[r], ty)
                             + config.runways[r].exit_extra_ms
-                            + wet;
+                            + wet
+                            + stops_ms;
+                        if !matches!(output, Output::Landed { stopped_ms, .. } if *stopped_ms == stops_ms)
+                        {
+                            fail("stood on the runway for the wrong time", output);
+                        }
                         if *vacated_ms != at_ms + occupancy {
                             fail("wrong arrival occupancy", output);
                         }
@@ -2150,6 +2184,15 @@ fn some_name(rng: &mut Rng, known: &[String]) -> String {
     }
 }
 
+/// An emergency for a flight that may not exist, with any stop at all.
+fn any_emergency(rng: &mut Rng, flights: &[String]) -> Command {
+    Command::DeclareEmergency {
+        flight: some_name(rng, flights),
+        kind: [Emergency::PanPan, Emergency::Mayday][index(rng, 2)],
+        stops_ms: extreme(rng),
+    }
+}
+
 #[test]
 fn no_command_can_crash_the_airport() {
     for seed in seeds() {
@@ -2198,10 +2241,7 @@ fn no_command_can_crash_the_airport() {
                 2 => Command::AdvanceTime {
                     now_ms: extreme(&mut rng),
                 },
-                3 => Command::DeclareEmergency {
-                    flight: some_name(&mut rng, &flights),
-                    kind: [Emergency::PanPan, Emergency::Mayday][index(&mut rng, 2)],
-                },
+                3 => any_emergency(&mut rng, &flights),
                 4 => Command::CloseRunway {
                     runway: some_name(&mut rng, &runway_names),
                     reason,

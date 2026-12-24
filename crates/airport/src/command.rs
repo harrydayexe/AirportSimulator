@@ -176,6 +176,10 @@ pub enum Command {
         flight: String,
         /// How serious the emergency is.
         kind: Emergency,
+        /// How long the plane will stand on the runway if it lands: only
+        /// with a mayday, and at most the airport's `max_mayday_stop_ms`.
+        #[serde(default)]
+        stops_ms: Ms,
     },
     /// A runway is unusable until `reopens_ms`, or until opened again.
     /// `runway` is either end's name (`27L`) or the full name (`09R/27L`).
@@ -274,7 +278,9 @@ pub enum RejectReason {
     /// hold for more than
     /// [`MAX_ARRIVAL_HOLD_MS`](crate::data::MAX_ARRIVAL_HOLD_MS), or a
     /// closure would not end after the clock or would last more than
-    /// [`MAX_CLOSURE_MS`](crate::data::MAX_CLOSURE_MS).
+    /// [`MAX_CLOSURE_MS`](crate::data::MAX_CLOSURE_MS), or a plane would
+    /// stand on its runway for longer than the airport allows or after
+    /// anything but a mayday.
     InvalidTime,
     /// The airport has no terminal with that name.
     UnknownTerminal,
@@ -350,6 +356,10 @@ pub enum Output {
         at_ms: Ms,
         /// When it was clear of the runway.
         vacated_ms: Ms,
+        /// How much of that time it stood on the runway after a mayday,
+        /// just before it was clear.
+        #[serde(default)]
+        stopped_ms: Ms,
         /// How long after its requested time the flight landed.
         delay_ms: Ms,
         /// The emergency it had declared, if any.

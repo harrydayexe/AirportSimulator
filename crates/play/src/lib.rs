@@ -20,6 +20,7 @@ pub mod preset;
 pub mod scene;
 pub mod session;
 pub mod stats;
+pub mod stops;
 pub mod surprise;
 pub mod taxi;
 pub mod track;

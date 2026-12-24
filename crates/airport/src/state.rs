@@ -122,6 +122,9 @@ struct Flight {
     /// declared.
     seq: u64,
     emergency: Option<Emergency>,
+    /// How long it will stand on the runway once it has landed, after a
+    /// mayday.
+    stops_ms: Ms,
     route: Route,
     /// When its delay starts: `asked_ms`, except for an onward departure,
     /// whose delay starts when it would have reached the runway had it
@@ -157,6 +160,8 @@ struct Last {
     aircraft: u16,
     /// A landing on a wet runway, which kept it for longer.
     wet: bool,
+    /// How long a landing stood on the runway.
+    stops_ms: Ms,
 }
 
 impl Last {
@@ -164,8 +169,8 @@ impl Last {
     /// inspection, if it had one, is kept by the runway.
     fn slot(self, kind: Kind) -> Slot {
         assert!(
-            !self.wet || kind == Kind::Arrival,
-            "Last::slot: a take-off kept for longer by a wet runway"
+            (!self.wet && self.stops_ms == 0) || kind == Kind::Arrival,
+            "Last::slot: a take-off kept for longer by a wet runway or a stop"
         );
         Slot {
             at_ms: self.at_ms,
@@ -174,8 +179,19 @@ impl Last {
             inspected: false,
             breakable: false,
             wet: self.wet,
+            stops_ms: self.stops_ms,
         }
     }
+}
+
+/// A plane that stands on its runway after a mayday landing.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Standing {
+    flight: String,
+    /// The runway direction it landed in.
+    end: String,
+    from_ms: Ms,
+    until_ms: Ms,
 }
 
 /// A landing the airport has committed to: the flight is on final approach.
@@ -197,6 +213,8 @@ struct RunwayState {
     high_end: bool,
     /// No movement before this: end of the inspection after a mayday.
     inspection_until_ms: Ms,
+    /// The last plane to stand on it, which may have moved off since.
+    standing: Option<Standing>,
     last_arrival: Option<Last>,
     last_departure: Option<Last>,
     /// Landings committed to this runway, in time order.
@@ -240,6 +258,8 @@ struct Slot {
     breakable: bool,
     /// A landing on a wet runway, which keeps it for longer.
     wet: bool,
+    /// How long a landing stands on the runway after a mayday.
+    stops_ms: Ms,
 }
 
 /// What one `apply` is compared against (A11, A13).
@@ -297,6 +317,7 @@ impl Airport {
                 active: false,
                 high_end: false,
                 inspection_until_ms: 0,
+                standing: None,
                 last_arrival: None,
                 last_departure: None,
                 approaches: Vec::new(),
@@ -388,6 +409,11 @@ impl Airport {
                                 inspected: kind == Kind::Arrival,
                                 breakable: false,
                                 wet,
+                                stops_ms: if kind == Kind::Arrival {
+                                    self.config.max_mayday_stop_ms
+                                } else {
+                                    0
+                                },
                             };
                             let gap = self.pair_gap(r, &slot, c, next, index_of(follow));
                             longest = longest.max(gap);
@@ -511,9 +537,11 @@ impl Airport {
                 (Kind::Departure, None, None),
                 &mut out,
             ),
-            Command::DeclareEmergency { flight, kind } => {
-                self.declare_emergency(flight, *kind, &mut out);
-            }
+            Command::DeclareEmergency {
+                flight,
+                kind,
+                stops_ms,
+            } => self.declare_emergency(flight, (*kind, *stops_ms), &mut out),
             Command::CloseRunway {
                 runway,
                 reason,
@@ -778,6 +806,7 @@ impl Airport {
             ready_ms: asked_ms,
             seq: 0,
             emergency: None,
+            stops_ms: 0,
             route: Route::Any,
             due_ms: asked_ms,
             onward: onward.map(|o| ground::Turnaround {
@@ -875,20 +904,40 @@ impl Airport {
         );
     }
 
-    fn declare_emergency(&mut self, id: &str, kind: Emergency, out: &mut Vec<Output>) {
+    /// Flight `id` declares an emergency of a kind and, for a mayday, how
+    /// long it will stand on the runway if it lands.
+    fn declare_emergency(
+        &mut self,
+        id: &str,
+        (kind, stops_ms): (Emergency, Ms),
+        out: &mut Vec<Output>,
+    ) {
         let next_seq = self.next_seq;
+        let allowed = match kind {
+            Emergency::Mayday => self.config.max_mayday_stop_ms,
+            Emergency::PanPan => 0,
+        };
+        if stops_ms > allowed {
+            return self.reject(id, RejectReason::InvalidTime, out);
+        }
         assert!(self.queue.len() <= self.flights.len(), "A2: declare");
         match self.flights.get(id).copied() {
-            Some(FlightStatus::Queued(key)) => self.declare_queued(id, key, kind, out),
+            Some(FlightStatus::Queued(key)) => self.declare_queued(id, key, (kind, stops_ms), out),
             Some(FlightStatus::Approach(r)) => {
-                self.declare_on_approach(id, usize::from(r), kind, out);
+                self.declare_on_approach(id, usize::from(r), (kind, stops_ms), out);
             }
             _ => self.reject(id, RejectReason::UnknownFlight, out),
         }
         assert!(self.next_seq >= next_seq, "A11: next_seq fell");
     }
 
-    fn declare_queued(&mut self, id: &str, key: QueueKey, kind: Emergency, out: &mut Vec<Output>) {
+    fn declare_queued(
+        &mut self,
+        id: &str,
+        key: QueueKey,
+        (kind, stops_ms): (Emergency, Ms),
+        out: &mut Vec<Output>,
+    ) {
         // A17: `flights` and `queue` always agree (A2).
         let queued = self.queue.len();
         let previous = self
@@ -909,6 +958,7 @@ impl Airport {
             .remove(&key)
             .expect("declare_emergency: key just read is missing");
         flight.emergency = Some(kind);
+        flight.stops_ms = stops_ms;
         let route = flight.route;
         // A18
         assert!(
@@ -939,10 +989,16 @@ impl Airport {
         }
     }
 
-    /// A flight on approach keeps its slot. A mayday is followed by an
-    /// inspection, so any landing behind it that the inspection would cover
-    /// goes around.
-    fn declare_on_approach(&mut self, id: &str, r: usize, kind: Emergency, out: &mut Vec<Output>) {
+    /// A flight on approach keeps its slot. A mayday may stand on the runway
+    /// and is followed by an inspection, so any landing behind it that these
+    /// would cover goes around.
+    fn declare_on_approach(
+        &mut self,
+        id: &str,
+        r: usize,
+        (kind, stops_ms): (Emergency, Ms),
+        out: &mut Vec<Output>,
+    ) {
         assert!(r < self.runways.len(), "declare_on_approach: runway {r}");
         let i = self.runways[r]
             .approaches
@@ -957,6 +1013,7 @@ impl Airport {
         self.next_seq += 1;
         let approach = &mut self.runways[r].approaches[i];
         approach.flight.emergency = Some(kind);
+        approach.flight.stops_ms = stops_ms;
         approach.flight.seq = seq;
         let leader = self.approach_slot(&self.runways[r].approaches[i]);
         // A38
@@ -1277,7 +1334,8 @@ impl Airport {
 
     /// How long the landing `lead` occupies runway `r`: what its wake class
     /// takes or, if it is a jet that rolls on to a jet exit, the time to
-    /// slow down over that distance if that is longer.
+    /// slow down over that distance if that is longer, and then the time it
+    /// stands there after a mayday.
     fn landing_occupancy_ms(&self, r: usize, lead: &Slot) -> Ms {
         assert!(
             r < self.config.runways.len(),
@@ -1296,10 +1354,10 @@ impl Airport {
             usual
         };
         let wet = if lead.wet { WET_EXTRA_OCCUPANCY_MS } else { 0 };
-        let ms = rolling + runway.exit_extra_ms + wet;
+        let ms = rolling + runway.exit_extra_ms + wet + lead.stops_ms;
         // A52
         assert!(
-            ms >= usual + wet,
+            ms >= usual + wet + lead.stops_ms,
             "landing_occupancy_ms: {ms} ms on runway {r}"
         );
         ms
@@ -1853,6 +1911,11 @@ impl Airport {
             inspected: flight.kind == Kind::Arrival && flight.emergency == Some(Emergency::Mayday),
             breakable: false,
             wet: flight.kind == Kind::Arrival && self.surface == Surface::Wet,
+            stops_ms: if flight.kind == Kind::Arrival {
+                flight.stops_ms
+            } else {
+                0
+            },
         }
     }
 
@@ -2282,6 +2345,49 @@ impl Airport {
         }
     }
 
+    /// `flight` has just landed on runway `r` with a mayday, and leaves it
+    /// at `vacated_ms`: it stands there until then for as long as it is to,
+    /// and the inspection follows.
+    fn shut_after_mayday(
+        &mut self,
+        flight: &Flight,
+        (r, high_end): (usize, bool),
+        vacated_ms: Ms,
+        out: &mut Vec<Output>,
+    ) {
+        let id = &flight.id;
+        assert!(r < self.runways.len(), "shut_after_mayday: runway {r}");
+        if flight.stops_ms > 0 {
+            // A53
+            assert!(
+                flight.stops_ms <= self.config.max_mayday_stop_ms && flight.stops_ms < vacated_ms,
+                "shut_after_mayday: {id} stands on the runway for {} ms",
+                flight.stops_ms
+            );
+            self.runways[r].standing = Some(Standing {
+                flight: id.clone(),
+                end: self.end_name_of(r, high_end).to_owned(),
+                from_ms: vacated_ms - flight.stops_ms,
+                until_ms: vacated_ms,
+            });
+        }
+        let inspection = self.config.mayday_inspection_ms;
+        if inspection > 0 {
+            let until_ms = vacated_ms + inspection;
+            // A31
+            assert!(
+                until_ms > self.runways[r].inspection_until_ms && until_ms > vacated_ms,
+                "shut_after_mayday: inspection after {id} does not extend the last one"
+            );
+            self.runways[r].inspection_until_ms = until_ms;
+            out.push(Output::RunwayInspection {
+                runway: self.config.runways[r].name(),
+                from_ms: vacated_ms,
+                until_ms,
+            });
+        }
+    }
+
     /// Records the movement of `flight` on runway `r` at `at_ms`.
     fn perform(
         &mut self,
@@ -2322,15 +2428,16 @@ impl Airport {
                 .all(|l| l.at_ms <= at_ms),
             "perform: {id} before an earlier movement on runway {r}"
         );
-        let wet = flight.kind == Kind::Arrival && self.surface == Surface::Wet;
+        let slot = self.slot_of(flight, at_ms);
         let last = Last {
             at_ms,
             aircraft: flight.aircraft,
-            wet,
+            wet: slot.wet,
+            stops_ms: slot.stops_ms,
         };
         match flight.kind {
             Kind::Arrival => {
-                let vacated_ms = at_ms + self.landing_occupancy_ms(r, &last.slot(flight.kind));
+                let vacated_ms = at_ms + self.landing_occupancy_ms(r, &slot);
                 assert!(vacated_ms > at_ms, "perform: {id} vacates before it lands");
                 self.runways[r].last_arrival = Some(last);
                 let previous = self.flights.insert(flight.id.clone(), FlightStatus::Landed);
@@ -2352,23 +2459,12 @@ impl Airport {
                     runway,
                     at_ms,
                     vacated_ms,
+                    stopped_ms: slot.stops_ms,
                     delay_ms,
                     emergency: flight.emergency,
                 });
-                let inspection = self.config.mayday_inspection_ms;
-                if flight.emergency == Some(Emergency::Mayday) && inspection > 0 {
-                    let until_ms = vacated_ms + inspection;
-                    // A31
-                    assert!(
-                        until_ms > self.runways[r].inspection_until_ms && until_ms > vacated_ms,
-                        "perform: inspection after {id} does not extend the last one"
-                    );
-                    self.runways[r].inspection_until_ms = until_ms;
-                    out.push(Output::RunwayInspection {
-                        runway: self.config.runways[r].name(),
-                        from_ms: vacated_ms,
-                        until_ms,
-                    });
+                if flight.emergency == Some(Emergency::Mayday) {
+                    self.shut_after_mayday(flight, (r, high_end), vacated_ms, out);
                 }
             }
             Kind::Departure => {
@@ -2463,6 +2559,19 @@ impl Airport {
                         reopens_ms: runway.closures.values().copied().max(),
                         inspection_until_ms: (runway.inspection_until_ms > self.now_ms)
                             .then_some(runway.inspection_until_ms),
+                        inspection_waits: runway.inspection_until_ms > self.now_ms
+                            && runway.last_arrival.is_some_and(|l| {
+                                let slot = l.slot(Kind::Arrival);
+                                self.now_ms < l.at_ms + self.landing_occupancy_ms(r, &slot)
+                            }),
+                        standing: runway
+                            .standing
+                            .as_ref()
+                            .filter(|s| s.from_ms <= self.now_ms && self.now_ms < s.until_ms)
+                            .map(|s| StandingSnapshot {
+                                flight: s.flight.clone(),
+                                runway: s.end.clone(),
+                            }),
                         mode: runway.mode,
                         approaches: runway
                             .approaches
@@ -2973,10 +3082,26 @@ pub struct RunwaySnapshot {
     pub reopens_ms: Option<Ms>,
     /// End of a mayday inspection still under way, if any.
     pub inspection_until_ms: Option<Ms>,
+    /// Whether the plane that is to be followed by that inspection is still
+    /// on the runway.
+    #[serde(default)]
+    pub inspection_waits: bool,
+    /// The flight standing on it now after a mayday landing, if any.
+    #[serde(default)]
+    pub standing: Option<StandingSnapshot>,
     /// What it is used for.
     pub mode: RunwayMode,
     /// Planes on final approach to this runway, first to land first.
     pub approaches: Vec<ApproachSnapshot>,
+}
+
+/// A plane standing on a runway after a mayday landing in a [`Snapshot`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandingSnapshot {
+    /// The flight identifier.
+    pub flight: String,
+    /// The runway direction it landed in, e.g. `27L`.
+    pub runway: String,
 }
 
 /// One plane on final approach in a [`Snapshot`].

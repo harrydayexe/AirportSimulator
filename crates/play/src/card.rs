@@ -4,7 +4,7 @@ use airport::command::Emergency;
 use airport::{MS_PER_MINUTE, Ms};
 use serde::{Deserialize, Serialize};
 
-use crate::describe::hour_and_minute;
+use crate::describe::{hour_and_minute, stopped_on};
 use crate::looks::look_of;
 use crate::motion::Track;
 use crate::scene::Scene;
@@ -89,6 +89,7 @@ fn place(track: &Track, scene: &Scene, phase: Phase) -> String {
         }
         Phase::Approach
         | Phase::Rollout
+        | Phase::Stopped
         | Phase::TaxiOut
         | Phase::HoldingShort
         | Phase::TakeOffRoll
@@ -124,6 +125,7 @@ fn doing(track: &Track, scene: &Scene, phase: Phase) -> String {
         Phase::Approach => format!("Landing on {end}"),
         Phase::GoAround => "Going around to try again".to_owned(),
         Phase::Rollout => format!("Landed on {end}"),
+        Phase::Stopped => stopped_on(&track.flight, end),
         Phase::TaxiIn => format!("Taxiing to {gate}"),
         Phase::WaitingForGate => "Waiting for a gate".to_owned(),
         Phase::AtGate | Phase::AtStand => format!("Parked at {gate}"),

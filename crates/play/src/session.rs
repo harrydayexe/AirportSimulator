@@ -2,7 +2,7 @@
 //! surprises, a sim clock with speed and pause, user commands at any
 //! moment, and where every aircraft is.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use airport::command::{Command, Emergency, Reason, RunwayMode, StopScope, Surface, Visibility};
 use airport::{Airport, MS_PER_DAY, MS_PER_HOUR, MS_PER_MINUTE, Ms, Output, Snapshot};
@@ -17,6 +17,7 @@ use crate::motion::{FrameColumns, Planner, RosterEntry};
 use crate::preset::Preset;
 use crate::scene::Scene;
 use crate::stats::{History, SAMPLE_MS, Stats, Tally};
+use crate::stops::with_stop;
 use crate::surprise::{Fired, SurpriseKind, SurpriseLevel, Surprises, refusal};
 use crate::view::{Airfield, Layout, WeatherEnds};
 
@@ -162,6 +163,9 @@ pub struct Session {
     events: VecDeque<EventLine>,
     airfield: Airfield,
     airfield_stale: bool,
+    /// When planes that land after a mayday stop on the runway and leave
+    /// it, which changes the airfield without a word from the airport.
+    airfield_changes: BTreeSet<Ms>,
     airfield_version: u32,
     frame: FrameColumns,
     surprise_commands: u64,
@@ -230,6 +234,7 @@ impl Session {
             events: VecDeque::new(),
             airfield,
             airfield_stale: false,
+            airfield_changes: BTreeSet::new(),
             airfield_version: 0,
             frame: FrameColumns::default(),
             surprise_commands: 0,
@@ -404,6 +409,16 @@ impl Session {
             if changes_airfield(output) {
                 self.airfield_stale = true;
             }
+            if let Output::Landed {
+                vacated_ms,
+                stopped_ms,
+                emergency: Some(Emergency::Mayday),
+                ..
+            } = output
+            {
+                self.airfield_changes
+                    .extend([vacated_ms - stopped_ms, *vacated_ms]);
+            }
             if let Some(line) = line_for(output) {
                 self.push_event(line);
             }
@@ -422,8 +437,9 @@ impl Session {
             !matches!(command, Command::AdvanceTime { .. }),
             "session: time moves only through advance_to"
         );
-        self.planner.observe_command(self.now, command);
-        let outputs = self.airport.apply(command);
+        let command = with_stop(self.options.seed, command);
+        self.planner.observe_command(self.now, &command);
+        let outputs = self.airport.apply(&command);
         self.take_outputs(&outputs);
         self.planner.settle(self.now);
         self.settled_at = None;
@@ -483,7 +499,9 @@ impl Session {
             .runways
             .iter()
             .any(|r| r.inspection_until_s.is_some_and(|until| until <= now_s));
-        if !self.airfield_stale && !inspected {
+        let later = self.airfield_changes.split_off(&(self.now + 1));
+        let changed = !std::mem::replace(&mut self.airfield_changes, later).is_empty();
+        if !self.airfield_stale && !inspected && !changed {
             return;
         }
         self.airfield_stale = false;
@@ -751,7 +769,11 @@ impl Session {
         if !declarable.contains(&kind) {
             return CommandResult::refused(&format!("{flight} has already declared an emergency"));
         }
-        self.user(&Command::DeclareEmergency { flight, kind })
+        self.user(&Command::DeclareEmergency {
+            flight,
+            kind,
+            stops_ms: 0,
+        })
     }
 
     /// Changes how often surprises come, drawing the next one afresh.

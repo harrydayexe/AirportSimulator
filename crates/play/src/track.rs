@@ -63,11 +63,13 @@ pub enum Phase {
     Climb = 13,
     /// Flying away to another airport.
     Diverting = 14,
+    /// Standing on the runway after a mayday landing.
+    Stopped = 15,
 }
 
 impl Phase {
     /// Every phase, in number order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Inbound,
         Self::Holding,
         Self::Approach,
@@ -83,6 +85,7 @@ impl Phase {
         Self::TakeOffRoll,
         Self::Climb,
         Self::Diverting,
+        Self::Stopped,
     ];
 }
 

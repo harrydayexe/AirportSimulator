@@ -10,8 +10,9 @@ use crate::command::RunwayMode;
 use crate::data::{
     DEFAULT_CROSSWIND_LIMIT_KT, DEFAULT_FINAL_APPROACH_NM, DEFAULT_MAX_ARRIVAL_HOLD_MS,
     DEFAULT_MAYDAY_INSPECTION_MS, DEFAULT_TURNAROUND_MS, MAX_ARRIVAL_HOLD_MS, MAX_DETOUR_M,
-    MAX_EXIT_EXTRA_MS, MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_MAYDAY_INSPECTION_MS, MAX_POSITION_M,
-    MAX_RUNWAY_LENGTH_M, MAX_TERMINALS, MAX_TURNAROUND_MS, MIN_JET_EXIT_PERCENT, MIN_TURNAROUND_MS,
+    MAX_EXIT_EXTRA_MS, MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_MAYDAY_INSPECTION_MS,
+    MAX_MAYDAY_STOP_MS, MAX_POSITION_M, MAX_RUNWAY_LENGTH_M, MAX_TERMINALS, MAX_TURNAROUND_MS,
+    MIN_JET_EXIT_PERCENT, MIN_TURNAROUND_MS,
 };
 use crate::layout;
 
@@ -188,6 +189,10 @@ pub struct AirportConfig {
     /// How long a runway stays shut for inspection after a mayday landing.
     #[serde(default = "default_inspection")]
     pub mayday_inspection_ms: Ms,
+    /// The longest a plane may stand on its runway after a mayday landing.
+    /// 0 means that every plane taxis off at once.
+    #[serde(default)]
+    pub max_mayday_stop_ms: Ms,
     /// How long an ordinary arrival waits for a slot before it diverts.
     /// `None` means arrivals wait for ever.
     #[serde(default = "default_hold")]
@@ -259,6 +264,16 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// [`ConfigError::OutOfRange`] for `field` unless `ok`.
+fn within(ok: bool, field: &'static str) -> Result<(), ConfigError> {
+    assert!(!field.is_empty(), "within: a number with no name");
+    if ok {
+        Ok(())
+    } else {
+        Err(ConfigError::OutOfRange(field))
+    }
+}
+
 impl AirportConfig {
     /// An airport with no crossings and the default limits from `data.rs`.
     #[must_use]
@@ -269,6 +284,7 @@ impl AirportConfig {
             crossings: Vec::new(),
             final_approach_nm: DEFAULT_FINAL_APPROACH_NM,
             mayday_inspection_ms: DEFAULT_MAYDAY_INSPECTION_MS,
+            max_mayday_stop_ms: 0,
             max_arrival_hold_ms: Some(DEFAULT_MAX_ARRIVAL_HOLD_MS),
             ground: None,
         }
@@ -309,6 +325,28 @@ impl AirportConfig {
         self.runways.iter().position(|r| r.is_named(name))
     }
 
+    /// Checks the airport-wide numbers against their limits.
+    fn check_limits(&self) -> Result<(), ConfigError> {
+        within(
+            self.final_approach_nm <= MAX_FINAL_APPROACH_NM,
+            "final_approach_nm",
+        )?;
+        within(
+            self.mayday_inspection_ms <= MAX_MAYDAY_INSPECTION_MS,
+            "mayday_inspection_ms",
+        )?;
+        within(
+            self.max_mayday_stop_ms <= MAX_MAYDAY_STOP_MS,
+            "max_mayday_stop_ms",
+        )?;
+        within(
+            self.max_arrival_hold_ms
+                .is_none_or(|hold| hold <= MAX_ARRIVAL_HOLD_MS),
+            "max_arrival_hold_ms",
+        )?;
+        Ok(())
+    }
+
     /// For each runway, a bit mask of the runways that cross it.
     ///
     /// # Errors
@@ -324,26 +362,7 @@ impl AirportConfig {
         if self.runways.len() > MAX_RUNWAYS {
             return Err(ConfigError::TooManyRunways);
         }
-        let within = |ok: bool, field: &'static str| {
-            if ok {
-                Ok(())
-            } else {
-                Err(ConfigError::OutOfRange(field))
-            }
-        };
-        within(
-            self.final_approach_nm <= MAX_FINAL_APPROACH_NM,
-            "final_approach_nm",
-        )?;
-        within(
-            self.mayday_inspection_ms <= MAX_MAYDAY_INSPECTION_MS,
-            "mayday_inspection_ms",
-        )?;
-        within(
-            self.max_arrival_hold_ms
-                .is_none_or(|hold| hold <= MAX_ARRIVAL_HOLD_MS),
-            "max_arrival_hold_ms",
-        )?;
+        self.check_limits()?;
         let mut names = BTreeSet::new();
         for runway in &self.runways {
             if runway.heading_deg >= 360 {

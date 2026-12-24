@@ -1066,6 +1066,7 @@ mod tests {
             runway: "27L".into(),
             at_ms: 60_000,
             vacated_ms: 110_000,
+            stopped_ms: 0,
             delay_ms: 12_000,
             emergency,
         }
