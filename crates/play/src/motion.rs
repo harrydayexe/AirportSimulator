@@ -1506,7 +1506,7 @@ impl Planner {
     }
 
     fn retarget(&mut self, id: u32, e: usize, place: usize, now: Ms) {
-        let (p_now, _) = self.position(id, now);
+        let (p_now, facing) = self.position(id, now);
         let track = self.tracks.get(&id).expect("a track");
         let (via, start) = if now < track.taxi_start_ms {
             (track.taxi_via.clone(), track.taxi_start_ms)
@@ -1525,10 +1525,11 @@ impl Planner {
         let old_speed = track.leg_at(now).map_or(0, Leg::top_speed);
         let span = i64::try_from(ready - start).unwrap_or(i64::MAX).max(1);
         let taxiing = start == now && track.line_place.is_some_and(|old| old != place);
-        if taxiing
-            && length.saturating_mul(1_000) / span
-                > old_speed.saturating_mul(5) / 4 + RETARGET_SLACK_DM_S
-        {
+        let line_heading = self.scene.line_heading(e, place);
+        let too_fast = length.saturating_mul(1_000) / span
+            > old_speed.saturating_mul(5) / 4 + RETARGET_SLACK_DM_S;
+        let too_sharp = hurried_turn_time(turn_between(facing, line_heading)) > ready - start;
+        if taxiing && (too_fast || too_sharp) {
             self.shuffle_after(id, e, place, ready);
             return;
         }
@@ -1538,7 +1539,6 @@ impl Planner {
         } else {
             ready
         };
-        let line_heading = self.scene.line_heading(e, place);
         let track = self.tracks.get_mut(&id).expect("a track");
         track.cut(start);
         track.taxi_via = via;
