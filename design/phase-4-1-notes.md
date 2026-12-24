@@ -82,3 +82,6 @@ every way that passes another runway's queue, and every way much longer than the
   its own beside the runway. 28R and 10L have their own ways too. The west ends of the piers' taxi lanes
   are joined, because planes for the International gates looped back round a pier. US-101 ran under the
   airport, and now goes round it.
+- **HKG.** Nothing to change.
+- **CDG.** Landings on 27R went down the road where 27L's queue stands. A second road beside it takes
+  them.
