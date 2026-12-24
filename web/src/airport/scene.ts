@@ -286,15 +286,20 @@ export class AirportScene {
     ]);
   }
 
-  /** Everything on the ground. */
-  private everything(): Sight {
-    const { taxiPoints: flat, terminals, remoteStands } = this.layout;
-    const taxi = Array.from({ length: flat.length / 2 }, (_, i): Spot => [flat[2 * i]!, flat[2 * i + 1]!]);
-    const stands = [...terminals.flatMap((t) => t.stands), ...remoteStands].map((s): Spot => [s.x, s.y]);
-    return { spots: [...this.runwayEnds(), ...taxi, ...stands], margin: 30, height: 0 };
+  /** Every end and corner of the taxiways. */
+  private taxiCorners(): Spot[] {
+    const flat = this.layout.taxiPoints;
+    return Array.from({ length: flat.length / 2 }, (_, i): Spot => [flat[2 * i]!, flat[2 * i + 1]!]);
   }
 
-  /** What each view shows: the field, the busiest terminal, or the approach end of a runway in use. */
+  /** Everything on the ground. */
+  private everything(): Sight {
+    const { terminals, remoteStands } = this.layout;
+    const stands = [...terminals.flatMap((t) => t.stands), ...remoteStands].map((s): Spot => [s.x, s.y]);
+    return { spots: [...this.runwayEnds(), ...this.taxiCorners(), ...stands], margin: 30, height: 0 };
+  }
+
+  /** What each view shows: the field (with its taxiways, on open grass), the busiest terminal, or the approach end of a runway in use. */
   private sightOf(view: View): Sight {
     const l = this.layout;
     if (view === "gates") {
@@ -319,7 +324,8 @@ export class AirportScene {
       return { spots: [near, partWay], margin: 26, height: 6 };
     }
     const paved = [...l.buildings.flatMap((b) => b.corners), ...l.aprons.flat()];
-    return { spots: [...this.runwayEnds(), ...paved], margin: 6, height: 0 };
+    const taxiways = l.surroundings ? [] : this.taxiCorners();
+    return { spots: [...this.runwayEnds(), ...taxiways, ...paved], margin: 6, height: 0 };
   }
 
   setView(view: View): void {
