@@ -7,8 +7,8 @@ number that was tuned.
 
 - **Branch.** `phase-4`, as asked, not `phase-4-1`, rebased onto `main` once T1 to T11 were built. No
   pull request was opened.
-- **Commits.** One for each ticket, two fixes that T5 and T6 needed, one for each airport that
-  changed in T11, and one that marks the slow tests as simulations.
+- **Commits.** One for each ticket, one for each airport that changed in T11, and fixes for what the
+  long runs and the review of the finished work found.
 - **Tests.** The design puts three hours at each real airport in `just ci`. `main` has since moved every
   simulation to `just sims`, so they run there.
 
@@ -69,8 +69,9 @@ number that was tuned.
 | What | From | To | Why |
 |---|---|---|---|
 | SFO arrivals a day | 570 | 540 | At 570 a calm day's average delay reached 22 minutes. The limit is 15 |
-| Dubai's forced moves | 2% | 6% | Disrupted day, seed 0: 4.8% |
-| Heathrow's, Kennedy's and SFO's forced moves | 2% | 4% | Disrupted day, seed 0: 2.8%, 2.7% and 3.1% |
+| Dubai's forced moves | 2% | 6% | Twenty disrupted days: 3.1%, the worst 5.3% |
+| Heathrow's, Kennedy's and SFO's forced moves | 2% | 4% | Twenty disrupted days: 2.7%, 2.9% and 2.6% |
+| The invented single runway's forced moves | 2% | 3% | Twenty disrupted days: 2.2%, as before this phase. All airports used to share one total, which hid it |
 
 Worst average delay on a calm day, over three seeds: LCY 40 s, ATL 113 s, HKG 116 s, CDG 160 s,
 LGW 194 s, DXB 218 s, JFK 316 s, ORD 327 s, LHR 492 s, SFO 685 s. None diverted a plane.
@@ -81,9 +82,10 @@ Each was played for 100 minutes on Normal at 60× (what ten minutes at 10× show
 Wind shift, Fog and Mayday were pressed in turn, with pictures of every view. A script also listed
 every way that passes another runway's queue, and every way much longer than the straight line.
 
-Each was also laid over OpenStreetMap's data. Runway ends agree to within a few metres, and terminals,
-main taxiways, water, motorways and railways stand where the map has them, apart from what section 5
-simplifies and Dubai's Terminal 2.
+Each was also laid over OpenStreetMap's data. Runway ends agree to within 25 m, and terminals, main
+taxiways, water, motorways and railways stand close to where the map has them, apart from what
+section 5 simplifies and Dubai's Terminal 2. The map draws two of Hong Kong's runways longer than the
+3,800 m it gives for them.
 
 - **LGW.** Two exits at the west end ran almost on top of each other. They now join.
 - **LHR.** Nothing to change.
