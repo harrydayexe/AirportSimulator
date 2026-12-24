@@ -67,11 +67,13 @@ fn presets() -> Vec<Preset> {
 const STEP_MS: Ms = 250;
 
 /// How many of a thousand movements at `preset` may be forced: a little
-/// over what a whole disrupted day there brings.
+/// over what twenty disrupted days there bring. A single day may bring
+/// twice as many.
 fn most_forced(preset: Preset) -> u64 {
     match preset {
         Preset::Dubai => 60,
         Preset::Heathrow | Preset::Kennedy | Preset::SanFrancisco => 40,
+        Preset::SingleRunway => 30,
         _ => 20,
     }
 }
