@@ -73,7 +73,7 @@ number that was tuned.
 | Heathrow's, Kennedy's and SFO's forced moves | 2% | 4% | Disrupted day, seed 0: 2.8%, 2.7% and 3.1% |
 
 Worst average delay on a calm day, over three seeds: LCY 40 s, ATL 113 s, HKG 116 s, CDG 160 s,
-LGW 194 s, DXB 224 s, JFK 316 s, ORD 327 s, LHR 492 s, SFO 685 s. None diverted a plane.
+LGW 194 s, DXB 218 s, JFK 316 s, ORD 327 s, LHR 492 s, SFO 685 s. None diverted a plane.
 
 ## T11, looking at each airport
 
@@ -81,10 +81,15 @@ Each was played for 100 minutes on Normal at 60× (what ten minutes at 10× show
 Wind shift, Fog and Mayday were pressed in turn, with pictures of every view. A script also listed
 every way that passes another runway's queue, and every way much longer than the straight line.
 
+Each was also laid over OpenStreetMap's data. Runway ends agree to within a few metres, and terminals,
+main taxiways, water, motorways and railways stand where the map has them, apart from what section 5
+simplifies and Dubai's Terminal 2.
+
 - **LGW.** Two exits at the west end ran almost on top of each other. They now join.
 - **LHR.** Nothing to change.
 - **LCY.** Nothing to change. Queues reach back along its only taxiway, as in life.
-- **DXB.** Nothing to change. Planes for Terminal 2 go round the end of 12L/30R.
+- **DXB.** Terminal 2 stood 690 m too far east. It has moved, with its taxi lane and the fence round it.
+  Its planes go round the end of 12L/30R.
 - **ATL.** Planes for and from runway 10 drove through 09L's queue. They now join the inner of the two
   taxiways by the concourses, and planes for 08R and 09L join the outer one early.
 - **SFO.** Both 01s shared one taxiway, so each queue stood in the other's way: 01L now has a queue of
@@ -101,8 +106,6 @@ every way that passes another runway's queue, and every way much longer than the
 
 - **T12**, holding short before crossing a runway, is optional and was left out. Planes still cross
   runways in use without looking.
-- **openstreetmap.org** can't be reached from where this was built. T11 compared each airport with
-  section 5 of the design only, so nothing new was traced from the map.
 - **60 frames a second** couldn't be measured, because there was no graphics card. A frame takes 16 to
   23 draw calls and at most about 63,500 triangles (Atlanta), inside the limits.
 - The design's facts marked **Check** are still its own estimates: the landing lengths, the wind splits at
