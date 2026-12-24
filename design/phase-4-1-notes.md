@@ -5,9 +5,12 @@ number that was tuned.
 
 ## How it was built
 
-- **Branch.** `phase-4`, as asked, not `phase-4-1`. No pull request was opened.
-- **Commits.** One for each ticket, two fixes that T5 and T6 needed, and one for each airport that
-  changed in T11.
+- **Branch.** `phase-4`, as asked, not `phase-4-1`, rebased onto `main` once T1 to T11 were built. No
+  pull request was opened.
+- **Commits.** One for each ticket, two fixes that T5 and T6 needed, one for each airport that
+  changed in T11, and one that marks the slow tests as simulations.
+- **Tests.** The design puts three hours at each real airport in `just ci`. `main` has since moved every
+  simulation to `just sims`, so they run there.
 
 ## Choices
 
@@ -64,7 +67,7 @@ number that was tuned.
 | Heathrow's, Kennedy's and SFO's forced moves | 2% | 4% | Disrupted day, seed 0: 2.8%, 2.7% and 3.1% |
 
 Worst average delay on a calm day, over three seeds: LCY 40 s, ATL 113 s, HKG 116 s, CDG 160 s,
-LGW 197 s, DXB 224 s, JFK 316 s, ORD 327 s, LHR 492 s, SFO 685 s. None diverted a plane.
+LGW 194 s, DXB 224 s, JFK 316 s, ORD 327 s, LHR 492 s, SFO 685 s. None diverted a plane.
 
 ## T11, looking at each airport
 
@@ -87,3 +90,21 @@ every way that passes another runway's queue, and every way much longer than the
   them.
 - **JFK.** Nothing to change.
 - **ORD.** Planes for 22L drove through 28R's queue. Each now has a taxiway of its own.
+
+## What wasn't done
+
+- **T12**, holding short before crossing a runway, is optional and was left out. Planes still cross
+  runways in use without looking.
+- **openstreetmap.org** can't be reached from where this was built. T11 compared each airport with
+  section 5 of the design only, so nothing new was traced from the map.
+- **60 frames a second** couldn't be measured, because there was no graphics card. A frame takes 16 to
+  23 draw calls and at most about 63,500 triangles (Atlanta), inside the limits.
+- The design's facts marked **Check** are still its own estimates: the landing lengths, the wind splits at
+  Dubai, Hong Kong, Kennedy and San Francisco, and O'Hare's third take-off runway in east flow.
+
+## What to look at first
+
+1. San Francisco, the most changed by hand: its taxiways in T11, and 540 arrivals a day.
+2. Dubai on a disrupted day, which has the most forced moves.
+3. How the repo should credit OpenStreetMap. The page and `README.md` carry the credit line, but
+   section 9 of the design leaves the licence of the traced data to you.
