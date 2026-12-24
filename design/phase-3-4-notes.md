@@ -66,6 +66,7 @@ away how long the stop would be) and some smaller things, which are fixed or exp
 
 | Check | Result |
 |---|---|
+| `just ci`, which includes `just play-seeds 300` | Passes: 768 Rust tests, 71 web tests, every seed |
 | `just play-motion 0..50` | No invariant broken; 1.0% of movements were forced blends (1,954 of 193,082) |
 | `just play-buttons 0..100` | Passes |
 | A calm day of Normal traffic, seeds 1 to 3 on every preset | Nobody diverted |
