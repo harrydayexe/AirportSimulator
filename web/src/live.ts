@@ -13,6 +13,7 @@ import init, {
   type SurroundingsLayout,
   AreaKind,
   BuildingKind,
+  Design,
   DisruptionKind,
   Emergency,
   EventKind,
@@ -22,6 +23,8 @@ import init, {
   type Preset,
   Severity,
   Shape,
+  type TerminalPlan,
+  TrafficLevel,
   WakeClass,
   catalogue,
   layoutOf,
@@ -31,6 +34,9 @@ import wasmUrl from "./wasm/airport_play_wasm_bg.wasm" with { type: "file" };
 export async function loadPlay(): Promise<void> {
   await init({ module_or_path: wasmUrl });
 }
+
+/** Whether `e` came from a panic, not from an error the simulator returned. */
+export const isTrap = (e: unknown) => e instanceof WebAssembly.RuntimeError;
 
 /** One aircraft as the roster last described it. */
 export interface Aircraft {
@@ -270,6 +276,67 @@ function plainLayout(l: Layout): PlainLayout {
   l.free();
   return plain;
 }
+
+/** A plain copy of a design, and what the drawing page shows of it. */
+export interface PlainDesign {
+  code: string;
+  terminal: TerminalPlan;
+  /** From north to south, as in the layout. */
+  runways: PlainDesignRunway[];
+  words: string;
+  planesWords: string;
+  trafficWords: string;
+  layout: PlainLayout;
+}
+
+/** A runway of a design: how far east and north of the terminal its middle is, and its length. */
+export interface PlainDesignRunway {
+  alongM: number;
+  outM: number;
+  lengthM: number;
+}
+
+/** What `use` makes of the design with this code. Throws if there is none. */
+export function withDesign<T>(code: string, use: (design: Design) => T): T {
+  const design = Design.parse(code);
+  try {
+    return use(design);
+  } finally {
+    design.free();
+  }
+}
+
+function plainDesign(design: Design): PlainDesign {
+  const plain = {
+    code: design.code(),
+    terminal: design.terminal(),
+    runways: each(design.runways(), ({ alongM, outM, lengthM }) => ({ alongM, outM, lengthM })),
+    words: design.words(),
+    planesWords: design.planesWords(),
+    trafficWords: design.trafficWords(TrafficLevel.Normal),
+    layout: plainLayout(design.layout()),
+  };
+  design.free();
+  return plain;
+}
+
+/** The design with this code, or the one the drawing page opens on. Throws if there is none. */
+export const readDesign = (code?: string): PlainDesign =>
+  plainDesign(code === undefined ? new Design() : Design.parse(code));
+
+/** The design of `code` after `change`, or why it can't be made. */
+export function changeDesign(code: string, change: (design: Design) => Design): PlainDesign | string {
+  try {
+    return plainDesign(withDesign(code, change));
+  } catch (e: unknown) {
+    if (isTrap(e) || !(e instanceof Error)) throw e;
+    return e.message;
+  }
+}
+
+/** The south and north edge, in decimetres, of each band where no runway may go, or where runway `moving` may not. */
+export const takenBands = (code: string, moving?: number): [number, number][] =>
+  withDesign(code, (design) => spots(design.taken(moving)));
 
 export function copyAirfield(session: Session): PlainAirfield {
   const a: Airfield = session.airfield();

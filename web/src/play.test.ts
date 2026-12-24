@@ -1,9 +1,20 @@
 import { beforeAll, expect, test } from "bun:test";
-import { type PlainAirportCard, type PlainLayout, type Spot, copyCatalogue, copyLayout, copyLayoutOf } from "./live";
+import {
+  type PlainAirportCard,
+  type PlainLayout,
+  type Spot,
+  changeDesign,
+  copyCatalogue,
+  copyLayout,
+  copyLayoutOf,
+  readDesign,
+  takenBands,
+} from "./live";
 import { seedsToPlay } from "./sims";
 import init, {
   AreaKind,
   BuildingKind,
+  Design,
   DisruptionKind,
   GroundKind,
   LineKind,
@@ -14,6 +25,7 @@ import init, {
   Speed,
   StopScope,
   SurpriseKind,
+  TerminalPlan,
 } from "./wasm/airport_play_wasm.js";
 
 beforeAll(async () => {
@@ -84,13 +96,14 @@ interface Layout {
   taxiway_width_dm: number;
   view_deg: number;
   plane_percent: number;
+  /** A design of the user's own has none. */
   surroundings: {
     ground: string;
     fence: Spot[];
     patches: { kind: string; corners: Spot[] }[];
     lines: { kind: string; points: Spot[] }[];
     names: { text: string; point: Spot; bearing_deg: number | null }[];
-  };
+  } | null;
   bounds: Edges;
   airfield_bounds: Edges;
 }
@@ -140,18 +153,20 @@ function plain(l: Layout): PlainLayout {
     taxiwayWidthDm: l.taxiway_width_dm,
     viewDeg: l.view_deg,
     planePercent: l.plane_percent,
-    surroundings: {
-      ground: member(GroundKind, l.surroundings.ground),
-      fence: l.surroundings.fence,
-      patches: l.surroundings.patches.map((p) => ({ kind: member(AreaKind, p.kind), corners: p.corners })),
-      lines: l.surroundings.lines.map((line) => ({ kind: member(LineKind, line.kind), points: line.points })),
-      names: l.surroundings.names.map(({ text, point: [x, y], bearing_deg }) => ({
-        text,
-        x,
-        y,
-        bearingDeg: bearing_deg ?? undefined,
-      })),
-    },
+    surroundings: l.surroundings
+      ? {
+          ground: member(GroundKind, l.surroundings.ground),
+          fence: l.surroundings.fence,
+          patches: l.surroundings.patches.map((p) => ({ kind: member(AreaKind, p.kind), corners: p.corners })),
+          lines: l.surroundings.lines.map((line) => ({ kind: member(LineKind, line.kind), points: line.points })),
+          names: l.surroundings.names.map(({ text, point: [x, y], bearing_deg }) => ({
+            text,
+            x,
+            y,
+            bearingDeg: bearing_deg ?? undefined,
+          })),
+        }
+      : undefined,
     ring: { x: l.ring.centre[0], y: l.ring.centre[1], radius: l.ring.radius },
     minX,
     minY,
@@ -319,4 +334,84 @@ test("the airports to choose from are the same in WebAssembly and natively", () 
       sharePercent: share_percent,
     })),
   );
+});
+
+/** A design on each of the six terminals, with one to four runways between them. */
+const DESIGNS = [
+  [TerminalPlan.SmallLong, "small-long/0.750.3000"],
+  [TerminalPlan.SmallWide, "small-wide/0.1710.3000/0.670.3000/0.-670.3000/0.-1710.3000"],
+  [TerminalPlan.MediumLong, "medium-long/0.820.3000/0.-820.2400"],
+  [TerminalPlan.MediumWide, "medium-wide/0.670.3000/-300.-680.2800"],
+  [TerminalPlan.LargeLong, "large-long/0.750.3000/0.-750.2800/0.-1800.3000"],
+  [TerminalPlan.LargeWide, "large-wide/0.1710.3000/0.670.3000"],
+] as const;
+
+/** Requires the design with this code to have the layout `airport-sim play` prints for it. */
+function sameLayout(code: string) {
+  const summary = JSON.parse(native(["play", "--design", code, "--hours", "1"])) as Summary;
+  expect(summary.layout.surroundings).toBeNull();
+  expect(readDesign(code).layout).toEqual(plain(summary.layout));
+}
+
+test("the design the drawing page opens on has the same layout in WebAssembly and natively", () => {
+  sameLayout(readDesign().code);
+}, 300_000);
+
+test.each(DESIGNS)(
+  "a design on terminal %s has the same layout in WebAssembly and natively: %s",
+  (terminal, code) => {
+    const design = readDesign(code);
+    expect(design.code).toBe(code);
+    expect(design.terminal).toBe(terminal);
+    sameLayout(code);
+  },
+  300_000,
+);
+
+// A code from an address that means nothing, and changes the page can't make.
+test("a design that can't be is refused with a reason", () => {
+  expect(() => readDesign("huge/0.670.3000")).toThrow(
+    new Error("That address isn't of an airport anyone could draw here"),
+  );
+  const four = "medium-wide/0.1710.3000/0.670.3000/0.-670.3000/0.-1710.3000";
+  expect(changeDesign(four, (d) => d.drawn(-15000, 0, 15000, 0))).toBe("An airport here can have four runways at most");
+  expect(changeDesign(readDesign().code, (d) => d.without(0))).toBe("An airport needs a runway");
+  const drawn = changeDesign("medium-wide/0.670.3000", (d) => d.drawn(-12100, -9000, 11800, -8700));
+  expect(drawn).toMatchObject({ code: "medium-wide/0.670.3000/0.-900.2400" });
+});
+
+test("the bands where no runway may go leave out the one being moved", () => {
+  expect(takenBands("medium-wide/0.670.3000")).toEqual([[-6600, 17000]]);
+  expect(takenBands("medium-wide/0.670.3000", 0)).toEqual([[-6600, 6600]]);
+});
+
+// Run-it-twice, across the two builds, at an airport of the user's own.
+test("a session at a design agrees in WebAssembly and natively", () => {
+  const code = "large-long/0.750.3000/0.-750.2800/0.-1800.3000";
+  const summary = JSON.parse(native(["play", "--seed", "5", "--hours", String(HOURS), "--design", code])) as Summary;
+  expect(summary.frames.length).toBe(HOURS * 2);
+
+  const design = Design.parse(code);
+  const options = new SessionOptions();
+  options.seed = 5n;
+  const session = Session.ofDesign(design, options);
+  options.free();
+  design.free();
+  const frames = playTo(
+    session,
+    summary.end_ms / 1000,
+    summary.frames.map((f) => f.at_s),
+  );
+  expect(frames).toEqual(summary.frames);
+  expect(session.fingerprint()).toBe(summary.fingerprint);
+  expect(disruptionsOf(session)).toEqual(summary.disruptions);
+  session.free();
+}, 300_000);
+
+// An address says `draw` or `custom` where it would name an airport.
+test("no airport's code is a word an address has taken", () => {
+  const codes = copyCatalogue().map((c) => c.code.toLowerCase());
+  expect(codes.length).toBeGreaterThan(0);
+  expect(codes).not.toContain("draw");
+  expect(codes).not.toContain("custom");
 });
