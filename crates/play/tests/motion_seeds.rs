@@ -199,11 +199,10 @@ fn play_through(session: &mut Session, mut meddle: impl FnMut(&mut Session, Ms))
 #[test]
 #[ignore = "simulation: run by `just sims`"]
 fn the_planner_invariants_hold_over_disrupted_days() {
-    let mut movements = 0;
-    let mut forced = 0;
-    let mut allowed = 0;
-    for seed in seeds() {
-        for preset in presets() {
+    for preset in presets() {
+        let mut movements = 0;
+        let mut forced = 0;
+        for seed in seeds() {
             let mut session = Session::new(SessionOptions {
                 seed,
                 preset,
@@ -217,7 +216,6 @@ fn the_planner_invariants_hold_over_disrupted_days() {
                 }
             });
             movements += session.planner().movements();
-            allowed += session.planner().movements() * most_forced(preset);
             forced += session.planner().forced_blends();
             if setting("PLAY_MOTION_VERBOSE").is_some() {
                 eprintln!(
@@ -232,13 +230,12 @@ fn the_planner_invariants_hold_over_disrupted_days() {
                 "seed {seed} {preset:?}"
             );
         }
+        eprintln!("{preset:?}: {forced} forced blends in {movements} movements");
+        assert!(
+            forced * 1_000 < movements * most_forced(preset),
+            "{preset:?}: {forced} forced blends in {movements} movements"
+        );
     }
-    assert!(movements > 0);
-    eprintln!("{forced} forced blends in {movements} movements");
-    assert!(
-        forced * 1_000 < allowed,
-        "{forced} forced blends in {movements} movements"
-    );
 }
 
 #[test]

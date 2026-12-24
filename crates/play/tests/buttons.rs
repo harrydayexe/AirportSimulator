@@ -40,7 +40,7 @@ fn seeds() -> std::ops::Range<u64> {
 
 fn presets() -> Vec<Preset> {
     let only = setting("PLAY_BUTTON_PRESET");
-    let chosen: Vec<Preset> = Preset::INVENTED
+    let chosen: Vec<Preset> = Preset::ALL
         .into_iter()
         .filter(|p| {
             only.as_ref()
