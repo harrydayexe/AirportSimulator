@@ -89,6 +89,32 @@ fn to_text(value: &impl Serialize) -> String {
     serde_json::to_string(value).expect("a summary serialises") + "\n"
 }
 
+/// The serde name of one of `play`'s enumerated values, which
+/// [`parse_name`] reads.
+fn name(value: &impl Serialize) -> String {
+    to_text(value).trim().trim_matches('"').to_owned()
+}
+
+/// The arguments that play `seed` again as a sweep with `options` did: as a
+/// sweep of one, since only a sweep checks for refusals and for one stride
+/// reaching the same end.
+fn replay_args(seed: u64, preset: Preset, hours: u64, options: &PlayOptions) -> String {
+    let end = seed
+        .checked_add(1)
+        .map_or_else(String::new, |end| end.to_string());
+    let mut args = format!(
+        "play --seeds {seed}..{end} --preset {} --hours {hours}",
+        name(&preset)
+    );
+    if let Some(traffic) = &options.traffic {
+        let _ = write!(args, " --traffic {}", name(traffic));
+    }
+    if let Some(surprises) = &options.surprises {
+        let _ = write!(args, " --surprises {}", name(surprises));
+    }
+    args
+}
+
 /// The session options for `seed` from `options`, with the preset given
 /// or `fallback`.
 fn session_options(seed: u64, options: &PlayOptions, fallback: Preset) -> SessionOptions {
@@ -149,20 +175,15 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
             Err(message) => Some(format!("stopped by an assertion in the code: {message}")),
         };
         if let Some(message) = failure {
-            let preset = to_text(&session_options.preset);
-            let mut text = format!("seed {seed} failed ({}): {message}\n", preset.trim());
+            let preset = name(&session_options.preset);
+            let mut text = format!("seed {seed} failed ({preset}): {message}\n");
             if seed > first {
                 let _ = writeln!(text, "seeds {first} to {} passed before it", seed - 1);
             }
             let _ = writeln!(
                 text,
-                "\nreplay it: cargo run --release -p airport-sim --features paranoid -- play \
-                 --seed {seed} --preset {} --hours {hours}{}",
-                preset.trim().trim_matches('"'),
-                options
-                    .surprises
-                    .map(|s| format!(" --surprises {}", to_text(&s).trim().trim_matches('"')))
-                    .unwrap_or_default()
+                "\nreplay it: cargo run --release -p airport-sim --features paranoid -- {}",
+                replay_args(seed, session_options.preset, hours, options)
             );
             return Printed {
                 text,
@@ -180,4 +201,28 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
     Printed::ok(format!(
         "play seeds {first} to {seed} passed, {hours} hours each\n"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failing_seed_is_replayed_as_the_sweep_played_it() {
+        let mut options = PlayOptions::default();
+        assert_eq!(
+            replay_args(412, Preset::SingleRunway, 24, &options),
+            "play --seeds 412..413 --preset single_runway --hours 24"
+        );
+        options.traffic = Some(TrafficLevel::Busy);
+        options.surprises = Some(SurpriseLevel::Frequent);
+        assert_eq!(
+            replay_args(u64::MAX, Preset::MidfieldTerminal, 6, &options),
+            format!(
+                "play --seeds {}.. --preset midfield_terminal --hours 6 --traffic busy \
+                 --surprises frequent",
+                u64::MAX
+            )
+        );
+    }
 }
