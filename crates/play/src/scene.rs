@@ -103,8 +103,10 @@ pub struct EndGeom {
     pub runway: usize,
     /// Whether this is the runway's high end.
     pub high: bool,
-    /// Where landings touch down and take-offs start.
+    /// Where take-offs start: the end of the tarmac.
     pub threshold: Point,
+    /// Where landings touch down, further in if that has been moved.
+    pub touchdown: Point,
     /// The direction of landings and take-offs.
     pub heading_dd: u16,
     /// The final approach fix.
@@ -358,7 +360,9 @@ fn end_geom(
     } else {
         (runway.low_threshold, runway.heading_dd, runway.low.clone())
     };
-    let fix = step(threshold, u32::from(turn(heading_dd, 1_800)), final_dm);
+    let displaced_dm = i64::from(config.touchdown_m(high)) * DM_PER_M;
+    let touchdown = step(threshold, u32::from(heading_dd), displaced_dm);
+    let fix = step(touchdown, u32::from(turn(heading_dd, 1_800)), final_dm);
     let exit = |jet| {
         let point = layout::exit_point(config, high, jet);
         from_metres(point.expect("a laid-out airport places every runway"))
@@ -368,18 +372,19 @@ fn end_geom(
         runway: r,
         high,
         threshold,
+        touchdown,
         heading_dd,
         fix,
         jet_exit: exit(true),
         exit: exit(false),
     };
     assert!(
-        distance(end.fix, end.threshold).abs_diff(final_dm) <= FIX_ROUNDING_DM,
+        distance(end.fix, end.touchdown).abs_diff(final_dm) <= FIX_ROUNDING_DM,
         "end_geom: fix of {} is not on the final",
         end.name
     );
     assert!(
-        final_dm == 0 || end.fix != end.threshold,
+        final_dm == 0 || end.fix != end.touchdown,
         "end_geom: no final"
     );
     end
@@ -505,7 +510,13 @@ impl Scene {
     /// The scene of `preset`.
     #[must_use]
     pub fn of(preset: Preset) -> Self {
-        let scene = Self::direct(&preset.config(), preset.stand_cap());
+        preset.open().1
+    }
+
+    /// The scene of `preset`, whose airport's settings, but for the taxi
+    /// table worked out from the scene, are `config`.
+    pub(crate) fn laid_out(preset: Preset, config: &AirportConfig) -> Self {
+        let scene = Self::direct(config, preset.stand_cap());
         match preset.layout() {
             Some(airport) => scene.into_real(airport),
             None if preset == Preset::MidfieldTerminal => scene.into_midfield(),

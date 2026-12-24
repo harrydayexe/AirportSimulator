@@ -19,6 +19,8 @@ pub enum RunwayMode {
     Landings,
     /// Take-offs only, except for emergencies.
     TakeOffs,
+    /// Nothing at all, not even an emergency.
+    Standby,
 }
 
 impl RunwayMode {
@@ -30,8 +32,26 @@ impl RunwayMode {
             Self::Mixed => true,
             Self::Landings => landing,
             Self::TakeOffs => !landing,
+            Self::Standby => false,
         }
     }
+
+    /// Whether any flight landing (`true`) or taking off may use a runway in
+    /// this mode: an ordinary one if the mode allows it, an `emergency`
+    /// unless the runway is on standby.
+    #[must_use]
+    pub fn admits(self, landing: bool, emergency: bool) -> bool {
+        self != Self::Standby && (emergency || self.allows(landing))
+    }
+}
+
+/// One runway end in a plan, and what the runway is used for from it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RunwayUse {
+    /// The end's name, e.g. `27R`.
+    pub end: String,
+    /// What it is for.
+    pub mode: RunwayMode,
 }
 
 /// How far pilots can see on approach.
@@ -237,7 +257,8 @@ pub enum Command {
     },
     /// "Use this runway for landings, take-offs or both." Approaches
     /// already under way carry on; a departure taxiing to a runway that no
-    /// longer takes off chooses another. Emergencies may use any runway.
+    /// longer takes off chooses another. Emergencies may use any runway that
+    /// is not on standby.
     SetRunwayMode {
         /// Either end, or the full name.
         runway: String,
@@ -252,6 +273,16 @@ pub enum Command {
         visibility: Visibility,
         /// Whether the runways are wet.
         surface: Surface,
+    },
+    /// "Use these runway ends, for these jobs, and no other runway." Every
+    /// runway left out goes on standby. A runway keeps the end it was given
+    /// until the tailwind there turns it round. An empty plan puts every
+    /// runway back to landings and take-offs, at whichever end the airport
+    /// chooses. Approaches already under way carry on, as after
+    /// `SetRunwayMode`.
+    UseRunways {
+        /// The ends to use, at most one of each runway.
+        plan: Vec<RunwayUse>,
     },
 }
 
@@ -288,6 +319,8 @@ pub enum RejectReason {
     TooManyGates,
     /// An onward flight at an airport without gates.
     NoGates,
+    /// A runway plan uses one runway twice.
+    RunwayUsedTwice,
 }
 
 /// Why an arrival diverted.

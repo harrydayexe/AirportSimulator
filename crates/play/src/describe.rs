@@ -88,6 +88,7 @@ pub fn refusal_text(reason: RejectReason) -> &'static str {
         RejectReason::UnknownTerminal => "There is no such terminal",
         RejectReason::TooManyGates => "That is more gates than the terminal can have",
         RejectReason::NoGates => "This airport has no gates",
+        RejectReason::RunwayUsedTwice => "A runway can only be used from one end at a time",
     }
 }
 
@@ -162,12 +163,13 @@ pub fn describe_ground_with(output: &Output, clock: &dyn Fn(u64) -> String) -> S
             at_ms,
             mode,
         } => format!(
-            "{} {runway} now used for {}",
+            "{} {runway} now {}",
             clock(*at_ms),
             match mode {
-                RunwayMode::Mixed => "landings and take-offs",
-                RunwayMode::Landings => "landings",
-                RunwayMode::TakeOffs => "take-offs",
+                RunwayMode::Mixed => "used for landings and take-offs",
+                RunwayMode::Landings => "used for landings",
+                RunwayMode::TakeOffs => "used for take-offs",
+                RunwayMode::Standby => "on standby",
             }
         ),
         Output::Cancelled { flight, at_ms } => format!(

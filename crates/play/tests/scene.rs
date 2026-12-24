@@ -4,7 +4,7 @@
 //! airport, keeps to the taxi graph, clear of buildings and runways.
 
 use airport::layout::taxi_ms;
-use play::geom::{Point, manhattan};
+use play::geom::{Point, distance, manhattan, step};
 use play::{Preset, Scene};
 
 /// Every place a plane stands still or holds in line.
@@ -59,6 +59,28 @@ fn everything_lies_inside_the_bounds() {
             assert_eq!(s.nearest_edge(p), p, "{preset:?} {dd}");
         }
     }
+}
+
+#[test]
+fn landings_touch_down_where_the_threshold_has_moved_to() {
+    for preset in Preset::ALL {
+        let (config, s) = preset.open();
+        for end in &s.ends {
+            let runway = &config.runways[end.runway];
+            let moved = i64::from(runway.touchdown_m(end.high)) * 10;
+            let along = step(end.threshold, u32::from(end.heading_dd), moved);
+            assert_eq!(end.touchdown, along, "{preset:?} {}", end.name);
+            assert_eq!(end.touchdown == end.threshold, moved == 0);
+            let left = distance(end.touchdown, end.jet_exit);
+            assert!(left < distance(end.threshold, end.jet_exit) + 1);
+        }
+        assert_eq!(
+            preset.layout().is_none(),
+            config.ground.unwrap().taxi.is_none()
+        );
+    }
+    let heathrow = Preset::Heathrow.config();
+    assert!(heathrow.runways.iter().any(|r| r.displaced_m != (0, 0)));
 }
 
 /// Whether two places are in the lines for opposite ends of one runway of

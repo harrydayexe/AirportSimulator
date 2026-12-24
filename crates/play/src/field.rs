@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use airport::config::TaxiTable;
+
 use crate::airports::{AirportData, Berth, Row};
 use crate::geom::{DM_PER_M, Point, crossing, distance, heading_dd, nearest_on, step, turn};
 use crate::scene::{EndGeom, RunwayGeom, Stand};
@@ -417,18 +419,6 @@ fn push_turn(route: &mut Vec<Point>, p: Point) {
     );
 }
 
-/// Mean distances along the taxiways, in metres.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Distances {
-    /// From where a jet that lands on each runway end leaves it to each
-    /// terminal: ends by terminals.
-    pub to_terminals_m: Vec<Vec<u32>>,
-    /// From each terminal to each runway end: terminals by ends.
-    pub to_ends_m: Vec<Vec<u32>>,
-    /// From each runway end to each other: ends by ends.
-    pub between_ends_m: Vec<Vec<u32>>,
-}
-
 /// The ground of one real airport.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
@@ -442,7 +432,8 @@ pub struct Field {
     /// Behind each runway end, where planes stop and which way they face,
     /// from the end back.
     queues: Vec<Vec<(Point, u16)>>,
-    distances: Distances,
+    /// Mean distances along the taxiways, from where jets turn off.
+    distances: TaxiTable,
 }
 
 /// `dm` in whole metres, to the nearest.
@@ -530,7 +521,7 @@ impl Field {
             stands,
             parking,
             queues: Vec::new(),
-            distances: Distances {
+            distances: TaxiTable {
                 to_terminals_m: Vec::new(),
                 to_ends_m: vec![Vec::new(); airport.terminals.len()],
                 between_ends_m: Vec::new(),
@@ -761,7 +752,7 @@ impl Field {
 
     /// Mean distances along the taxiways.
     #[must_use]
-    pub fn distances(&self) -> &Distances {
+    pub fn distances(&self) -> &TaxiTable {
         &self.distances
     }
 }

@@ -4,7 +4,7 @@
 //!
 //! The times are the engine's; the geometry is the scene's. An aircraft is
 //! exactly at the point the engine fixes at the time it fixes it (an
-//! anchor: the threshold at touchdown, the runway centre when clear, its
+//! anchor: the touchdown point when it lands, the runway centre when clear, its
 //! stand when parked, its line place when ready, the take-off point when
 //! it starts to roll). Between anchors a leg's speed is its length over its
 //! time, so a cosmetic detour never makes a plane late. A new plan always
@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use airport::command::{Command, Emergency, Output, RunwayMode, Surface};
 use airport::data::{START_UP_MS, WET_LENGTH_PERCENT, WakeClass, aircraft, aircraft_index};
-use airport::{MS_PER_MINUTE, Ms, Snapshot};
+use airport::{Airport, MS_PER_MINUTE, Ms, Snapshot};
 use det::{Fnv1a, Rng, mix};
 
 use crate::approach::{straight_in, way_down};
@@ -433,6 +433,8 @@ pub struct Planner {
     next_id: u32,
     active: Vec<usize>,
     modes: Vec<RunwayMode>,
+    /// The aircraft types that may use any runway here.
+    short_field: BTreeSet<u16>,
     holds: BTreeMap<u32, u32>,
     lines: Vec<Vec<u32>>,
     /// The places taken in each lot away from the gates.
@@ -509,11 +511,22 @@ impl Planner {
     /// # Panics
     /// If `active` names an end the scene does not have.
     #[must_use]
-    pub fn new(scene: Scene, seed: u64, active: &[String], modes: Vec<RunwayMode>) -> Self {
+    pub fn new(scene: Scene, seed: u64, airport: &Airport) -> Self {
         let ends = scene.ends.len();
         let runways = scene.runways.len();
-        assert_eq!(modes.len(), runways, "Planner::new: one mode per runway");
-        let active = active
+        let config = airport.config();
+        assert_eq!(
+            config.runways.len(),
+            runways,
+            "Planner::new: another airport's scene"
+        );
+        let short_field = config
+            .short_field
+            .iter()
+            .map(|icao| aircraft_index(icao).expect("a valid airport knows its types"))
+            .collect();
+        let active = airport
+            .active_runways()
             .iter()
             .map(|name| scene.end_index(name).expect("an active end exists"))
             .collect();
@@ -525,7 +538,8 @@ impl Planner {
             pending: BTreeMap::new(),
             next_id: 1,
             active,
-            modes,
+            modes: config.runways.iter().map(|r| r.mode).collect(),
+            short_field,
             holds: BTreeMap::new(),
             lines: vec![Vec::new(); ends],
             spots: vec![BTreeSet::new(); runways + 1],
@@ -1155,12 +1169,12 @@ impl Planner {
         self.movements += 1;
         let (p0, _) = self.position(id, at);
         let end = &self.scene.ends[e];
-        let threshold = ground(end.threshold);
+        let touchdown = ground(end.touchdown);
         let exit = ground(end.exit_for(self.tracks[&id].aircraft));
         let heading = end.heading_dd;
         let seen = self.tracks[&id].seen_before(at);
-        let p0 = if seen { p0 } else { threshold };
-        if p0 != threshold {
+        let p0 = if seen { p0 } else { touchdown };
+        if p0 != touchdown {
             self.forced_blends += 1;
         }
         let track = self.tracks.get_mut(&id).expect("a track");
@@ -1178,7 +1192,7 @@ impl Planner {
             Phase::Rollout,
             at,
             Some(halts),
-            Motion::path(dedup(vec![p0, threshold, exit]), profile, false),
+            Motion::path(dedup(vec![p0, touchdown, exit]), profile, false),
         ));
         if stopped > 0 {
             track.push(Leg::new(
@@ -1466,7 +1480,7 @@ impl Planner {
                 priority(None)
             };
             (
-                i64::from(needs_m) > length_m,
+                i64::from(needs_m) > length_m && !self.short_field.contains(&track.aircraft),
                 urgency,
                 track.queue_ready_ms,
                 key.1,

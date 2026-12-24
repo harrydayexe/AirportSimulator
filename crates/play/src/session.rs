@@ -206,17 +206,10 @@ impl Session {
     /// Never, unless a check on its own state fails, which would be a bug here.
     #[must_use]
     pub fn new(options: SessionOptions) -> Self {
-        let config = options.preset.config();
-        let scene = Scene::of(options.preset);
-        let modes = config.runways.iter().map(|r| r.mode).collect();
+        let (config, scene) = options.preset.open();
         let demand = Demand::of(&config, options.traffic);
         let airport = Airport::new(config).expect("presets are valid");
-        let planner = Planner::new(
-            scene,
-            det::mix(options.seed, TAG_SCENE),
-            &airport.active_runways(),
-            modes,
-        );
+        let planner = Planner::new(scene, det::mix(options.seed, TAG_SCENE), &airport);
         let airfield = Airfield::of(&airport.snapshot(), WeatherEnds::default());
         let session = Self {
             options,

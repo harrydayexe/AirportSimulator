@@ -22,10 +22,17 @@ pub struct TrafficParams {
     pub notice_ms: Ms,
     /// Aircraft types and their relative share of the traffic.
     pub mix: Vec<(String, u32)>,
-    /// Whether each arrival leaves again as an onward departure, due 60 to
-    /// 90 minutes after it asks to land. Departures of their own are then
-    /// generated only for the first hour. Needs an airport with gates.
+    /// Whether each arrival leaves again as an onward departure, due
+    /// `onward_after_ms` to half an hour more after it asks to land.
+    /// Departures of their own are then generated only for the first hour.
+    /// Needs an airport with gates.
     pub linked: bool,
+    /// The least time from an arrival asking to land to its onward
+    /// flight's time to leave.
+    pub onward_after_ms: Ms,
+    /// Airline designators and their relative share of the traffic. Empty
+    /// shares it evenly among ten airlines.
+    pub airlines: Vec<(String, u32)>,
     /// If set, each arrival can hold for a time drawn from this range, in
     /// milliseconds, both ends included, rather than for as long as the
     /// airport allows.
@@ -87,6 +94,8 @@ impl TrafficParams {
             notice_ms: 20 * 60_000,
             mix: default_mix(),
             linked: false,
+            onward_after_ms: ONWARD_AFTER_MS,
+            airlines: Vec::new(),
             hold_ms: None,
             hourly_weights: Vec::new(),
             first_number: 100,
@@ -103,7 +112,8 @@ const AIRLINES: [&str; 10] = [
 /// The same parameters always give the same list, ordered by filing time.
 ///
 /// # Panics
-/// If flights are to be generated but the mix has no weight (T1), if the
+/// If flights are to be generated but the mix, or a list of airlines that
+/// isn't empty, has no weight (T1), if the
 /// hourly weights are given but miss an hour of the window or are all zero
 /// (T4), or if the result is out of order or reuses an identifier (T3).
 #[must_use]
@@ -133,11 +143,7 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
         for _ in 0..count {
             let earliest_ms = ask_time(params, &mut rng, window_ms, !first_hour_only);
             let aircraft = pick(&params.mix, rng.below(total_weight));
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "the index is below AIRLINES.len(), so it fits in a usize"
-            )]
-            let airline = AIRLINES[rng.below(AIRLINES.len() as u64) as usize];
+            let airline = pick_airline(&params.airlines, &mut rng);
             let flight = format!("{airline}{number}");
             number += 1;
             let command = if landing {
@@ -145,7 +151,7 @@ pub fn generate(params: &TrafficParams) -> Vec<Timed> {
                     let onward = Onward {
                         flight: format!("{airline}{number}"),
                         earliest_ms: earliest_ms
-                            + ONWARD_AFTER_MS
+                            + params.onward_after_ms
                             + rng.below(ONWARD_SPREAD_MS + 1),
                     };
                     number += 1;
@@ -299,7 +305,7 @@ fn check_generated(params: &TrafficParams, flights: &[Timed]) {
         } = &timed.command
         {
             assert!(
-                params.linked && onward.earliest_ms >= *earliest_ms + ONWARD_AFTER_MS,
+                params.linked && onward.earliest_ms >= *earliest_ms + params.onward_after_ms,
                 "traffic: {} due too soon",
                 onward.flight
             );
@@ -314,14 +320,34 @@ fn check_generated(params: &TrafficParams, flights: &[Timed]) {
     assert!(ids.len() >= flights.len(), "traffic: lost an identifier");
 }
 
-/// The least time from an arrival asking to land to its onward flight's
-/// time to leave, when flights are linked.
+/// The least time to an onward flight unless the traffic sets its own.
 const ONWARD_AFTER_MS: Ms = 60 * MS_PER_MINUTE;
 
-/// How much later than [`ONWARD_AFTER_MS`] an onward flight may be due.
+/// How much later than the least time an onward flight may be due.
 const ONWARD_SPREAD_MS: Ms = 30 * MS_PER_MINUTE;
 
-/// The type `roll` lands on, with each type covering `weight` values.
+/// The airline of the next flight: one of `airlines` by weight or, if there
+/// are none, one of [`AIRLINES`] with equal chance.
+fn pick_airline(airlines: &[(String, u32)], rng: &mut Rng) -> String {
+    let total: u64 = if airlines.is_empty() {
+        AIRLINES.len() as u64
+    } else {
+        airlines.iter().map(|(_, w)| u64::from(*w)).sum()
+    };
+    // T1
+    assert!(total > 0, "traffic: no airline has any weight");
+    let roll = rng.below(total);
+    let airline = if airlines.is_empty() {
+        let i = usize::try_from(roll).expect("traffic: a roll below ten fits a usize");
+        AIRLINES[i].to_owned()
+    } else {
+        pick(airlines, roll)
+    };
+    assert!(!airline.is_empty(), "traffic: an airline with no name");
+    airline
+}
+
+/// The name `roll` lands on, with each name covering its weight in values.
 fn pick(mix: &[(String, u32)], mut roll: u64) -> String {
     assert!(!mix.is_empty(), "traffic: pick from an empty mix");
     for (icao, weight) in mix {
@@ -630,6 +656,51 @@ mod tests {
                 .iter()
                 .all(|r| (MS_PER_HOUR..90 * MS_PER_MINUTE).contains(&r.1))
         );
+    }
+
+    #[test]
+    fn an_onward_flight_waits_as_long_as_it_is_told() {
+        let mut params = TrafficParams::new(21, 2 * MS_PER_HOUR, 40, 0);
+        params.linked = true;
+        params.onward_after_ms = 150 * MS_PER_MINUTE;
+        let traffic = generate(&params);
+        assert_eq!(traffic.len(), 80);
+        for timed in &traffic {
+            let Command::RequestLanding {
+                earliest_ms,
+                onward: Some(onward),
+                ..
+            } = &timed.command
+            else {
+                panic!("not a linked arrival: {timed:?}");
+            };
+            let wait = onward.earliest_ms - earliest_ms;
+            assert!((150 * MS_PER_MINUTE..180 * MS_PER_MINUTE).contains(&wait));
+        }
+    }
+
+    #[test]
+    fn airlines_come_by_weight_and_change_nothing_else() {
+        // As many shares as there are airlines by default, so that each roll
+        // is the same.
+        let mut params = TrafficParams::new(5, 10 * MS_PER_HOUR, 60, 0);
+        let plain = requests(&generate(&params));
+        params.airlines = vec![("BAW".to_owned(), 9), ("VIR".to_owned(), 1)];
+        let weighted = requests(&generate(&params));
+        assert_eq!(weighted.len(), 600);
+        let virgin = weighted.iter().filter(|r| r.0.starts_with("VIR")).count();
+        assert!((30..=90).contains(&virgin), "{virgin} of 600");
+        assert!(weighted.iter().all(|r| ["BAW", "VIR"].contains(&&r.0[..3])));
+        let rest = |r: &(String, Ms, String, bool)| (r.0[3..].to_owned(), r.1, r.2.clone(), r.3);
+        assert!(plain.iter().map(rest).eq(weighted.iter().map(rest)));
+    }
+
+    #[test]
+    #[should_panic(expected = "no airline has any weight")]
+    fn airlines_without_weight_are_a_bug() {
+        let mut params = TrafficParams::new(1, MS_PER_HOUR, 5, 0);
+        params.airlines = vec![("BAW".to_owned(), 0)];
+        let _ = generate(&params);
     }
 
     #[test]

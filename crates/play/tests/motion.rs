@@ -24,8 +24,7 @@ impl Rig {
         let config = preset.config();
         let scene = Scene::of(preset);
         let airport = Airport::new(config.clone()).unwrap();
-        let modes = config.runways.iter().map(|r| r.mode).collect();
-        let planner = Planner::new(scene, 7, &airport.active_runways(), modes);
+        let planner = Planner::new(scene, 7, &airport);
         Self {
             airport,
             planner,

@@ -57,20 +57,57 @@ const WAKE_APPROACH_NM: [[u32; 4]; 4] = [
     [8, 7, 6, 0], // behind a Super
 ];
 
+/// The same under the newer categories (`RECAT-EU`), their six classes
+/// squeezed into four. **Check.**
+const RECAT_APPROACH_NM: [[u32; 4]; 4] = [
+    // follower: Light, Medium, Heavy, Super
+    [0, 0, 0, 0], // behind a Light
+    [5, 0, 0, 0], // behind a Medium
+    [7, 4, 3, 0], // behind a Heavy
+    [8, 5, 4, 0], // behind a Super
+];
+
+/// Which table of wake separations an airport uses on approach.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeScheme {
+    /// The four classes of ICAO Doc 4444.
+    #[default]
+    Doc4444,
+    /// The newer, mostly closer gaps that many large airports use.
+    Recat,
+}
+
+impl WakeScheme {
+    const fn approach_nm(self) -> &'static [[u32; 4]; 4] {
+        match self {
+            Self::Doc4444 => &WAKE_APPROACH_NM,
+            Self::Recat => &RECAT_APPROACH_NM,
+        }
+    }
+}
+
 /// Required distance between two arrivals on the same runway, in nautical
-/// miles: the wake minimum or `min_nm`, whichever is greater. `min_nm` is
+/// miles: the wake minimum of `scheme` or `min_nm`, whichever is greater. `min_nm` is
 /// [`MIN_RADAR_SEPARATION_NM`], or [`LOW_VISIBILITY_SEPARATION_NM`] in low
 /// visibility.
 ///
 /// # Panics
 /// If `min_nm` is neither of those, which would be a bug in the caller.
 #[must_use]
-pub fn approach_separation_nm(leader: WakeClass, follower: WakeClass, min_nm: u32) -> u32 {
+pub fn approach_separation_nm(
+    scheme: WakeScheme,
+    leader: WakeClass,
+    follower: WakeClass,
+    min_nm: u32,
+) -> u32 {
     assert!(
         min_nm == MIN_RADAR_SEPARATION_NM || min_nm == LOW_VISIBILITY_SEPARATION_NM,
         "approach_separation_nm: a minimum of {min_nm} nm"
     );
-    let nm = WAKE_APPROACH_NM[leader.index()][follower.index()].max(min_nm);
+    let nm = scheme.approach_nm()[leader.index()][follower.index()].max(min_nm);
     assert!(
         (min_nm..=8).contains(&nm),
         "approach_separation_nm: {nm} nm for {leader:?} then {follower:?}"
@@ -290,11 +327,12 @@ pub const MAX_FINAL_APPROACH_NM: u32 = 50;
 /// The most any taxi may be longer than the straight measure, in metres.
 /// See [`MAX_EXIT_EXTRA_MS`].
 pub const MAX_DETOUR_M: u32 = 20_000;
-/// The longest single taxi, at [`TAXI_KT`]: no two points are more than
+/// The longest single taxi, in metres: no two points are more than
 /// `4 * MAX_REACH_M` apart by `x` plus `y`, and [`MAX_DETOUR_M`] comes on
-/// top. See [`MAX_EXIT_EXTRA_MS`].
-pub const MAX_TAXI_MS: Ms =
-    ((4 * MAX_REACH_M + MAX_DETOUR_M as u64) * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
+/// top. A table of taxi distances may hold nothing longer.
+pub const MAX_TAXI_M: u64 = 4 * MAX_REACH_M + MAX_DETOUR_M as u64;
+/// The time [`MAX_TAXI_M`] takes at [`TAXI_KT`]. See [`MAX_EXIT_EXTRA_MS`].
+pub const MAX_TAXI_MS: Ms = (MAX_TAXI_M * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
 
 /// The short performance table kept for each aircraft type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,27 +345,45 @@ pub struct AircraftType {
     pub approach_speed_kt: u32,
     /// Runway length the type needs, in metres.
     pub runway_m: u32,
+    /// Runway length it needs to land, in metres, at an airport that tells
+    /// landings from take-offs: a round figure for a normal landing weight
+    /// with a safety margin. **Check.**
+    pub landing_m: u32,
     /// Whether it is a jet, which rolls on to a runway's jet exit.
     pub jet: bool,
 }
 
 /// A jet, with its designator, wake class, approach speed in knots and the
-/// runway it needs in metres.
-const fn jet(icao: &'static str, wake: WakeClass, kt: u32, runway_m: u32) -> AircraftType {
-    let ty = prop(icao, wake, kt, runway_m);
+/// runway it needs in metres, to take off and to land.
+const fn jet(
+    icao: &'static str,
+    wake: WakeClass,
+    kt: u32,
+    (runway_m, landing_m): (u32, u32),
+) -> AircraftType {
+    let ty = prop(icao, wake, kt, (runway_m, landing_m));
     AircraftType { jet: true, ..ty }
 }
 
 /// The same for a propeller plane.
-const fn prop(icao: &'static str, wake: WakeClass, kt: u32, runway_m: u32) -> AircraftType {
+const fn prop(
+    icao: &'static str,
+    wake: WakeClass,
+    kt: u32,
+    (runway_m, landing_m): (u32, u32),
+) -> AircraftType {
     assert!(kt > 0, "prop: approach speed of zero");
-    assert!(runway_m > 0, "prop: runway length of zero");
+    assert!(
+        landing_m > 0 && landing_m <= runway_m,
+        "prop: a landing needs no runway, or more than a take-off"
+    );
     assert!(!icao.is_empty(), "prop: empty ICAO designator");
     AircraftType {
         icao,
         wake,
         approach_speed_kt: kt,
         runway_m,
+        landing_m,
         jet: false,
     }
 }
@@ -335,20 +391,20 @@ const fn prop(icao: &'static str, wake: WakeClass, kt: u32, runway_m: u32) -> Ai
 /// Every aircraft type the simulator knows. Saved state refers to a type by
 /// its position here, so append new types at the end.
 pub const AIRCRAFT_TYPES: [AircraftType; 14] = [
-    prop("C172", WakeClass::Light, 65, 500),
-    prop("PC12", WakeClass::Light, 85, 800),
-    prop("AT76", WakeClass::Medium, 113, 1_350),
-    prop("DH8D", WakeClass::Medium, 122, 1_400),
-    jet("E190", WakeClass::Medium, 124, 1_700),
-    jet("A320", WakeClass::Medium, 137, 2_000),
-    jet("B738", WakeClass::Medium, 144, 2_300),
-    jet("A321", WakeClass::Medium, 141, 2_300),
-    jet("B763", WakeClass::Heavy, 140, 2_500),
-    jet("A333", WakeClass::Heavy, 137, 2_500),
-    jet("B788", WakeClass::Heavy, 140, 2_600),
-    jet("A359", WakeClass::Heavy, 140, 2_600),
-    jet("B77W", WakeClass::Heavy, 149, 3_000),
-    jet("A388", WakeClass::Super, 138, 3_000),
+    prop("C172", WakeClass::Light, 65, (500, 400)),
+    prop("PC12", WakeClass::Light, 85, (800, 700)),
+    prop("AT76", WakeClass::Medium, 113, (1_350, 1_050)),
+    prop("DH8D", WakeClass::Medium, 122, (1_400, 1_290)),
+    jet("E190", WakeClass::Medium, 124, (1_700, 1_290)),
+    jet("A320", WakeClass::Medium, 137, (2_000, 1_500)),
+    jet("B738", WakeClass::Medium, 144, (2_300, 1_650)),
+    jet("A321", WakeClass::Medium, 141, (2_300, 1_600)),
+    jet("B763", WakeClass::Heavy, 140, (2_500, 1_650)),
+    jet("A333", WakeClass::Heavy, 137, (2_500, 1_750)),
+    jet("B788", WakeClass::Heavy, 140, (2_600, 1_600)),
+    jet("A359", WakeClass::Heavy, 140, (2_600, 1_950)),
+    jet("B77W", WakeClass::Heavy, 149, (3_000, 1_850)),
+    jet("A388", WakeClass::Super, 138, (3_000, 2_100)),
 ];
 
 /// Position of a type in [`AIRCRAFT_TYPES`], by ICAO designator.
@@ -381,7 +437,7 @@ pub fn aircraft(index: u16) -> &'static AircraftType {
         )
     });
     assert!(
-        ty.approach_speed_kt > 0 && ty.runway_m > 0,
+        ty.approach_speed_kt > 0 && ty.runway_m >= ty.landing_m && ty.landing_m > 0,
         "D1: {} has a zero speed or runway length",
         ty.icao
     );
@@ -417,6 +473,7 @@ const _: () = {
     while i < AIRCRAFT_TYPES.len() {
         assert!(AIRCRAFT_TYPES[i].approach_speed_kt > 0);
         assert!(AIRCRAFT_TYPES[i].runway_m > 0);
+        assert!(AIRCRAFT_TYPES[i].landing_m > 0);
         i += 1;
     }
 
@@ -448,6 +505,7 @@ const _: () = {
         let mut follower = 1;
         while follower < 4 {
             assert!(WAKE_APPROACH_NM[leader][follower] <= WAKE_APPROACH_NM[leader][follower - 1]);
+            assert!(RECAT_APPROACH_NM[leader][follower] <= RECAT_APPROACH_NM[leader][follower - 1]);
             assert!(WAKE_DEPARTURE_MS[leader][follower] <= WAKE_DEPARTURE_MS[leader][follower - 1]);
             follower += 1;
         }
@@ -506,31 +564,31 @@ mod tests {
     #[test]
     fn approach_separation_matches_doc_4444() {
         assert_eq!(
-            approach_separation_nm(Heavy, Light, MIN_RADAR_SEPARATION_NM),
+            approach_separation_nm(WakeScheme::Doc4444, Heavy, Light, MIN_RADAR_SEPARATION_NM),
             6
         );
         assert_eq!(
-            approach_separation_nm(Heavy, Medium, MIN_RADAR_SEPARATION_NM),
+            approach_separation_nm(WakeScheme::Doc4444, Heavy, Medium, MIN_RADAR_SEPARATION_NM),
             5
         );
         assert_eq!(
-            approach_separation_nm(Heavy, Heavy, MIN_RADAR_SEPARATION_NM),
+            approach_separation_nm(WakeScheme::Doc4444, Heavy, Heavy, MIN_RADAR_SEPARATION_NM),
             4
         );
         assert_eq!(
-            approach_separation_nm(Medium, Light, MIN_RADAR_SEPARATION_NM),
+            approach_separation_nm(WakeScheme::Doc4444, Medium, Light, MIN_RADAR_SEPARATION_NM),
             5
         );
         assert_eq!(
-            approach_separation_nm(Super, Heavy, MIN_RADAR_SEPARATION_NM),
+            approach_separation_nm(WakeScheme::Doc4444, Super, Heavy, MIN_RADAR_SEPARATION_NM),
             6
         );
         assert_eq!(
-            approach_separation_nm(Super, Medium, MIN_RADAR_SEPARATION_NM),
+            approach_separation_nm(WakeScheme::Doc4444, Super, Medium, MIN_RADAR_SEPARATION_NM),
             7
         );
         assert_eq!(
-            approach_separation_nm(Super, Light, MIN_RADAR_SEPARATION_NM),
+            approach_separation_nm(WakeScheme::Doc4444, Super, Light, MIN_RADAR_SEPARATION_NM),
             8
         );
     }
@@ -538,11 +596,26 @@ mod tests {
     #[test]
     fn low_visibility_raises_only_the_smaller_minimums() {
         let low = LOW_VISIBILITY_SEPARATION_NM;
-        assert_eq!(approach_separation_nm(Medium, Medium, low), 6);
-        assert_eq!(approach_separation_nm(Heavy, Heavy, low), 6);
-        assert_eq!(approach_separation_nm(Heavy, Light, low), 6);
-        assert_eq!(approach_separation_nm(Super, Medium, low), 7);
-        assert_eq!(approach_separation_nm(Super, Light, low), 8);
+        assert_eq!(
+            approach_separation_nm(WakeScheme::Doc4444, Medium, Medium, low),
+            6
+        );
+        assert_eq!(
+            approach_separation_nm(WakeScheme::Doc4444, Heavy, Heavy, low),
+            6
+        );
+        assert_eq!(
+            approach_separation_nm(WakeScheme::Doc4444, Heavy, Light, low),
+            6
+        );
+        assert_eq!(
+            approach_separation_nm(WakeScheme::Doc4444, Super, Medium, low),
+            7
+        );
+        assert_eq!(
+            approach_separation_nm(WakeScheme::Doc4444, Super, Light, low),
+            8
+        );
     }
 
     #[test]
@@ -556,7 +629,12 @@ mod tests {
             (Super, Super),
         ] {
             assert_eq!(
-                approach_separation_nm(leader, follower, MIN_RADAR_SEPARATION_NM),
+                approach_separation_nm(
+                    WakeScheme::Doc4444,
+                    leader,
+                    follower,
+                    MIN_RADAR_SEPARATION_NM
+                ),
                 3
             );
         }
@@ -597,7 +675,12 @@ mod tests {
         for (l, leader) in CLASSES.iter().enumerate() {
             for (f, follower) in CLASSES.iter().enumerate() {
                 assert_eq!(
-                    approach_separation_nm(*leader, *follower, MIN_RADAR_SEPARATION_NM),
+                    approach_separation_nm(
+                        WakeScheme::Doc4444,
+                        *leader,
+                        *follower,
+                        MIN_RADAR_SEPARATION_NM
+                    ),
                     expected[l][f],
                     "{follower:?} behind {leader:?}"
                 );

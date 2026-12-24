@@ -1,6 +1,6 @@
 //! Turning the separation tables into time gaps at the runway threshold.
 
-use crate::data::{AircraftType, MIN_RADAR_SEPARATION_NM, approach_separation_nm};
+use crate::data::{AircraftType, MIN_RADAR_SEPARATION_NM, WakeScheme, approach_separation_nm};
 use crate::{MS_PER_HOUR, Ms};
 
 /// Time in whole milliseconds for an aircraft at `speed_kt` knots to cover
@@ -32,8 +32,8 @@ pub fn gap_ms(distance_nm: u32, speed_kt: u32) -> Option<Ms> {
 /// Required time between two arrivals crossing the same runway threshold.
 ///
 /// The separation in miles must hold along the whole final approach, which
-/// is `final_approach_nm` long, and is at least `min_nm` (see
-/// [`approach_separation_nm`]).
+/// is `final_approach_nm` long, and is at least `min_nm` and the wake minimum
+/// of `scheme` (see [`approach_separation_nm`]).
 ///
 /// - If the follower is at least as fast as the leader, the two are closest
 ///   when the leader reaches the threshold, so the gap is the separation
@@ -50,9 +50,14 @@ pub fn approach_gap_ms(
     leader: &AircraftType,
     follower: &AircraftType,
     final_approach_nm: u32,
-    min_nm: u32,
+    (scheme, min_nm): (WakeScheme, u32),
 ) -> Ms {
-    let sep = u64::from(approach_separation_nm(leader.wake, follower.wake, min_nm));
+    let sep = u64::from(approach_separation_nm(
+        scheme,
+        leader.wake,
+        follower.wake,
+        min_nm,
+    ));
     let path = u64::from(final_approach_nm);
     let vl = u64::from(leader.approach_speed_kt);
     let vf = u64::from(follower.approach_speed_kt);
@@ -92,6 +97,30 @@ mod tests {
 
     fn ty(icao: &str) -> &'static AircraftType {
         aircraft(aircraft_index(icao).unwrap())
+    }
+
+    /// The gap by the table of ICAO Doc 4444.
+    fn approach_gap_ms(
+        leader: &AircraftType,
+        follower: &AircraftType,
+        final_nm: u32,
+        min_nm: u32,
+    ) -> Ms {
+        super::approach_gap_ms(leader, follower, final_nm, (WakeScheme::Doc4444, min_nm))
+    }
+
+    #[test]
+    fn newer_wake_gaps_bring_most_pairs_closer() {
+        // An A320 (137 kt) behind a B77W (149 kt) on a 6 nm final needs 4 nm
+        // rather than 5: 10 / 137 h - 6 / 149 h = 262 773.7 - 144 966.4 ms.
+        let recat = |leader, follower| {
+            super::approach_gap_ms(ty(leader), ty(follower), 6, (WakeScheme::Recat, 3))
+        };
+        assert_eq!(recat("B77W", "A320"), 117_808);
+        assert_eq!(approach_gap_ms(ty("B77W"), ty("A320"), 6, 3), 144_085);
+        // Heavy behind heavy comes down to the ordinary minimum: 3 nm at
+        // 149 kt = 72 483.2 ms.
+        assert_eq!(recat("B77W", "B77W"), 72_484);
     }
 
     #[test]
@@ -178,7 +207,8 @@ mod tests {
         use crate::data::AIRCRAFT_TYPES;
         for leader in &AIRCRAFT_TYPES {
             for follower in &AIRCRAFT_TYPES {
-                let sep = approach_separation_nm(leader.wake, follower.wake, 3);
+                let sep =
+                    approach_separation_nm(WakeScheme::Doc4444, leader.wake, follower.wake, 3);
                 let plain = gap_ms(sep, follower.approach_speed_kt).unwrap();
                 for f in 0..=15 {
                     let gap = approach_gap_ms(leader, follower, f, 3);

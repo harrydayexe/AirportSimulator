@@ -4,8 +4,8 @@
 use crate::Ms;
 use crate::config::RunwayConfig;
 use crate::data::{
-    CLOSE_PARALLEL_M, MAX_DETOUR_M, MAX_REACH_M, MAX_TAXI_MS, MEDIUM_PARALLEL_M, METRES_PER_NM,
-    MIN_JET_EXIT_PERCENT, NEAR_PARALLEL_DEG, SIN_E4, TAXI_KT,
+    CLOSE_PARALLEL_M, MAX_DETOUR_M, MAX_REACH_M, MAX_TAXI_M, MAX_TAXI_MS, MEDIUM_PARALLEL_M,
+    METRES_PER_NM, MIN_JET_EXIT_PERCENT, NEAR_PARALLEL_DEG, SIN_E4, TAXI_KT,
 };
 
 /// A point in metres east and north of the airport's origin.
@@ -237,8 +237,18 @@ pub fn taxi_ms(from: Point, to: Point, detour_m: u32) -> Ms {
         "taxi_ms: {metres} m between {from:?} and {to:?}"
     );
     assert!(detour_m <= MAX_DETOUR_M, "Y2: a detour of {detour_m} m");
-    let ms = ((metres + u64::from(detour_m)) * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
-    assert!(ms <= MAX_TAXI_MS, "taxi_ms: {ms} ms");
+    taxi_time_ms(metres + u64::from(detour_m))
+}
+
+/// Time to taxi `metres` at [`TAXI_KT`], rounded up.
+///
+/// # Panics
+/// If that is further than any taxi may be (Y2).
+#[must_use]
+pub fn taxi_time_ms(metres: u64) -> Ms {
+    assert!(metres <= MAX_TAXI_M, "Y2: a taxi of {metres} m");
+    let ms = (metres * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
+    assert!(ms <= MAX_TAXI_MS, "taxi_time_ms: {ms} ms");
     ms
 }
 
