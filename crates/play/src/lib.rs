@@ -19,6 +19,7 @@ pub mod geom;
 pub mod looks;
 pub mod midfield;
 pub mod motion;
+pub mod plans;
 pub mod preset;
 pub mod scene;
 pub mod session;

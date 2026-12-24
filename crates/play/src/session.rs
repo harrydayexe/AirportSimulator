@@ -15,6 +15,7 @@ use crate::disruptions::{Disruption, Disruptions};
 use crate::events::{EventKind, EventLine, Severity, line_for, seconds};
 use crate::feed::{Feed, TAG_SCENE, TAG_SURPRISES, TAG_TRIGGERS};
 use crate::motion::{FrameColumns, Planner, RosterEntry};
+use crate::plans::{Planning, REVIEW_MS};
 use crate::preset::Preset;
 use crate::scene::Scene;
 use crate::stats::{History, SAMPLE_MS, Stats, Tally};
@@ -146,6 +147,7 @@ enum Due {
     Sample,
     Feed,
     Surprise,
+    Runways,
 }
 
 /// A live airport.
@@ -156,9 +158,11 @@ pub struct Session {
     planner: Planner,
     feed: Feed,
     surprises: Surprises,
+    planning: Planning,
     speed: Speed,
     now: Ms,
     next_sample: Ms,
+    next_review: Ms,
     tally: Tally,
     disruptions: Disruptions,
     events: VecDeque<EventLine>,
@@ -211,7 +215,7 @@ impl Session {
         let airport = Airport::new(config).expect("presets are valid");
         let planner = Planner::new(scene, det::mix(options.seed, TAG_SCENE), &airport);
         let airfield = Airfield::of(&airport.snapshot(), WeatherEnds::default());
-        let session = Self {
+        let mut session = Self {
             options,
             feed: Feed::new(options.seed, demand, options.rush_hours),
             surprises: Surprises::new(
@@ -219,11 +223,13 @@ impl Session {
                 det::mix(options.seed, TAG_TRIGGERS),
                 options.surprises,
             ),
+            planning: Planning::new(options.preset.operations().map_or(&[], |o| o.plans)),
             speed: options.speed,
             airport,
             planner,
             now: 0,
             next_sample: 0,
+            next_review: REVIEW_MS,
             tally: Tally::default(),
             disruptions: Disruptions::default(),
             events: VecDeque::new(),
@@ -236,6 +242,9 @@ impl Session {
             surprise_rejections: 0,
             settled_at: None,
         };
+        session.review_runways();
+        session.events.clear();
+        session.refresh_airfield();
         assert_eq!(session.airport.now_ms(), 0, "session: airport not at 0");
         session
     }
@@ -357,6 +366,10 @@ impl Session {
                     self.send(&command);
                 }
                 Due::Surprise => self.fire_surprise(at),
+                Due::Runways => {
+                    self.review_runways();
+                    self.next_review += REVIEW_MS;
+                }
             }
         }
         self.advance_airport(t);
@@ -371,6 +384,9 @@ impl Session {
             Some((self.next_sample, Due::Sample)),
             self.feed.next_due().map(|at| (at, Due::Feed)),
             self.surprises.next_due().map(|at| (at, Due::Surprise)),
+            self.planning
+                .chooses()
+                .then_some((self.next_review, Due::Runways)),
         ]
         .into_iter()
         .flatten()
@@ -476,6 +492,24 @@ impl Session {
                 self.surprise_rejections += 1;
             }
         }
+        self.review_runways();
+    }
+
+    /// Puts the airport on the runway plan that suits it now, if it has
+    /// plans and is on another.
+    fn review_runways(&mut self) {
+        if !self.planning.chooses() {
+            return;
+        }
+        let snapshot = self.airport.snapshot();
+        assert_eq!(snapshot.now_ms, self.now, "session: airport off time");
+        if let Some(command) = self.planning.review(self.airport.config(), &snapshot) {
+            let outputs = self.send(&command);
+            assert!(
+                !outputs.iter().any(|o| matches!(o, Output::Rejected { .. })),
+                "session: a runway plan refused: {outputs:?}"
+            );
+        }
     }
 
     /// Brings the views up to date after a command the user gave.
@@ -565,6 +599,7 @@ impl Session {
             Output::Rejected { reason, .. } => Some(*reason),
             _ => None,
         });
+        self.review_runways();
         self.after_command();
         rejected.map_or_else(CommandResult::accepted, |reason| {
             CommandResult::refused(refusal_text(reason))
@@ -756,8 +791,12 @@ impl Session {
         })
     }
 
-    /// Sets what `runway` is used for.
+    /// Sets what `runway` is used for. From then on the runways are the
+    /// user's to choose, and the airport no longer changes plan by itself.
     pub fn set_runway_mode(&mut self, runway: &str, mode: RunwayMode) -> CommandResult {
+        if self.airport.config().runway_index(runway).is_some() {
+            self.planning.leave_to_user();
+        }
         self.user(&Command::SetRunwayMode {
             runway: runway.to_owned(),
             mode,
