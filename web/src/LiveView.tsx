@@ -3,7 +3,7 @@
 // the session in Rust works out every position, time and rule, and this page
 // calls its methods and stores what they return. Turning decimetres and
 // tenths of a degree into pixels and radians is drawing.
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type CommandResult,
   type Session,
@@ -60,19 +60,22 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
   const seed = parseSeed(seedText);
 
   const session = useSession({
-    ready,
     active,
-    defaults: DEFAULT_START,
+    initialSpeed: DEFAULT_START.speed,
     onFrame: (live) => canvasRef.current && drawMap(canvasRef.current, live, ground),
   });
-  const { layout, airfield, panel, history, speed, stopped, error } = session;
+  const { live, layout, airfield, panel, history, speed, stopped, error, start: begin } = session;
   const runway = layout?.runways.find((r) => r.name === chosenRunway)?.name ?? layout?.runways[0]?.name ?? "";
   const terminal = layout?.terminals.find((t) => t.name === chosenTerminal)?.name ?? layout?.terminals[0]?.name ?? "";
+
+  useEffect(() => {
+    if (ready && active && !live.current) begin(DEFAULT_START);
+  }, [ready, active, live, begin]);
 
   const start = () => {
     if (seed === undefined) return;
     setMessage("");
-    session.start({
+    begin({
       ...DEFAULT_START,
       seed,
       preset,

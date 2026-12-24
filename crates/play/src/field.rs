@@ -333,6 +333,14 @@ impl Taxiways {
         best
     }
 
+    /// The place nearest `p`, and how far every join is from it.
+    fn all_from(&self, p: Point) -> (Place, Reached) {
+        let place = self.nearest(p);
+        let reached = self.explore(place, None, &BTreeSet::new());
+        assert!(!reached.is_empty(), "all_from: nothing joins {p:?}");
+        (place, reached)
+    }
+
     /// How far `to` is from `from`, and the join the way there passes last,
     /// if any, once `reached` has been worked out from `from`.
     fn far(&self, from: Place, reached: &Reached, to: Place) -> (Far, Option<usize>) {
@@ -441,8 +449,6 @@ pub struct Field {
     /// Behind each runway end, where planes stop and which way they face,
     /// from the end back.
     queues: Vec<Vec<(Point, u16)>>,
-    /// Mean distances along the taxiways, from where jets turn off.
-    distances: TaxiTable,
 }
 
 /// `dm` in whole metres, to the nearest.
@@ -589,29 +595,43 @@ impl Field {
             parking,
             aprons,
             queues: Vec::new(),
-            distances: TaxiTable {
-                to_terminals_m: Vec::new(),
-                to_ends_m: vec![Vec::new(); airport.terminals.len()],
-                between_ends_m: Vec::new(),
-            },
             ways,
         };
-        for end in ends {
-            field.measure(end, ends);
-        }
+        field.queues = ends
+            .iter()
+            .map(|end| {
+                let (start, reached) = field.ways.all_from(end.threshold);
+                field.queue(end, start, &reached)
+            })
+            .collect();
         assert_eq!(field.queues.len(), ends.len(), "Field: one queue an end");
         field
     }
 
-    /// Works out how far everything is from `end`, and the queue behind it.
-    fn measure(&mut self, end: &EndGeom, ends: &[EndGeom]) {
-        let ways = &self.ways;
-        let from = |point: Point| {
-            let place = ways.nearest(point);
-            (place, ways.explore(place, None, &BTreeSet::new()))
+    /// Mean distances along the taxiways between the runways' `ends`, where
+    /// jets turn off, and the terminals.
+    ///
+    /// # Panics
+    /// If `ends` are not the ones this ground was made with.
+    #[must_use]
+    pub fn distances(&self, ends: &[EndGeom]) -> TaxiTable {
+        assert_eq!(self.queues.len(), ends.len(), "distances: other ends");
+        let mut table = TaxiTable {
+            to_terminals_m: Vec::new(),
+            to_ends_m: vec![Vec::new(); self.stands.len()],
+            between_ends_m: Vec::new(),
         };
-        let (exit, from_exit) = from(end.jet_exit);
-        let (start, from_start) = from(end.threshold);
+        for end in ends {
+            self.measure(end, ends, &mut table);
+        }
+        table
+    }
+
+    /// Adds how far everything is from `end` to `table`.
+    fn measure(&self, end: &EndGeom, ends: &[EndGeom], table: &mut TaxiTable) {
+        let ways = &self.ways;
+        let (exit, from_exit) = ways.all_from(end.jet_exit);
+        let (start, from_start) = ways.all_from(end.threshold);
         let means = |place: Place, reached: &Reached, into: bool| -> Vec<u32> {
             let to_stand = |stand: &Stand| {
                 let (far, _) = ways.far(place, reached, ways.nearest(stand.access));
@@ -625,20 +645,23 @@ impl Field {
         };
         let to_terminals = means(exit, &from_exit, true);
         let to_end = means(start, &from_start, false);
-        let between = ends
+        let between: Vec<u32> = ends
             .iter()
             .map(|other| {
                 let place = ways.nearest(other.threshold);
                 whole_metres(ways.far(start, &from_start, place).0.length)
             })
             .collect();
-        let queue = self.queue(end, start, &from_start);
-        self.distances.to_terminals_m.push(to_terminals);
-        for (row, metres) in self.distances.to_ends_m.iter_mut().zip(to_end) {
+        assert_eq!(
+            between.len(),
+            2 * self.middles.len(),
+            "measure: two ends a runway"
+        );
+        table.to_terminals_m.push(to_terminals);
+        for (row, metres) in table.to_ends_m.iter_mut().zip(to_end) {
             row.push(metres);
         }
-        self.distances.between_ends_m.push(between);
-        self.queues.push(queue);
+        table.between_ends_m.push(between);
     }
 
     /// The queue behind `end`: places every [`QUEUE_SPACING_DM`] of the
@@ -828,12 +851,6 @@ impl Field {
     #[must_use]
     pub fn backs_out_to(&self, from: Point, spot: &Stand) -> Option<Point> {
         (!self.ways.contains(from)).then_some(spot.access)
-    }
-
-    /// Mean distances along the taxiways.
-    #[must_use]
-    pub fn distances(&self) -> &TaxiTable {
-        &self.distances
     }
 }
 

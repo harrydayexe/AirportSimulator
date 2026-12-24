@@ -60,6 +60,7 @@ export const DEFAULT_START: Start = {
 /** A running session and the latest of what it returned, kept outside React. */
 export interface Live {
   session: Session;
+  preset: Preset;
   seed: string;
   layout: PlainLayout;
   roster: Map<number, Aircraft>;
@@ -103,10 +104,11 @@ interface SessionHandle {
   command(run: (session: Session) => CommandResult): Outcome | undefined;
 }
 
-function open(session: Session, seed: string): Live {
+function open(session: Session, { preset, seed }: Start): Live {
   return {
     session,
-    seed,
+    preset,
+    seed: String(seed),
     layout: copyLayout(session),
     roster: new Map(),
     airfield: copyAirfield(session),
@@ -146,19 +148,18 @@ function advance(live: Live, elapsedMs: number): void {
 }
 
 /**
- * Runs a live session while `active`: a page that isn't showing neither
- * ticks nor draws. `defaults` starts the first one, once `ready`.
+ * Runs the live session that the page starts, while `active`: a page that
+ * isn't showing neither ticks nor draws.
  */
 export function useSession({
-  ready,
   active,
-  defaults,
+  initialSpeed,
   onFrame,
   onPanel,
 }: {
-  ready: boolean;
   active: boolean;
-  defaults: Start;
+  /** What to show as the speed until there is a session. */
+  initialSpeed: Speed;
   /** Draws a frame, every animation frame. */
   onFrame: (live: Live) => void;
   /** Reads more of the session for the panel, four times a second. */
@@ -171,7 +172,7 @@ export function useSession({
   const [airfield, setAirfield] = useState<PlainAirfield | undefined>();
   const [panel, setPanel] = useState<Panel | undefined>();
   const [history, setHistory] = useState<PlainHistory | undefined>();
-  const [speed, setSpeedState] = useState<Speed>(defaults.speed);
+  const [speed, setSpeedState] = useState<Speed>(initialSpeed);
   const [stopped, setStopped] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
   const stoppedRef = useRef(false);
@@ -198,7 +199,7 @@ export function useSession({
         if (from.underWay) session.skipToOpening();
         options.free();
         const old = liveRef.current;
-        const live = open(session, String(from.seed));
+        const live = open(session, from);
         liveRef.current = live;
         old?.session.free();
         setLayout(live.layout);
@@ -214,10 +215,6 @@ export function useSession({
     },
     [stop],
   );
-
-  useEffect(() => {
-    if (ready && active && !liveRef.current) start(defaults);
-  }, [ready, active, defaults, start]);
 
   useEffect(() => {
     if (!active) return;

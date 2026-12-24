@@ -217,7 +217,7 @@ impl Preset {
         let mut config = self.settings();
         let scene = Scene::laid_out(self, &config);
         let ground = config.ground.as_mut().expect("a preset has gates");
-        ground.taxi = scene.field().map(|field| field.distances().clone());
+        ground.taxi = scene.field().map(|field| field.distances(&scene.ends));
         assert!(
             ground.taxi.is_some() == self.row().is_some(),
             "open: {self:?} measured by the wrong rule"
@@ -231,7 +231,7 @@ impl Preset {
     }
 
     /// The airport's configuration without its taxi table.
-    fn settings(self) -> AirportConfig {
+    pub(crate) fn settings(self) -> AirportConfig {
         let mut config = match self {
             Self::ParallelsAndCrossing => AirportConfig::demo_with_ground(),
             Self::SingleRunway => {

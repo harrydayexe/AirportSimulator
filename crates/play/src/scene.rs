@@ -525,10 +525,11 @@ fn terminal_geoms(
 }
 
 impl Scene {
-    /// The scene of `preset`.
+    /// The scene of `preset`. It does not measure how far planes taxi, which
+    /// takes much longer than laying out the ground.
     #[must_use]
     pub fn of(preset: Preset) -> Self {
-        preset.open().1
+        Self::laid_out(preset, &preset.settings())
     }
 
     /// The scene of `preset`, whose airport's settings, but for the taxi

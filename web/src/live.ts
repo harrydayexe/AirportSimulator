@@ -19,9 +19,12 @@ import init, {
   GroundKind,
   LineKind,
   Phase,
+  type Preset,
   Severity,
   Shape,
   WakeClass,
+  catalogue,
+  layoutOf,
 } from "./wasm/airport_play_wasm.js";
 import wasmUrl from "./wasm/airport_play_wasm_bg.wasm" with { type: "file" };
 
@@ -199,8 +202,37 @@ function copySurroundings(s: SurroundingsLayout | undefined): PlainSurroundings 
   return plain;
 }
 
-export function copyLayout(session: Session): PlainLayout {
-  const l: Layout = session.layout();
+/** A plain copy of the card of an airport to choose. */
+export interface PlainAirportCard {
+  preset: Preset;
+  code: string;
+  name: string;
+  place: string;
+  flights: string;
+  sharePercent: number;
+  runways: string;
+  note: string;
+}
+
+/** A card for each real airport. */
+export const copyCatalogue = (): PlainAirportCard[] =>
+  each(catalogue(), (c) => ({
+    preset: c.preset,
+    code: c.code,
+    name: c.name,
+    place: c.place,
+    flights: c.flights,
+    sharePercent: c.sharePercent,
+    runways: c.runways,
+    note: c.note,
+  }));
+
+export const copyLayout = (session: Session): PlainLayout => plainLayout(session.layout());
+
+/** The layout of the airport of `preset`, without a session there. */
+export const copyLayoutOf = (preset: Preset): PlainLayout => plainLayout(layoutOf(preset));
+
+function plainLayout(l: Layout): PlainLayout {
   const stand = (s: { x: number; y: number; heading: number }) => ({ x: s.x, y: s.y, heading: s.heading });
   const plain: PlainLayout = {
     runways: each(l.runways, (r) => ({

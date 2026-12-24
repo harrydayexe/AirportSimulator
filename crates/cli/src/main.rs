@@ -32,6 +32,7 @@ commands:
   replay          play one seed of `seeds` again and print its report
   play            run a live session natively and print a JSON summary: the
                   fingerprint, the stats and frames every 30 sim minutes
+  airports        print a card for each real airport as JSON
 
 options for demo, gen and replay:
   --seed N        random seed: for replay, of the whole run (default 1)
@@ -303,6 +304,9 @@ fn run(args: &[String]) -> Result<Printed, String> {
     let Some((command, rest)) = args.split_first() else {
         return Err(USAGE.to_owned());
     };
+    if command == "airports" && rest.is_empty() {
+        return Ok(play_cmd::airports());
+    }
     if !TAKEN_BY
         .iter()
         .any(|(_, commands)| commands.contains(&command.as_str()))
@@ -1329,6 +1333,15 @@ mod tests {
         assert_eq!(summary["rejected"], 0);
         assert!(run(&args(&["play", "--preset", "nowhere"])).is_err());
         assert!(run(&args(&["play", "--hours", "0"])).is_err());
+    }
+
+    #[test]
+    fn airports_prints_a_card_for_each_real_airport() {
+        let printed = run(&args(&["airports"])).unwrap();
+        let cards: serde_json::Value = serde_json::from_str(&printed.text).unwrap();
+        assert_eq!(cards.as_array().unwrap().len(), 10);
+        assert_eq!(cards[0]["code"], "LHR");
+        assert!(run(&args(&["airports", "--seed", "1"])).is_err());
     }
 
     #[test]

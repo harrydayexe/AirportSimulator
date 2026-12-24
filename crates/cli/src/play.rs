@@ -115,6 +115,11 @@ fn to_text(value: &impl Serialize) -> String {
     serde_json::to_string(value).expect("a summary serialises") + "\n"
 }
 
+/// `airport-sim airports`: what the browser shows for choosing one.
+pub fn airports() -> Printed {
+    Printed::ok(to_text(&play::catalogue::catalogue()))
+}
+
 /// The serde name of one of `play`'s enumerated values, which
 /// [`parse_name`] reads.
 fn name(value: &impl Serialize) -> String {

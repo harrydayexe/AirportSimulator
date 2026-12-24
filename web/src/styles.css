@@ -1021,6 +1021,7 @@ th {
 .place {
   position: absolute;
   display: flex;
+  visibility: hidden;
   gap: 4px;
   align-items: center;
   color: #5a5a52;
@@ -1046,8 +1047,117 @@ th {
 .label.pan-pan {
   background: #f0a020;
 }
+.picker {
+  z-index: 5;
+  overflow-y: auto;
+  background: var(--surface-0);
+}
+.picker-page {
+  display: grid;
+  gap: 16px;
+  max-width: 1392px;
+  margin: 0 auto;
+  padding: 16px;
+}
+.picker header {
+  flex-wrap: nowrap;
+  gap: 14px;
+  align-items: start;
+  justify-content: start;
+}
+.picker header p {
+  margin: 0;
+}
+.airports {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.airports a {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.airports a:hover,
+.airports a:focus-visible {
+  outline: 1px solid var(--series-1);
+  outline-offset: 0;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 6px 20px rgb(0 0 0 / 22%);
+}
+.airports .picture {
+  position: relative;
+  display: grid;
+  aspect-ratio: 8 / 5;
+  background: #b7c79c;
+}
+.airports canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 0.4s;
+}
+.airports canvas.drawn {
+  opacity: 1;
+}
+.airports .opening {
+  position: relative;
+  place-self: center;
+  margin: 12px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--surface-1);
+  font-weight: 600;
+}
+.airports .facts {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  font-size: 13px;
+}
+.airports .both {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+.airports .small {
+  font-size: 12px;
+}
+.airports strong {
+  font-size: 14px;
+}
+.airports .code {
+  color: var(--text-muted);
+}
+.airports .share {
+  height: 4px;
+  margin: 4px 0;
+  border-radius: 2px;
+  background: var(--grid);
+  overflow: hidden;
+}
+.airports .share span {
+  display: block;
+  height: 100%;
+  background: var(--series-1);
+}
+.attribution {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.attribution a {
+  color: inherit;
+}
 @media (prefers-reduced-motion: reduce) {
-  .haze {
+  .haze,
+  .airports canvas {
     transition: none;
   }
 }
