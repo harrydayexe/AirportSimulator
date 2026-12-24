@@ -51,7 +51,7 @@ export function TopStrip({
         )}
       </Popover>
       <strong className="clock">{clock ?? "--:--"}</strong>
-      <strong className="headline" role="status">
+      <strong className="headline" role="status" title={airfield?.headline}>
         {airfield?.headline}
       </strong>
       {airfield && (

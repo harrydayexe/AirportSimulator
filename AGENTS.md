@@ -5,7 +5,8 @@ nodes that could each run on their own machine. Every node sits behind a host, a
 all of them run in one Rust program on simulated hosts that share a fake network and clock,
 natively for seeded tests and as WebAssembly for the React demo. The full plan is in
 `design/design-proposal.md`; Phase 2 is in `design/phase-2-spec.md` and the airport page in
-`design/phase-3-3-isometric-front-end.md`.
+`design/phase-3-3-isometric-front-end.md`, tidied up in `design/phase-3-4-tidy-up.md` (what was
+decided while building that is in `design/phase-3-4-notes.md`).
 
 ## Vocabulary
 
@@ -48,6 +49,11 @@ their JS bindings to `web/src/wasm/` (generated, not committed): `airport_sim_wa
 In `play`, a `Scene` is one of two kinds. The three older presets have hand-placed taxi routes;
 `Preset::MidfieldTerminal`, the airport of the `#airport` page, has a `TaxiGraph` (`taxi.rs`) of
 east-west and north-south lanes, and every route on the ground is the shortest way along it.
+Where a landing leaves its runway is worked out in one place, `airport::layout::exit_point`, for
+the airport and the scene alike. Planes waiting to land share one ring round the airport
+(`Scene::ring`), each on a level of its own, and `approach.rs` plans the way down from it.
+`demand.rs` works out how much traffic an airport can take and which types can use it, `stops.rs`
+how long a plane stands on the runway after a mayday, and `disruptions.rs` keeps the panel's list.
 
 The web app only draws. TypeScript calls the wasm methods, stores what they return and turns
 decimetres and tenths of a degree into pixels; it does no geometry, timing or rules of its own,
