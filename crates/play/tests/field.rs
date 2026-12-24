@@ -35,6 +35,7 @@ fn length(route: &[Point]) -> i64 {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn every_stand_reaches_every_runway_end_and_back() {
     every_airport(|code, scene, field| {
         let ways = field.taxiways();
