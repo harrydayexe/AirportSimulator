@@ -174,6 +174,13 @@ impl Preset {
         Self::REAL.iter().position(|&real| real == self)
     }
 
+    /// Sim minutes from the start of a session until its page opens: the
+    /// first planes to land at a real airport take longer to fill its gates.
+    #[must_use]
+    pub fn opening_minutes(self) -> u16 {
+        if self.operations().is_some() { 150 } else { 75 }
+    }
+
     /// Where everything stands, at a real airport.
     #[must_use]
     pub fn layout(self) -> Option<&'static AirportData> {

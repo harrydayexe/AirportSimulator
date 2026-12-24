@@ -88,7 +88,7 @@ test-web: wasm
 
 # Run every simulation: the slow tests, every web seed and the seed sweeps (minutes, not seconds)
 [group("test")]
-sims: sims-rust sims-web seeds (play-seeds "300")
+sims: sims-rust sims-web seeds (play-seeds "300" "24" "invented") (play-seeds "10" "3" "real")
 
 # Run the Rust tests marked `#[ignore]`: simulations of hours of traffic, and exhaustive sweeps
 [group("test")]
@@ -112,9 +112,9 @@ seeds count="300" levels="calm rough hostile":
 
 # Play live sessions seed after seed, a day each, each by the minute and in one stride to the same fingerprint; stops at the first failure
 [group("test")]
-play-seeds count="1000" hours="24":
+play-seeds count="1000" hours="24" airports="all":
     cargo build --release -p airport-sim --features paranoid
-    target/release/airport-sim play --seeds "0..{{ count }}" --hours {{ hours }}
+    target/release/airport-sim play --seeds "0..{{ count }}" --hours {{ hours }} --airports {{ airports }}
 
 # Check motion invariants M1 to M6 every 250 ms over many seeds, each on every preset, through a disrupted day
 [group("test")]

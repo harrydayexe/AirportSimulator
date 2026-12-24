@@ -68,6 +68,7 @@ options for play:
                   london_city, charles_de_gaulle, dubai, hong_kong,
                   kennedy, o_hare, atlanta or san_francisco; a sweep takes
                   turns unless given
+  --airports A    which take turns in a sweep: all (default), invented or real
   --hours N       sim hours to run (default 24)
   --surprises L   off, occasional (default) or frequent
   --traffic L     quiet, normal (default) or busy
@@ -96,6 +97,7 @@ const TAKEN_BY: &[(&str, &[&str])] = &[
     ("--mistake", &["seeds", "replay"]),
     ("--seeds", &["seeds", "play"]),
     ("--preset", &["play"]),
+    ("--airports", &["play"]),
     ("--surprises", &["play"]),
     ("--traffic", &["play"]),
     ("--trace", &["replay"]),
@@ -223,13 +225,16 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 options.demo.hours = small(hours)?;
                 options.play.hours = Some(hours);
             }
-            "--preset" | "--surprises" | "--traffic" => {
+            "--preset" | "--airports" | "--surprises" | "--traffic" => {
                 let value = args
                     .next()
                     .ok_or_else(|| format!("{arg} needs a value\n\n{USAGE}"))?;
                 match arg.as_str() {
                     "--preset" => {
                         options.play.preset = Some(play_cmd::parse_name("preset", value)?);
+                    }
+                    "--airports" => {
+                        options.play.airports = play_cmd::parse_name("set of airports", value)?;
                     }
                     "--surprises" => {
                         options.play.surprises =
@@ -1334,5 +1339,18 @@ mod tests {
         .unwrap();
         assert!(printed.passed, "{}", printed.text);
         assert_eq!(printed.text, "play seeds 0 to 2 passed, 1 hours each\n");
+        let sweep = |airports| {
+            run(&args(&[
+                "play",
+                "--seeds",
+                "2..3",
+                "--hours",
+                "1",
+                "--airports",
+                airports,
+            ]))
+        };
+        assert!(sweep("real").unwrap().passed);
+        assert!(sweep("imaginary").is_err());
     }
 }

@@ -7,7 +7,7 @@ use play::Preset;
 use play::demand::TrafficLevel;
 use play::session::{Session, SessionOptions};
 use play::surprise::SurpriseLevel;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{Printed, SeedRange, unless_stopped};
@@ -19,11 +19,36 @@ pub const MAX_HOURS: u64 = 30 * 24;
 /// How often the summary records a frame: every 30 sim minutes.
 pub const SAMPLE_MS: u64 = 30 * 60_000;
 
+/// Which airports take turns in a sweep.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Airports {
+    /// Every one.
+    #[default]
+    All,
+    /// The ones made up for tests.
+    Invented,
+    /// The real ones.
+    Real,
+}
+
+impl Airports {
+    fn presets(self) -> &'static [Preset] {
+        match self {
+            Self::All => &Preset::ALL,
+            Self::Invented => &Preset::INVENTED,
+            Self::Real => &Preset::REAL,
+        }
+    }
+}
+
 /// What `play` was asked to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayOptions {
     /// The preset, if given; a sweep otherwise takes turns.
     pub preset: Option<Preset>,
+    /// The airports that take turns in a sweep without a preset.
+    pub airports: Airports,
     /// Traffic level, if given.
     pub traffic: Option<TrafficLevel>,
     /// Surprise level, if given.
@@ -151,8 +176,9 @@ pub fn sweep(seeds: SeedRange, options: &PlayOptions, quiet: bool) -> Printed {
     let SeedRange { first, end } = seeds;
     let mut seed = first;
     loop {
-        let turn = seed % u64::try_from(Preset::INVENTED.len()).expect("a few presets");
-        let fallback = Preset::INVENTED[usize::try_from(turn).expect("a few presets")];
+        let presets = options.airports.presets();
+        let turn = seed % u64::try_from(presets.len()).expect("a few presets");
+        let fallback = presets[usize::try_from(turn).expect("a few presets")];
         let session_options = session_options(seed, options, fallback);
         let outcome = unless_stopped(|| {
             let mut session = Session::new(session_options);

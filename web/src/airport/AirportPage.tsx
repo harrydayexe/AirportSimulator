@@ -30,7 +30,7 @@ const START: Start = {
   ...DEFAULT_START,
   preset: Preset.MidfieldTerminal,
   speed: Speed.X10,
-  skipMinutes: 75,
+  underWay: true,
 };
 
 const VIEWS: [View, string][] = [
