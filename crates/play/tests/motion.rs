@@ -154,11 +154,11 @@ fn one_arrival_flies_lands_and_taxis_to_its_gate() {
         Output::Landed { vacated_ms, .. } => Some(*vacated_ms),
         _ => None,
     });
-    // Slowing evenly to a stop at the centre: halfway in time, three
-    // quarters of the 1 600 m from the threshold.
+    // Slowing evenly to a fifth of its first speed at the centre: halfway in
+    // time, two thirds of the 1 600 m from the threshold.
     let (x, y, z, phase) = rig.at(id, u64::midpoint(lands, vacated));
     assert_eq!(phase, Phase::Rollout);
-    assert!(near((x, y, z), (-4_000, 0, 0)), "{x}");
+    assert!(near((x, y, z), (-5_333, 0, 0)), "{x}");
     // Clear at the runway's centre, then 900 m south to the terminal at
     // 15 kt: 900 x 3 600 000 / (15 x 1 852) = 116 630.6, so 116 631 ms.
     let (x, y, z, _) = rig.at(id, vacated);

@@ -123,6 +123,14 @@ pub const MIN_OCCUPANCY_MS: Ms = 30_000;
 /// **Assumption. Check.**
 pub const WET_EXTRA_OCCUPANCY_MS: Ms = 10_000;
 
+/// The speed at which a jet turns off a runway at its jet exit, in metres a
+/// second.
+pub const JET_EXIT_SPEED_M_S: u64 = 15;
+
+/// The nearest a jet exit may be to the threshold, as a percentage of the
+/// runway's length: its centre.
+pub const MIN_JET_EXIT_PERCENT: u8 = 50;
+
 /// Runway length an aircraft needs on a wet runway, as a percentage of the
 /// length it needs dry. **Assumption. Check.**
 pub const WET_LENGTH_PERCENT: u32 = 115;
@@ -144,6 +152,31 @@ pub fn arrival_occupancy_ms(class: WakeClass) -> Ms {
     );
     ms
 }
+
+/// How long a landing of type `index` takes to slow evenly from its
+/// approach speed to [`JET_EXIT_SPEED_M_S`] over `exit_m` metres, rounded up.
+///
+/// # Panics
+/// If `exit_m` is beyond the longest runway, which no configuration allows.
+#[must_use]
+pub fn slowing_ms(index: u16, exit_m: u32) -> Ms {
+    assert!(
+        exit_m <= MAX_RUNWAY_LENGTH_M,
+        "slowing_ms: an exit {exit_m} m along a runway"
+    );
+    let kt = u64::from(aircraft(index).approach_speed_kt);
+    let both = kt * METRES_PER_NM + JET_EXIT_SPEED_M_S * 3_600;
+    let ms = (2 * u64::from(exit_m) * 3_600_000).div_ceil(both);
+    assert!(
+        ms <= MAX_SLOWING_MS,
+        "slowing_ms: {ms} ms for type {index} over {exit_m} m"
+    );
+    ms
+}
+
+/// The longest [`slowing_ms`] can be: the whole of the longest runway, by a
+/// type that crosses the threshold already as slow as the exit.
+pub const MAX_SLOWING_MS: Ms = MAX_RUNWAY_LENGTH_M as u64 * 1_000 / JET_EXIT_SPEED_M_S;
 
 /// See [`DEPARTURE_OCCUPANCY_MS`].
 ///
@@ -251,9 +284,14 @@ pub const MAX_MAYDAY_INSPECTION_MS: Ms = 24 * 3_600_000;
 pub const MAX_ARRIVAL_HOLD_MS: Ms = 24 * 3_600_000;
 /// See [`MAX_EXIT_EXTRA_MS`].
 pub const MAX_FINAL_APPROACH_NM: u32 = 50;
+/// The most any taxi may be longer than the straight measure, in metres.
+/// See [`MAX_EXIT_EXTRA_MS`].
+pub const MAX_DETOUR_M: u32 = 20_000;
 /// The longest single taxi, at [`TAXI_KT`]: no two points are more than
-/// `4 * MAX_REACH_M` apart by `x` plus `y`. See [`MAX_EXIT_EXTRA_MS`].
-pub const MAX_TAXI_MS: Ms = (4 * MAX_REACH_M * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
+/// `4 * MAX_REACH_M` apart by `x` plus `y`, and [`MAX_DETOUR_M`] comes on
+/// top. See [`MAX_EXIT_EXTRA_MS`].
+pub const MAX_TAXI_MS: Ms =
+    ((4 * MAX_REACH_M + MAX_DETOUR_M as u64) * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
 
 /// The short performance table kept for each aircraft type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,37 +304,48 @@ pub struct AircraftType {
     pub approach_speed_kt: u32,
     /// Runway length the type needs, in metres.
     pub runway_m: u32,
+    /// Whether it is a jet, which rolls on to a runway's jet exit.
+    pub jet: bool,
 }
 
-const fn ac(icao: &'static str, wake: WakeClass, kt: u32, runway_m: u32) -> AircraftType {
-    assert!(kt > 0, "ac: approach speed of zero");
-    assert!(runway_m > 0, "ac: runway length of zero");
-    assert!(!icao.is_empty(), "ac: empty ICAO designator");
+/// A jet, with its designator, wake class, approach speed in knots and the
+/// runway it needs in metres.
+const fn jet(icao: &'static str, wake: WakeClass, kt: u32, runway_m: u32) -> AircraftType {
+    let ty = prop(icao, wake, kt, runway_m);
+    AircraftType { jet: true, ..ty }
+}
+
+/// The same for a propeller plane.
+const fn prop(icao: &'static str, wake: WakeClass, kt: u32, runway_m: u32) -> AircraftType {
+    assert!(kt > 0, "prop: approach speed of zero");
+    assert!(runway_m > 0, "prop: runway length of zero");
+    assert!(!icao.is_empty(), "prop: empty ICAO designator");
     AircraftType {
         icao,
         wake,
         approach_speed_kt: kt,
         runway_m,
+        jet: false,
     }
 }
 
 /// Every aircraft type the simulator knows. Saved state refers to a type by
 /// its position here, so append new types at the end.
 pub const AIRCRAFT_TYPES: [AircraftType; 14] = [
-    ac("C172", WakeClass::Light, 65, 500),
-    ac("PC12", WakeClass::Light, 85, 800),
-    ac("AT76", WakeClass::Medium, 113, 1_350),
-    ac("DH8D", WakeClass::Medium, 122, 1_400),
-    ac("E190", WakeClass::Medium, 124, 1_700),
-    ac("A320", WakeClass::Medium, 137, 2_000),
-    ac("B738", WakeClass::Medium, 144, 2_300),
-    ac("A321", WakeClass::Medium, 141, 2_300),
-    ac("B763", WakeClass::Heavy, 140, 2_500),
-    ac("A333", WakeClass::Heavy, 137, 2_500),
-    ac("B788", WakeClass::Heavy, 140, 2_600),
-    ac("A359", WakeClass::Heavy, 140, 2_600),
-    ac("B77W", WakeClass::Heavy, 149, 3_000),
-    ac("A388", WakeClass::Super, 138, 3_000),
+    prop("C172", WakeClass::Light, 65, 500),
+    prop("PC12", WakeClass::Light, 85, 800),
+    prop("AT76", WakeClass::Medium, 113, 1_350),
+    prop("DH8D", WakeClass::Medium, 122, 1_400),
+    jet("E190", WakeClass::Medium, 124, 1_700),
+    jet("A320", WakeClass::Medium, 137, 2_000),
+    jet("B738", WakeClass::Medium, 144, 2_300),
+    jet("A321", WakeClass::Medium, 141, 2_300),
+    jet("B763", WakeClass::Heavy, 140, 2_500),
+    jet("A333", WakeClass::Heavy, 137, 2_500),
+    jet("B788", WakeClass::Heavy, 140, 2_600),
+    jet("A359", WakeClass::Heavy, 140, 2_600),
+    jet("B77W", WakeClass::Heavy, 149, 3_000),
+    jet("A388", WakeClass::Super, 138, 3_000),
 ];
 
 /// Position of a type in [`AIRCRAFT_TYPES`], by ICAO designator.
@@ -421,6 +470,7 @@ const _: () = {
                 - MAX_ARRIVAL_HOLD_MS
                 - MAX_MAYDAY_INSPECTION_MS
                 - MAX_EXIT_EXTRA_MS
+                - MAX_SLOWING_MS
                 - MAX_CLOSURE_MS
                 - GO_AROUND_MS
                 - START_UP_MS
@@ -433,6 +483,21 @@ const _: () = {
 mod tests {
     use super::WakeClass::{Heavy, Light, Medium, Super};
     use super::*;
+
+    #[test]
+    fn slowing_to_the_jet_exit_takes_the_mean_of_both_speeds() {
+        // An A320 at 137 kt covers 253 724 m an hour, and 15 m/s is 54 000:
+        // 2 x 2 925 m x 3 600 000 / 307 724 = 68 437.9 ms.
+        let a320 = aircraft_index("A320").unwrap();
+        assert_eq!(slowing_ms(a320, 2_925), 68_438);
+        assert_eq!(slowing_ms(a320, 0), 0);
+        let props: Vec<&str> = AIRCRAFT_TYPES
+            .iter()
+            .filter(|t| !t.jet)
+            .map(|t| t.icao)
+            .collect();
+        assert_eq!(props, ["C172", "PC12", "AT76", "DH8D"]);
+    }
 
     #[test]
     fn approach_separation_matches_doc_4444() {

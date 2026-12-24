@@ -3433,3 +3433,138 @@ fn a_plane_sent_round_by_an_emergency_that_declares_is_planned_at_once() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 3-4, T5: jets roll on to a far exit.
+
+/// One 3 900 m runway 700 m north of the origin, with jets turning off 75%
+/// of the way down, one terminal 300 m east of the origin, and every taxi
+/// 600 m longer than it looks.
+fn far_exit() -> AirportConfig {
+    let mut runway = RunwayConfig::new("09", "27", 90, 3_900).at(0, 700);
+    runway.jet_exit_percent = Some(75);
+    let mut config = AirportConfig::new("Far exit", vec![runway]);
+    let mut ground = GroundConfig::new(&[(300, 0)], 4);
+    ground.detour_m = 600;
+    config.ground = Some(ground);
+    config
+}
+
+/// How long `aircraft` is on the runway of `config` and then taxiing in,
+/// landing on 09, or on 27 if the wind is from the west.
+fn roll_and_taxi(config: &AirportConfig, aircraft: &str, west: bool) -> (Ms, Ms) {
+    let mut a = Airport::new(config.clone()).unwrap();
+    if west {
+        send(&mut a, &[wind(270, 15)]);
+    }
+    send(&mut a, &[land("L1", aircraft, 0)]);
+    let out = advance(&mut a, MS_PER_HOUR, MS_PER_MINUTE);
+    let (on, clear) = out
+        .iter()
+        .find_map(|o| match o {
+            Output::Landed {
+                runway,
+                at_ms,
+                vacated_ms,
+                ..
+            } => {
+                assert_eq!(runway, if west { "27" } else { "09" });
+                Some((*at_ms, *vacated_ms))
+            }
+            _ => None,
+        })
+        .expect("it lands");
+    let parks = out
+        .iter()
+        .find_map(|o| match o {
+            Output::GateAssigned {
+                at_ms, parks_ms, ..
+            } => {
+                assert_eq!(*at_ms, clear);
+                Some(*parks_ms)
+            }
+            _ => None,
+        })
+        .expect("it is given a gate");
+    (clear - on, parks - clear)
+}
+
+#[test]
+fn a_jet_rolls_on_to_the_far_exit_and_taxis_in_from_there() {
+    let config = far_exit();
+    // An A320 slows from 137 kt, 253 724 m an hour, to 15 m/s, 54 000 m an
+    // hour, over 75% of 3 900 m: 2 x 2 925 x 3 600 000 / 307 724, so
+    // 68 438 ms, more than a Medium's usual 50 s. From 09 it turns off
+    // 975 m east of the centre: 675 + 700 + 600 m at 15 kt, 27 780 m an
+    // hour, takes 1 975 x 3 600 000 / 27 780 = 255 939.5 ms. From 27 it
+    // turns off 975 m west: 1 275 + 700 + 600 m take 333 693.3 ms.
+    assert_eq!(roll_and_taxi(&config, "A320", false), (68_438, 255_940));
+    assert_eq!(roll_and_taxi(&config, "A320", true), (68_438, 333_694));
+    // An AT76 turns off at the centre from either end: 300 + 700 + 600 m
+    // take 207 343.4 ms.
+    assert_eq!(roll_and_taxi(&config, "AT76", false), (50_000, 207_344));
+    assert_eq!(roll_and_taxi(&config, "AT76", true), (50_000, 207_344));
+}
+
+#[test]
+fn a_wet_runway_and_a_slow_exit_come_on_top_of_the_long_roll() {
+    let mut config = far_exit();
+    config.runways[0].exit_extra_ms = 5_000;
+    let mut a = Airport::new(config).unwrap();
+    send(
+        &mut a,
+        &[
+            Command::SetConditions {
+                visibility: Visibility::Good,
+                surface: Surface::Wet,
+            },
+            land("L1", "A320", 0),
+        ],
+    );
+    let out = advance(&mut a, MS_PER_HOUR, MS_PER_MINUTE);
+    let on_it = out.iter().find_map(|o| match o {
+        Output::Landed {
+            at_ms, vacated_ms, ..
+        } => Some(vacated_ms - at_ms),
+        _ => None,
+    });
+    assert_eq!(on_it, Some(68_438 + 5_000 + 10_000));
+}
+
+#[test]
+fn a_short_runway_never_takes_less_than_the_usual_time() {
+    // 75% of 2 000 m is 1 500 m, which an A320 covers in 35.1 s.
+    let mut config = far_exit();
+    config.runways[0].length_m = 2_000;
+    assert_eq!(roll_and_taxi(&config, "A320", false).0, 50_000);
+}
+
+#[test]
+fn an_airport_without_the_new_settings_is_as_it_was() {
+    let mut config = far_exit();
+    config.runways[0].jet_exit_percent = None;
+    config.ground.as_mut().unwrap().detour_m = 0;
+    // 300 + 700 m from the centre take 129 589.6 ms.
+    assert_eq!(roll_and_taxi(&config, "A320", false), (50_000, 129_590));
+    // A configuration saved before they existed reads as one without them.
+    let mut saved = serde_json::to_value(&config).unwrap();
+    saved["runways"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("jet_exit_percent");
+    saved["ground"].as_object_mut().unwrap().remove("detour_m");
+    let read: AirportConfig = serde_json::from_value(saved).unwrap();
+    assert_eq!(read, config);
+}
+
+#[test]
+fn an_exit_or_a_detour_outside_its_limits_is_refused() {
+    for percent in [0, 49, 101] {
+        let mut config = far_exit();
+        config.runways[0].jet_exit_percent = Some(percent);
+        assert!(config.validate().is_err(), "{percent}%");
+    }
+    let mut config = far_exit();
+    config.ground.as_mut().unwrap().detour_m = 20_001;
+    assert!(config.validate().is_err());
+}

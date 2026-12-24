@@ -21,6 +21,9 @@ const RUNWAY_Y: i64 = m(700);
 const NORTH_HALF: i64 = m(1_950);
 /// Half the length of the southern taxiway, and of its runway.
 const SOUTH_HALF: i64 = m(1_830);
+/// How far east and west of the centre each runway's jet exits are.
+const NORTH_JET_EXIT_X: i64 = m(975);
+const SOUTH_JET_EXIT_X: i64 = m(915);
 /// How far east and west of the centre the two crossings are.
 const CROSSING_X: i64 = m(740);
 /// How far east and west of the centre the stand lanes are.
@@ -66,11 +69,14 @@ const LINE_SPACING: i64 = m(100);
 #[must_use]
 pub fn taxi_graph() -> TaxiGraph {
     let mut edges = Vec::new();
-    for (side, half) in [(1, NORTH_HALF), (-1, SOUTH_HALF)] {
+    for (side, half, exit) in [
+        (1, NORTH_HALF, NORTH_JET_EXIT_X),
+        (-1, SOUTH_HALF, SOUTH_JET_EXIT_X),
+    ] {
         let taxiway = side * TAXIWAY_Y;
         let runway = side * RUNWAY_Y;
         edges.push(((-half, taxiway), (half, taxiway)));
-        for x in [-half, 0, half] {
+        for x in [-half, -exit, 0, exit, half] {
             edges.push(((x, taxiway), (x, runway)));
         }
         for x in STAND_LANES_X {
@@ -91,7 +97,7 @@ pub fn taxi_graph() -> TaxiGraph {
         edges.push(((x, -TAXIWAY_Y), (x, TAXIWAY_Y)));
     }
     let graph = TaxiGraph::new(&edges);
-    assert_eq!(graph.edges().count(), 30, "midfield: taxi lines");
+    assert_eq!(graph.edges().count(), 34, "midfield: taxi lines");
     graph
 }
 

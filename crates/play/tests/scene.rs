@@ -120,7 +120,7 @@ fn check_line(line: &[Point], from: Point, to: Point) {
     assert_eq!((line[0], *line.last().unwrap()), (from, to));
     let length: i64 = line.windows(2).map(|w| manhattan(w[0], w[1])).sum();
     let metres = |p: Point| (p.0 / 10, p.1 / 10);
-    let engine_ms = taxi_ms(metres(from), metres(to));
+    let engine_ms = taxi_ms(metres(from), metres(to), 0);
     // The engine's 15 kt over the line's length in metres, rounded up.
     let line_ms = (u64::try_from(length / 10).unwrap() * 3_600_000).div_ceil(15 * 1_852);
     assert_eq!(line_ms, engine_ms);
@@ -161,8 +161,11 @@ fn midfield_routes(s: &Scene) -> Vec<(String, Vec<Point>, Vec<Point>)> {
     let gates = u16::try_from(s.terminals[0].stands.len()).unwrap();
     let spots = SPOTS;
     let places = 18;
-    for (r, runway) in s.runways.iter().enumerate() {
-        let exit = runway.centre;
+    let exits = s.ends.iter().flat_map(|end| {
+        let runway = &s.runways[end.runway];
+        [end.exit, end.jet_exit].map(|exit| (end.runway, runway, exit))
+    });
+    for (r, runway, exit) in exits {
         for i in 0..spots {
             let to_spot = s.route_to_spot(exit, r, i);
             routes.push((format!("{} to spot {i}", runway.name), to_spot, vec![exit]));
@@ -326,6 +329,20 @@ fn the_midfield_layout_matches_the_plan() {
     assert_eq!(place("27R", 1), ((19_500, 5_900), 900));
     assert_eq!(place("27R", 4), ((16_500, 5_900), 900));
     assert_eq!(place("09R", 1), ((-18_300, -5_900), 2_700));
+    // Jets turn off three quarters of the way down: 975 m past the middle
+    // of 09L/27R and 915 m past that of 09R/27L, each on its own link.
+    let exits = |end: &str| {
+        let end = &s.ends[s.end_index(end).unwrap()];
+        (end.jet_exit, end.exit)
+    };
+    assert_eq!(exits("09L"), ((9_750, 7_000), (0, 7_000)));
+    assert_eq!(exits("27R"), ((-9_750, 7_000), (0, 7_000)));
+    assert_eq!(exits("09R"), ((9_150, -7_000), (0, -7_000)));
+    assert_eq!(exits("27L"), ((-9_150, -7_000), (0, -7_000)));
+    assert_eq!(
+        s.route_to_gate((9_750, 7_000), 0, 0, 1)[..2],
+        [(9_750, 7_000), (9_750, 5_900)]
+    );
     // Off 09L/27R at (0, 700 m) to gate 1, 75 m west of the middle pier at
     // y = 95 m: down the exit, west to the lane at x = -170 m, down it and
     // in.

@@ -42,11 +42,11 @@ use crate::data::{
     AIRCRAFT_TYPES, END_CHANGE_TAILWIND_KT, GO_AROUND_MS, LOW_VISIBILITY_SEPARATION_NM,
     MAX_APPROACH_TAILWIND_KT, MAX_ARRIVAL_HOLD_MS, MAX_CLOSURE_MS, MAX_FILING_AHEAD_MS,
     MAX_TIME_MS, MIN_OCCUPANCY_MS, MIN_RADAR_SEPARATION_NM, TAKE_OFF_AHEAD_OF_LANDING_NM,
-    WET_EXTRA_OCCUPANCY_MS, WET_LENGTH_PERCENT, WakeClass, aircraft, aircraft_index,
-    arrival_occupancy_ms, departure_occupancy_ms, departure_separation_ms,
+    WET_EXTRA_OCCUPANCY_MS, WET_LENGTH_PERCENT, aircraft, aircraft_index, arrival_occupancy_ms,
+    departure_occupancy_ms, departure_separation_ms, slowing_ms,
 };
 use crate::fingerprint::fingerprint;
-use crate::layout::{self, Point, Relation};
+use crate::layout::{self, Point, Relation, exit_m, exit_point};
 use crate::separation::{approach_gap_ms, gap_ms};
 use crate::wind::{Wind, angle_between, components};
 
@@ -157,6 +157,25 @@ struct Last {
     aircraft: u16,
     /// A landing on a wet runway, which kept it for longer.
     wet: bool,
+}
+
+impl Last {
+    /// The same movement, of `kind`, as a slot nothing can displace. Its
+    /// inspection, if it had one, is kept by the runway.
+    fn slot(self, kind: Kind) -> Slot {
+        assert!(
+            !self.wet || kind == Kind::Arrival,
+            "Last::slot: a take-off kept for longer by a wet runway"
+        );
+        Slot {
+            at_ms: self.at_ms,
+            kind,
+            aircraft: self.aircraft,
+            inspected: false,
+            breakable: false,
+            wet: self.wet,
+        }
+    }
 }
 
 /// A landing the airport has committed to: the flight is on final approach.
@@ -1256,17 +1275,31 @@ impl Airport {
         needs
     }
 
-    /// How long a landing of wake class `class` occupies runway `r`, if
-    /// the runway is `wet` or not.
-    fn landing_occupancy_ms(&self, r: usize, class: WakeClass, wet: bool) -> Ms {
+    /// How long the landing `lead` occupies runway `r`: what its wake class
+    /// takes or, if it is a jet that rolls on to a jet exit, the time to
+    /// slow down over that distance if that is longer.
+    fn landing_occupancy_ms(&self, r: usize, lead: &Slot) -> Ms {
         assert!(
             r < self.config.runways.len(),
             "landing_occupancy_ms: runway {r}"
         );
-        let wet = if wet { WET_EXTRA_OCCUPANCY_MS } else { 0 };
-        let ms = arrival_occupancy_ms(class) + self.config.runways[r].exit_extra_ms + wet;
         assert!(
-            ms >= MIN_OCCUPANCY_MS + wet,
+            lead.kind == Kind::Arrival,
+            "landing_occupancy_ms: a take-off on runway {r}"
+        );
+        let runway = &self.config.runways[r];
+        let ty = aircraft(lead.aircraft);
+        let usual = arrival_occupancy_ms(ty.wake);
+        let rolling = if ty.jet && runway.jet_exit_percent.is_some() {
+            usual.max(slowing_ms(lead.aircraft, exit_m(runway, true)))
+        } else {
+            usual
+        };
+        let wet = if lead.wet { WET_EXTRA_OCCUPANCY_MS } else { 0 };
+        let ms = rolling + runway.exit_extra_ms + wet;
+        // A52
+        assert!(
+            ms >= usual + wet,
             "landing_occupancy_ms: {ms} ms on runway {r}"
         );
         ms
@@ -1336,21 +1369,7 @@ impl Airport {
                     (Kind::Departure, runway.last_departure),
                 ]
                 .into_iter()
-                .filter_map(move |(kind, last)| {
-                    last.map(|l| {
-                        (
-                            r,
-                            Slot {
-                                at_ms: l.at_ms,
-                                kind,
-                                aircraft: l.aircraft,
-                                inspected: false,
-                                breakable: false,
-                                wet: l.wet,
-                            },
-                        )
-                    })
-                })
+                .filter_map(move |(kind, last)| last.map(|l| (r, l.slot(kind))))
             })
             .collect();
         let mut approaches: Vec<(Ms, usize, &Approach)> = (0..count)
@@ -1705,7 +1724,7 @@ impl Airport {
         let follower = aircraft(next_index);
         let gap = match kind {
             Kind::Arrival => {
-                let occupancy = self.landing_occupancy_ms(r, leader.wake, lead.wet);
+                let occupancy = self.landing_occupancy_ms(r, lead);
                 if next_kind == Kind::Arrival {
                     occupancy.max(self.landing_gap_ms(index, next_index))
                 } else {
@@ -1733,7 +1752,7 @@ impl Airport {
         let runway = &self.runways[r];
         let mut t = runway.inspection_until_ms;
         if let Some(a) = runway.last_arrival {
-            t = t.max(a.at_ms + self.landing_occupancy_ms(r, aircraft(a.aircraft).wake, a.wet));
+            t = t.max(a.at_ms + self.landing_occupancy_ms(r, &a.slot(Kind::Arrival)));
         }
         if let Some(d) = runway.last_departure {
             t = t.max(d.at_ms + departure_occupancy_ms(aircraft(d.aircraft).wake));
@@ -1751,7 +1770,7 @@ impl Airport {
     fn gap_after(&self, r: usize, lead: &Slot, kind: Kind, index: u16) -> Ms {
         let gap = self.gap(r, lead, kind, index);
         let after = if lead.inspected {
-            let occupancy = self.landing_occupancy_ms(r, aircraft(lead.aircraft).wake, lead.wet);
+            let occupancy = self.landing_occupancy_ms(r, lead);
             gap.max(occupancy + self.config.mayday_inspection_ms)
         } else {
             gap
@@ -1788,7 +1807,7 @@ impl Airport {
         let approach_gap = || self.landing_gap_ms(lead.aircraft, index);
         let gap = match (self.relation(r, c), lead.kind, kind) {
             (Relation::Crossing, Kind::Arrival, _) => {
-                let occupancy = self.landing_occupancy_ms(r, leader.wake, lead.wet);
+                let occupancy = self.landing_occupancy_ms(r, lead);
                 if lead.inspected {
                     occupancy + self.config.mayday_inspection_ms
                 } else {
@@ -1855,16 +1874,7 @@ impl Airport {
     fn committed_plan(&self, r: usize) -> Vec<Slot> {
         assert!(r < self.runways.len(), "committed_plan: runway {r}");
         let runway = &self.runways[r];
-        let last = |kind, last: Option<Last>| {
-            last.map(|l| Slot {
-                at_ms: l.at_ms,
-                kind,
-                aircraft: l.aircraft,
-                inspected: false,
-                breakable: false,
-                wet: l.wet,
-            })
-        };
+        let last = |kind, last: Option<Last>| last.map(|l| l.slot(kind));
         let plan: Vec<Slot> = last(Kind::Arrival, runway.last_arrival)
             .into_iter()
             .chain(last(Kind::Departure, runway.last_departure))
@@ -2256,14 +2266,7 @@ impl Airport {
                 let Some(last) = last.filter(|l| l.at_ms <= at_ms) else {
                     continue;
                 };
-                let lead = Slot {
-                    at_ms: last.at_ms,
-                    kind,
-                    aircraft: last.aircraft,
-                    inspected: false,
-                    breakable: false,
-                    wet: last.wet,
-                };
+                let lead = last.slot(kind);
                 let gap = self.pair_gap(c, &lead, r, flight.kind, flight.aircraft);
                 // Two movements at one instant may go in either order, so
                 // one that needs no gap ahead of the other may share it.
@@ -2320,16 +2323,16 @@ impl Airport {
             "perform: {id} before an earlier movement on runway {r}"
         );
         let wet = flight.kind == Kind::Arrival && self.surface == Surface::Wet;
-        let last = Some(Last {
+        let last = Last {
             at_ms,
             aircraft: flight.aircraft,
             wet,
-        });
+        };
         match flight.kind {
             Kind::Arrival => {
-                let vacated_ms = at_ms + self.landing_occupancy_ms(r, ty.wake, wet);
+                let vacated_ms = at_ms + self.landing_occupancy_ms(r, &last.slot(flight.kind));
                 assert!(vacated_ms > at_ms, "perform: {id} vacates before it lands");
-                self.runways[r].last_arrival = last;
+                self.runways[r].last_arrival = Some(last);
                 let previous = self.flights.insert(flight.id.clone(), FlightStatus::Landed);
                 // A31
                 assert!(
@@ -2339,7 +2342,9 @@ impl Airport {
                 self.stats.landed += 1;
                 self.stats.arrival_delay_ms += delay_ms;
                 if self.ground.is_some() {
-                    self.roll_out(&flight.id, r, vacated_ms, flight.onward.clone());
+                    let exit = exit_point(&self.config.runways[r], high_end, ty.jet)
+                        .expect("G0: an airport with gates has runway positions");
+                    self.roll_out(&flight.id, exit, vacated_ms, flight.onward.clone());
                 }
                 out.push(Output::Landed {
                     flight: flight.id.clone(),
@@ -2367,7 +2372,7 @@ impl Airport {
                 }
             }
             Kind::Departure => {
-                self.runways[r].last_departure = last;
+                self.runways[r].last_departure = Some(last);
                 let previous = self
                     .flights
                     .insert(flight.id.clone(), FlightStatus::Departed);

@@ -1128,7 +1128,7 @@ impl Planner {
         let (p0, _) = self.position(id, at);
         let end = &self.scene.ends[e];
         let threshold = ground(end.threshold);
-        let centre = ground(self.scene.runways[end.runway].centre);
+        let exit = ground(end.exit_for(self.tracks[&id].aircraft));
         let heading = end.heading_dd;
         let seen = self.tracks[&id].seen_before(at);
         let p0 = if seen { p0 } else { threshold };
@@ -1144,14 +1144,14 @@ impl Planner {
             Phase::Rollout,
             at,
             Some(vacated),
-            Motion::path(dedup(vec![p0, threshold, centre]), Profile::Slowing, false),
+            Motion::path(dedup(vec![p0, threshold, exit]), Profile::Rolling, false),
         ));
         track.push(Leg::new(
             Phase::Rollout,
             vacated,
             None,
             Motion::Still {
-                at: centre,
+                at: exit,
                 heading_dd: heading,
             },
         ));

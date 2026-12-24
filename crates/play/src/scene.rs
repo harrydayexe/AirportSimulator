@@ -5,7 +5,7 @@
 //! behind take-off points) is cosmetic.
 
 use airport::config::{AirportConfig, RunwayConfig};
-use airport::data::METRES_PER_NM;
+use airport::data::{METRES_PER_NM, aircraft};
 use airport::layout;
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +72,7 @@ pub struct RunwayGeom {
     pub low_threshold: Point,
     /// The threshold of the high end.
     pub high_threshold: Point,
-    /// The centre point, where landings vacate.
+    /// The centre point.
     pub centre: Point,
     /// The heading of the low end.
     pub heading_dd: u16,
@@ -104,6 +104,28 @@ pub struct EndGeom {
     pub heading_dd: u16,
     /// The final approach fix.
     pub fix: Point,
+    /// Where jets that land here turn off.
+    pub jet_exit: Point,
+    /// Where every other plane that lands here turns off.
+    pub exit: Point,
+}
+
+impl EndGeom {
+    /// Where a plane of `aircraft_type` that lands here turns off.
+    ///
+    /// # Panics
+    /// If there is no such type.
+    #[must_use]
+    pub fn exit_for(&self, aircraft_type: u16) -> Point {
+        let jet = aircraft(aircraft_type).jet;
+        let exit = if jet { self.jet_exit } else { self.exit };
+        assert!(
+            distance(self.threshold, exit) >= distance(self.threshold, self.exit),
+            "exit_for: the jets of {} turn off first",
+            self.name
+        );
+        exit
+    }
 }
 
 /// The ring round the whole airport that every waiting plane flies,
@@ -313,7 +335,13 @@ fn runway_geom(config: &RunwayConfig, runways: Point, terminals: Point) -> Runwa
     geom
 }
 
-fn end_geom(runway: &RunwayGeom, r: usize, high: bool, final_dm: i64) -> EndGeom {
+fn end_geom(
+    config: &RunwayConfig,
+    runway: &RunwayGeom,
+    r: usize,
+    high: bool,
+    final_dm: i64,
+) -> EndGeom {
     let (threshold, heading_dd, name) = if high {
         (
             runway.high_threshold,
@@ -324,6 +352,10 @@ fn end_geom(runway: &RunwayGeom, r: usize, high: bool, final_dm: i64) -> EndGeom
         (runway.low_threshold, runway.heading_dd, runway.low.clone())
     };
     let fix = step(threshold, u32::from(turn(heading_dd, 1_800)), final_dm);
+    let exit = |jet| {
+        let point = layout::exit_point(config, high, jet);
+        from_metres(point.expect("a laid-out airport places every runway"))
+    };
     let end = EndGeom {
         name,
         runway: r,
@@ -331,6 +363,8 @@ fn end_geom(runway: &RunwayGeom, r: usize, high: bool, final_dm: i64) -> EndGeom
         threshold,
         heading_dd,
         fix,
+        jet_exit: exit(true),
+        exit: exit(false),
     };
     assert!(
         distance(end.fix, end.threshold).abs_diff(final_dm) <= 2,
@@ -516,8 +550,8 @@ impl Scene {
             .enumerate()
             .flat_map(|(r, g)| {
                 [
-                    end_geom(g, r, false, final_dm),
-                    end_geom(g, r, true, final_dm),
+                    end_geom(&config.runways[r], g, r, false, final_dm),
+                    end_geom(&config.runways[r], g, r, true, final_dm),
                 ]
             })
             .collect();

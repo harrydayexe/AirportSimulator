@@ -9,9 +9,9 @@ use crate::Ms;
 use crate::command::RunwayMode;
 use crate::data::{
     DEFAULT_CROSSWIND_LIMIT_KT, DEFAULT_FINAL_APPROACH_NM, DEFAULT_MAX_ARRIVAL_HOLD_MS,
-    DEFAULT_MAYDAY_INSPECTION_MS, DEFAULT_TURNAROUND_MS, MAX_ARRIVAL_HOLD_MS, MAX_EXIT_EXTRA_MS,
-    MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_MAYDAY_INSPECTION_MS, MAX_POSITION_M,
-    MAX_RUNWAY_LENGTH_M, MAX_TERMINALS, MAX_TURNAROUND_MS, MIN_TURNAROUND_MS,
+    DEFAULT_MAYDAY_INSPECTION_MS, DEFAULT_TURNAROUND_MS, MAX_ARRIVAL_HOLD_MS, MAX_DETOUR_M,
+    MAX_EXIT_EXTRA_MS, MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_MAYDAY_INSPECTION_MS, MAX_POSITION_M,
+    MAX_RUNWAY_LENGTH_M, MAX_TERMINALS, MAX_TURNAROUND_MS, MIN_JET_EXIT_PERCENT, MIN_TURNAROUND_MS,
 };
 use crate::layout;
 
@@ -46,6 +46,11 @@ pub struct RunwayConfig {
     /// What the runway is used for at the start.
     #[serde(default)]
     pub mode: RunwayMode,
+    /// How far down the runway jets turn off, as a percentage of its length
+    /// from the end they land on: 50 to 100. `None` is the centre, where
+    /// every other plane turns off.
+    #[serde(default)]
+    pub jet_exit_percent: Option<u8>,
 }
 
 fn default_crosswind_limit() -> u16 {
@@ -78,6 +83,7 @@ impl RunwayConfig {
             crosswind_limit_kt: DEFAULT_CROSSWIND_LIMIT_KT,
             centre_m: None,
             mode: RunwayMode::Mixed,
+            jet_exit_percent: None,
         }
     }
 
@@ -128,6 +134,10 @@ pub struct GroundConfig {
     /// How long a plane stays at its gate.
     #[serde(default = "default_turnaround")]
     pub turnaround_ms: Ms,
+    /// How much further every taxi is than the straight measure, in metres,
+    /// both in and out.
+    #[serde(default)]
+    pub detour_m: u32,
 }
 
 impl GroundConfig {
@@ -146,6 +156,7 @@ impl GroundConfig {
                 })
                 .collect(),
             turnaround_ms: DEFAULT_TURNAROUND_MS,
+            detour_m: 0,
         }
     }
 
@@ -340,6 +351,12 @@ impl AirportConfig {
             }
             within(runway.exit_extra_ms <= MAX_EXIT_EXTRA_MS, "exit_extra_ms")?;
             within(runway.length_m <= MAX_RUNWAY_LENGTH_M, "length_m")?;
+            within(
+                runway
+                    .jet_exit_percent
+                    .is_none_or(|p| (MIN_JET_EXIT_PERCENT..=100).contains(&p)),
+                "jet_exit_percent",
+            )?;
             for end in [&runway.low, &runway.high] {
                 if end.is_empty() || end.contains('/') {
                     return Err(ConfigError::BadRunwayName(end.clone()));
@@ -478,6 +495,7 @@ impl GroundConfig {
             (MIN_TURNAROUND_MS..=MAX_TURNAROUND_MS).contains(&self.turnaround_ms),
             "turnaround_ms",
         )?;
+        within(self.detour_m <= MAX_DETOUR_M, "detour_m")?;
         let limit = i64::from(MAX_POSITION_M);
         let mut names = BTreeSet::new();
         for terminal in &self.terminals {

@@ -5,10 +5,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::midfield::GATES;
 
-/// The point of the midfield terminal the engine times taxiing to and from.
-/// It is off-centre because from (0, 0) arrivals would have far too little
-/// time for the way round to their gates.
-const MIDFIELD_TAXI_POINT_M: (i32, i32) = (600, 0);
+/// How far down its runways the midfield airport's jets turn off, as a
+/// percentage of the runway's length.
+const MIDFIELD_JET_EXIT_PERCENT: u8 = 75;
+/// How much further the midfield airport's taxiways lead than the straight
+/// measure from a runway to the terminal, which goes through the piers.
+/// **Check.**
+const MIDFIELD_DETOUR_M: u32 = 600;
 
 /// An airport laid out on the ground, with gates, ready to play.
 #[derive(
@@ -75,7 +78,12 @@ impl Preset {
                         RunwayConfig::new("09R", "27L", 90, 3_660).at(0, -700),
                     ],
                 );
-                config.ground = Some(GroundConfig::new(&[MIDFIELD_TAXI_POINT_M], GATES));
+                for runway in &mut config.runways {
+                    runway.jet_exit_percent = Some(MIDFIELD_JET_EXIT_PERCENT);
+                }
+                let mut ground = GroundConfig::new(&[(0, 0)], GATES);
+                ground.detour_m = MIDFIELD_DETOUR_M;
+                config.ground = Some(ground);
                 config
             }
         };

@@ -24,7 +24,7 @@ use super::{
 use crate::Ms;
 use crate::command::Output;
 use crate::data::{
-    MAX_GATES, MAX_POSITION_M, MAX_TAXI_MS, MAX_TERMINALS, MIN_TURNAROUND_MS,
+    MAX_GATES, MAX_POSITION_M, MAX_REACH_M, MAX_TAXI_MS, MAX_TERMINALS, MIN_TURNAROUND_MS,
     RUNWAY_QUEUE_PENALTY_MS, START_UP_MS, aircraft,
 };
 
@@ -68,8 +68,8 @@ pub(super) struct TerminalState {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Taxiing {
     pub(super) flight: String,
-    /// The runway it landed on.
-    pub(super) runway: u8,
+    /// Where it leaves the runway it landed on.
+    pub(super) exit: Point,
     /// When it is clear of the runway.
     pub(super) vacated_ms: Ms,
     /// Whether it has been told to wait for a gate.
@@ -184,16 +184,16 @@ impl Airport {
         point
     }
 
-    fn centre_point(&self, r: usize) -> Point {
+    /// How long a taxi from `from` to `to` takes at this airport.
+    fn taxi_time(&self, from: Point, to: Point) -> Ms {
+        let ground = self.config.ground.as_ref();
+        let detour_m = ground.expect("taxi_time: no ground").detour_m;
+        let ms = taxi_ms(from, to, detour_m);
         assert!(
-            r < self.runways.len() && r < self.config.runways.len(),
-            "centre_point: runway {r} of {}",
-            self.runways.len()
+            ms > 0 || (from == to && detour_m == 0),
+            "taxi_time: no time from {from:?} to {to:?}"
         );
-        let (x, y) = self.config.runways[r]
-            .centre_m
-            .expect("G0: an airport with gates has runway positions");
-        (i64::from(x), i64::from(y))
+        ms
     }
 
     /// Where a take-off on runway `r` starts: the threshold of the end in
@@ -209,20 +209,23 @@ impl Airport {
         if self.runways[r].high_end { high } else { low }
     }
 
-    /// An arrival that has just landed on runway `r` rolls out until
-    /// `vacated_ms`.
+    /// An arrival that has just landed rolls out until `vacated_ms`, when it
+    /// leaves the runway at `exit`.
     pub(super) fn roll_out(
         &mut self,
         id: &str,
-        r: usize,
+        exit: Point,
         vacated_ms: Ms,
         onward: Option<Turnaround>,
     ) {
-        let runway = u8::try_from(r).expect("A1: a runway position fits a u8");
         assert!(
-            r < self.runways.len() && vacated_ms > self.now_ms,
-            "roll_out: {id} on runway {r} is clear at {vacated_ms} ms, now {} ms",
+            vacated_ms > self.now_ms,
+            "roll_out: {id} is clear at {vacated_ms} ms, now {} ms",
             self.now_ms
+        );
+        assert!(
+            exit.0.unsigned_abs().max(exit.1.unsigned_abs()) <= MAX_REACH_M,
+            "roll_out: {id} leaves the runway at {exit:?}, outside the airport"
         );
         assert!(
             self.flights.get(id) == Some(&FlightStatus::Landed),
@@ -236,7 +239,7 @@ impl Airport {
             i,
             Taxiing {
                 flight: id.to_owned(),
-                runway,
+                exit,
                 vacated_ms,
                 told: false,
                 onward,
@@ -494,7 +497,7 @@ impl Airport {
     }
 
     /// The front of the line takes free gates, each the one with the
-    /// shortest taxi from the runway it landed on. Those still waiting that
+    /// shortest taxi from where it left the runway. Those still waiting that
     /// have not been told so are told.
     pub(super) fn seat_line(&mut self, out: &mut Vec<Output>) {
         let turnaround_ms = self
@@ -509,12 +512,11 @@ impl Airport {
             "seat_line: turnaround of {turnaround_ms} ms"
         );
         while !self.ground().line.is_empty() {
-            let r = usize::from(self.ground().line[0].runway);
-            let from = self.centre_point(r);
+            let from = self.ground().line[0].exit;
             let best = (0..self.ground().terminals.len())
                 .filter_map(|t| {
                     let gate = self.ground().free_gate(t)?;
-                    Some((taxi_ms(from, self.terminal_point(t)), t, gate))
+                    Some((self.taxi_time(from, self.terminal_point(t)), t, gate))
                 })
                 .min();
             let Some((taxi, t, gate)) = best else { break };
@@ -603,7 +605,7 @@ impl Airport {
         let best = (0..self.runways.len())
             .filter(|&r| can_use(r))
             .map(|r| {
-                let taxi = taxi_ms(from, self.take_off_point(r));
+                let taxi = self.taxi_time(from, self.take_off_point(r));
                 (taxi + given[r] * RUNWAY_QUEUE_PENALTY_MS, r, taxi)
             })
             .min()?;

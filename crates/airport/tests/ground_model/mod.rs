@@ -25,11 +25,6 @@ fn sin(deg: u16) -> i64 {
     }
 }
 
-fn taxi(from: Point, to: Point) -> Ms {
-    let metres = (from.0 - to.0).unsigned_abs() + (from.1 - to.1).unsigned_abs();
-    (metres * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM)
-}
-
 struct Gate {
     flight: String,
     parks_ms: Ms,
@@ -41,7 +36,8 @@ struct Gate {
 /// An arrival that has landed and has not yet been given a gate.
 struct Landed {
     flight: String,
-    runway: usize,
+    /// Where it leaves the runway.
+    exit: Point,
     vacated_ms: Ms,
     told: bool,
 }
@@ -121,11 +117,30 @@ impl GroundModel {
         (i64::from(x), i64::from(y))
     }
 
+    fn taxi(&self, from: Point, to: Point) -> Ms {
+        let metres = (from.0 - to.0).unsigned_abs() + (from.1 - to.1).unsigned_abs();
+        let metres = metres + u64::from(self.ground.detour_m);
+        (metres * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM)
+    }
+
     fn centre(&self, r: usize) -> Point {
         let (x, y) = self.config.runways[r]
             .centre_m
             .expect("ground without positions");
         (i64::from(x), i64::from(y))
+    }
+
+    /// Where a landing on `end` turns off: the centre, or for a jet the
+    /// jet exit, that much further from the end it landed on.
+    fn exit_of(&self, end: &str, ty: &AircraftType) -> Point {
+        let (r, start) = self.start_of(end);
+        let centre = self.centre(r);
+        let percent = match self.config.runways[r].jet_exit_percent {
+            Some(percent) if ty.jet => i64::from(percent),
+            _ => 50,
+        };
+        let further = |c: i64, s: i64| c + (c - s) * (percent - 50) / 50;
+        (further(centre.0, start.0), further(centre.1, start.1))
     }
 
     /// Where a take-off from `end` starts: half the runway back from the
@@ -203,7 +218,7 @@ impl GroundModel {
                                 if *runway == r && self.takes(r, *to, id, ty, active))
                     })
                     .count() as u64;
-                let time = taxi(from, start);
+                let time = self.taxi(from, start);
                 Some((
                     time + heading * RUNWAY_QUEUE_PENALTY_MS,
                     r,
@@ -260,13 +275,10 @@ impl GroundModel {
         }
     }
 
-    pub fn landed(&mut self, flight: &str, runway: &str, vacated_ms: Ms) {
+    pub fn landed(&mut self, flight: &str, ty: &AircraftType, end: &str, vacated_ms: Ms) {
         self.landed.push(Landed {
             flight: flight.to_owned(),
-            runway: self
-                .config
-                .runway_index(runway)
-                .expect("landed on an unknown runway"),
+            exit: self.exit_of(end, ty),
             vacated_ms,
             told: false,
         });
@@ -332,12 +344,14 @@ impl GroundModel {
                 if first.flight != *flight {
                     return Err(format!("{flight} took a gate ahead of {}", first.flight));
                 }
-                let from = self.centre(first.runway);
+                let from = first.exit;
                 if !first.told && first.vacated_ms != *at_ms {
                     return Err("given a gate later than it was clear, without waiting".into());
                 }
                 let best = (0..self.open.len())
-                    .filter_map(|t| Some((taxi(from, self.terminal_point(t)), t, self.free(t)?)))
+                    .filter_map(|t| {
+                        Some((self.taxi(from, self.terminal_point(t)), t, self.free(t)?))
+                    })
                     .min();
                 if best != Some((parks_ms - at_ms, t, *gate)) {
                     return Err(format!("not the nearest free gate: best {best:?}"));

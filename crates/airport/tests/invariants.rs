@@ -34,10 +34,10 @@ use ground_model::GroundModel;
 use airport::command::{DivertReason, GoAroundReason, Onward};
 use airport::data::{
     AIRCRAFT_TYPES, AircraftType, GO_AROUND_MS, LOW_VISIBILITY_SEPARATION_NM, MAX_ARRIVAL_HOLD_MS,
-    MAX_CLOSURE_MS, MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_RUNWAY_LENGTH_M, MAX_TIME_MS,
-    MIN_RADAR_SEPARATION_NM, SIN_E4, WET_EXTRA_OCCUPANCY_MS, WET_LENGTH_PERCENT, aircraft,
-    aircraft_index, approach_separation_nm, arrival_occupancy_ms, departure_occupancy_ms,
-    departure_separation_ms,
+    MAX_CLOSURE_MS, MAX_DETOUR_M, MAX_FINAL_APPROACH_NM, MAX_GATES, MAX_RUNWAY_LENGTH_M,
+    MAX_TIME_MS, METRES_PER_NM, MIN_RADAR_SEPARATION_NM, SIN_E4, WET_EXTRA_OCCUPANCY_MS,
+    WET_LENGTH_PERCENT, aircraft, aircraft_index, approach_separation_nm, arrival_occupancy_ms,
+    departure_occupancy_ms, departure_separation_ms,
 };
 use airport::rng::Rng;
 use airport::scenario::{Scenario, Timed, run, script};
@@ -169,6 +169,14 @@ fn random_airport(rng: &mut Rng) -> AirportConfig {
     } else {
         3 + below::<u32>(rng, 10)
     };
+    if rng.below(2) == 0 {
+        for runway in &mut config.runways {
+            runway.jet_exit_percent = (rng.below(4) != 0).then(|| 50 + below::<u8>(rng, 51));
+        }
+        if let Some(ground) = &mut config.ground {
+            ground.detour_m = below(rng, 2_000);
+        }
+    }
     config.mayday_inspection_ms = rng.below(20) * MS_PER_MINUTE;
     config.max_arrival_hold_ms = match rng.below(3) {
         0 => None,
@@ -203,11 +211,13 @@ fn stretch(rng: &mut Rng, config: &mut AirportConfig) {
         if runway.centre_m.is_some() {
             runway.centre_m = Some((far(rng), far(rng)));
         }
+        runway.jet_exit_percent = (rng.below(2) == 0).then_some(100);
     }
     if let Some(ground) = &mut config.ground {
         for terminal in &mut ground.terminals {
             terminal.position_m = (far(rng), far(rng));
         }
+        ground.detour_m = MAX_DETOUR_M;
     }
     config.validate().unwrap();
 }
@@ -1562,7 +1572,7 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                     let taxied_ready = ground.as_ref().and_then(|m| m.ready(flight));
                     if let Some(model) = &mut ground {
                         if landing {
-                            model.landed(flight, runway, *vacated_ms);
+                            model.landed(flight, ty, runway, *vacated_ms);
                         } else if let Err(why) = model.departed(flight, runway, *at_ms) {
                             fail(&why, output);
                         }
@@ -1719,8 +1729,9 @@ fn check(seed: u64, config: &AirportConfig, steps: &Steps, end: &Airport, comple
                         } else {
                             0
                         };
-                        let occupancy =
-                            arrival_occupancy_ms(ty.wake) + config.runways[r].exit_extra_ms + wet;
+                        let occupancy = rolling_ms(&config.runways[r], ty)
+                            + config.runways[r].exit_extra_ms
+                            + wet;
                         if *vacated_ms != at_ms + occupancy {
                             fail("wrong arrival occupancy", output);
                         }
@@ -1981,6 +1992,19 @@ fn run_and_check(seed: u64) {
     let again = run(&scenario).unwrap();
     assert_eq!(again.outputs, outputs, "seed {seed}");
     assert_eq!(again.end, airport.snapshot(), "seed {seed}");
+}
+
+/// How long a landing takes to roll to its exit on a dry runway: the time
+/// for its wake class or, for a jet with a jet exit, the time to cover the
+/// distance at the mean of its approach speed and 15 m/s, if longer.
+fn rolling_ms(runway: &RunwayConfig, ty: &AircraftType) -> Ms {
+    let usual = arrival_occupancy_ms(ty.wake);
+    let Some(percent) = runway.jet_exit_percent.filter(|_| ty.jet) else {
+        return usual;
+    };
+    let metres = u64::from(runway.length_m * u32::from(percent) / 100);
+    let metres_an_hour = u64::from(ty.approach_speed_kt) * METRES_PER_NM + 15 * 3_600;
+    usual.max((metres * 2 * MS_PER_HOUR).div_ceil(metres_an_hour))
 }
 
 /// The seeds to try: `AIRPORT_SEEDS=first..last` if set, otherwise `0..100`.

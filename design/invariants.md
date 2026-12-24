@@ -278,12 +278,14 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 |---|---|---|---|
 | V1 | `validate` | POST | `masks.len() == runways.len()`. No mask has its own bit set, or any bit at or above `runways.len()`. The masks are symmetric: bit `b` of `masks[a]` equals bit `a` of `masks[b]`. It holds for the masks worked out from positions as well as for the hand-written list. |
 | V2 | `validate` | REJECT (AL4) | Either every runway has `centre_m` or none does (`MixedPositions`). Each centre has `x² + y² <= MAX_POSITION_M²` in `i64` (`OutOfRange("centre_m")`). With positions, `crossings` must be empty (`CrossingsWithPositions`); the masks come from `layout::crossing_masks`. Without positions the hand-written list is used as before. None of these is an assertion: a scenario file can cause them. |
+| V3 | `validate` | REJECT | A `jet_exit_percent` is from `MIN_JET_EXIT_PERCENT` (50) to 100, and `detour_m` at most `MAX_DETOUR_M` (`OutOfRange`). |
 
 ### `layout.rs` (AL4)
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
 | Y3 | `relations` | POST | (AL7) One relation per ordered pair, symmetric. Crossing wins over near-parallel; near-parallel pairs under `CLOSE_PARALLEL_M` apart are close and under `MEDIUM_PARALLEL_M` medium; without positions only crossings count. |
+| Y4 | `exit_m`, `exit_point` | PRE/POST | A landing turns off from half-way down the runway to its far end, never beyond it: at `jet_exit_percent` for a jet where the runway has one, and at the centre otherwise. The airport and the scene both take the point from here. |
 | Y1 | `crossing_masks` | PRE | At most 16 runways, so every runway has a bit in a `u16` mask. `validate` already limits an airport to `MAX_RUNWAYS` (12). |
 
 ### `state.rs`: whole-state invariants (`Airport::check_invariants`)
@@ -316,6 +318,7 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 | A49 | (AL10) Ground stops are kept by reason, each with a scope: `All`, `Arrivals` or `Departures`. While a stop covers arrivals, every approach is an emergency's: ordinary approaches go around with `Stopped` when it starts and none starts while it lasts; emergencies land during any stop and keep their approaches. While a stop covers departures, nothing takes off and nothing pushes back (`push_back_due`). `schedule` skips only the flights a stop covers. The same reason with the same scope again is a no-op; a new scope replaces the old. |
 | A50 | (AL11) No plane runs out of fuel. A plane that goes around and cannot be back before its hold limit declares a pan-pan (`EmergencyDeclared`, straight after its `WentAround`) and rejoins ahead of ordinary traffic instead of diverting; it still diverts with `NoRunway` if no runway is usable. No queued ordinary arrival is due back after its own hold limit. A plane that an emergency sends round in `schedule` (`make_way`) and that declares a pan-pan sorting ahead of that emergency makes the walk start again from the front, so it is planned at that instant, whatever the tick. |
 | A51 | (AL12) Conditions are one visibility and one surface for the whole airport, `Good` and `Dry` at first. Low visibility spaces landings at least `LOW_VISIBILITY_SEPARATION_NM` apart, a larger wake minimum still applying. A landing on a wet runway occupies it for `WET_EXTRA_OCCUPANCY_MS` longer, and keeps it that long even if the runway dries before it turns off (`Last::wet`, `Slot::wet`). On a wet runway every aircraft needs `WET_LENGTH_PERCENT` of its dry length, rounded up: no approach is to a runway too short for it now, and a departure routed to one is rerouted (A45). When conditions change, `longest_gap_ms` is worked out again, covering landings made wet. The same conditions again are a no-op. |
+| A52 | A landing keeps the runway for at least the time of its wake class, plus the runway's `exit_extra_ms` and what a wet surface adds. A jet that rolls on to a jet exit keeps it for the time to slow evenly to `JET_EXIT_SPEED_M_S` over that distance, if that is longer (`landing_occupancy_ms`, the one place that works it out). |
 | A42 | Every closure ends after the clock: `reopens_ms > now_ms` for every entry of every runway's `closures`. A closure due now has already ended. |
 
 ### `state.rs`: per function
@@ -354,13 +357,13 @@ Unique ICAO codes cannot be checked in a `const` without string comparison helpe
 
 | ID | Function | Kind | Invariant |
 |---|---|---|---|
-| G0 | `centre_point`, `take_off_point` | PRE | An airport with gates has runway positions (`validate` refuses one without, `GroundWithoutPositions`). |
+| G0 | `perform`, `take_off_point` | PRE | An airport with gates has runway positions (`validate` refuses one without, `GroundWithoutPositions`). |
 | G1 | `GroundConfig::validate` | REJECT | 1 to `MAX_TERMINALS` terminals with unique, non-empty names (`BadTerminalName`), 1 to `MAX_GATES` gates each, positions within `MAX_POSITION_M`, and a turnaround from `MIN_TURNAROUND_MS` to `MAX_TURNAROUND_MS` (`OutOfRange`). |
 | G2 | `free_gate` | POST | The gate found is open and holds no plane. |
 | G3 | `park_due`, `leave_due`, `clear_runways`, `next_ground_event` | LOOP | Every parking, leaving and clearing time is reached exactly: `advance_time` stops at each one, so none is handled late. With gates, committed landings are stops too, and a landing committed for now is performed in the same step. |
 | G4 | `set_gates` | REJECT | An unknown terminal (or any terminal at an airport without gates) is rejected with `UnknownTerminal`, more than `MAX_GATES` with `TooManyGates`. The same number again is a no-op. |
 | G5 | `push_back_due` | POST | (AL6) A departure's `due_ms` is at most its `ready_ms`: for an onward flight, its `earliest_ms` plus start-up and taxi; for any other, its `ready_ms`. `perform` asserts `due_ms <= asked_ms <= ready_ms` and counts the delay from `due_ms`. A gate freed by a pushback is offered to the line at once (A40). |
-| Y2 | `layout::taxi_ms` | PRE/POST | The two points are no more than `4 * MAX_REACH_M` apart by `x` plus `y` (a centre within `MAX_POSITION_M`, plus half of a runway no longer than `MAX_RUNWAY_LENGTH_M`, which `validate` enforces), so the time is at most `MAX_TAXI_MS`. |
+| Y2 | `layout::taxi_ms` | PRE/POST | The two points are no more than `4 * MAX_REACH_M` apart by `x` plus `y` (a centre within `MAX_POSITION_M`, plus half of a runway no longer than `MAX_RUNWAY_LENGTH_M`, which `validate` enforces), and the airport's `detour_m`, at most `MAX_DETOUR_M`, comes on top, so the time is at most `MAX_TAXI_MS`. |
 
 ### `scenario.rs`, `traffic.rs`, `policy.rs`
 

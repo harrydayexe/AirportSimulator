@@ -4,8 +4,8 @@
 use crate::Ms;
 use crate::config::RunwayConfig;
 use crate::data::{
-    CLOSE_PARALLEL_M, MAX_REACH_M, MAX_TAXI_MS, MEDIUM_PARALLEL_M, METRES_PER_NM,
-    NEAR_PARALLEL_DEG, SIN_E4, TAXI_KT,
+    CLOSE_PARALLEL_M, MAX_DETOUR_M, MAX_REACH_M, MAX_TAXI_MS, MEDIUM_PARALLEL_M, METRES_PER_NM,
+    MIN_JET_EXIT_PERCENT, NEAR_PARALLEL_DEG, SIN_E4, TAXI_KT,
 };
 
 /// A point in metres east and north of the airport's origin.
@@ -79,6 +79,56 @@ pub fn thresholds(runway: &RunwayConfig) -> Option<Segment> {
         "thresholds: half length ({hx}, {hy}) beyond the runway"
     );
     Some(ends)
+}
+
+/// How far down `runway` a landing turns off, as a percentage of its length:
+/// at the jet exit if it has one and a `jet` lands, or else at the centre.
+fn exit_percent(runway: &RunwayConfig, jet: bool) -> u8 {
+    let percent = match runway.jet_exit_percent {
+        Some(percent) if jet => percent,
+        _ => MIN_JET_EXIT_PERCENT,
+    };
+    assert!(
+        (MIN_JET_EXIT_PERCENT..=100).contains(&percent),
+        "Y4: an exit {percent}% of the way down {}",
+        runway.name()
+    );
+    percent
+}
+
+/// How far from the threshold a landing turns off `runway`, in metres,
+/// rounded down.
+///
+/// # Panics
+/// If the exit is outside its limits, which no valid configuration's is (Y4).
+#[must_use]
+pub fn exit_m(runway: &RunwayConfig, jet: bool) -> u32 {
+    let metres = runway.length_m * u32::from(exit_percent(runway, jet)) / 100;
+    assert!(
+        metres <= runway.length_m,
+        "exit_m: {metres} m down a runway of {} m",
+        runway.length_m
+    );
+    metres
+}
+
+/// Where a landing on the `high` or low end of `runway` turns off it, or
+/// `None` if the runway has no position.
+///
+/// # Panics
+/// If the exit is outside its limits, which no valid configuration's is (Y4).
+#[must_use]
+pub fn exit_point(runway: &RunwayConfig, high: bool, jet: bool) -> Option<Point> {
+    let (cx, cy) = runway.centre_m?;
+    let (hx, hy) = half_vector(runway);
+    let beyond = 2 * i64::from(exit_percent(runway, jet)) - 100;
+    let way = if high { -beyond } else { beyond };
+    let past = (hx * way / 100, hy * way / 100);
+    assert!(
+        past.0.abs() <= hx.abs() && past.1.abs() <= hy.abs(),
+        "exit_point: {past:?} from the centre is off the runway"
+    );
+    Some((i64::from(cx) + past.0, i64::from(cy) + past.1))
 }
 
 fn cross(origin: Point, a: Point, b: Point) -> i128 {
@@ -172,20 +222,22 @@ pub fn spacing_m(a: &RunwayConfig, b: &RunwayConfig) -> Option<u64> {
 }
 
 /// Time to taxi from `from` to `to` at [`TAXI_KT`], rounded up: the distance
-/// is the difference in `x` plus the difference in `y`.
+/// is the difference in `x` plus the difference in `y`, and `detour_m` more.
 ///
 /// # Panics
 /// If the points are further apart than any two within
-/// [`MAX_REACH_M`] of the origin on each axis can be.
+/// [`MAX_REACH_M`] of the origin on each axis can be, or the detour is
+/// beyond [`MAX_DETOUR_M`].
 #[must_use]
-pub fn taxi_ms(from: Point, to: Point) -> Ms {
+pub fn taxi_ms(from: Point, to: Point, detour_m: u32) -> Ms {
     let metres = from.0.abs_diff(to.0) + from.1.abs_diff(to.1);
     // Y2: every point is within `MAX_REACH_M` of the origin on each axis.
     assert!(
         metres <= 4 * MAX_REACH_M,
         "taxi_ms: {metres} m between {from:?} and {to:?}"
     );
-    let ms = (metres * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
+    assert!(detour_m <= MAX_DETOUR_M, "Y2: a detour of {detour_m} m");
+    let ms = ((metres + u64::from(detour_m)) * 3_600_000).div_ceil(TAXI_KT * METRES_PER_NM);
     assert!(ms <= MAX_TAXI_MS, "taxi_ms: {ms} ms");
     ms
 }
@@ -323,6 +375,27 @@ mod tests {
     }
 
     #[test]
+    fn jets_turn_off_at_the_jet_exit_and_the_rest_at_the_centre() {
+        // 3 900 m from (-1 950, 700) to (1 950, 700): 75% of the way is
+        // 2 925 m, 975 m past the centre on either end's side.
+        let mut runway = RunwayConfig::new("09L", "27R", 90, 3_900).at(0, 700);
+        assert_eq!(exit_point(&runway, false, true), Some((0, 700)));
+        runway.jet_exit_percent = Some(75);
+        assert_eq!(exit_point(&runway, false, true), Some((975, 700)));
+        assert_eq!(exit_point(&runway, true, true), Some((-975, 700)));
+        assert_eq!(exit_point(&runway, false, false), Some((0, 700)));
+        assert_eq!(exit_point(&runway, true, false), Some((0, 700)));
+        assert_eq!(
+            (exit_m(&runway, true), exit_m(&runway, false)),
+            (2_925, 1_950)
+        );
+        runway.jet_exit_percent = Some(100);
+        assert_eq!(exit_point(&runway, true, true), Some((-1_950, 700)));
+        runway.centre_m = None;
+        assert_eq!(exit_point(&runway, true, true), None);
+    }
+
+    #[test]
     fn thresholds_lie_half_a_length_either_side_of_the_centre() {
         let east = runway(90, 3_900, 0, 700);
         assert_eq!(thresholds(&east), Some(((-1_950, 700), (1_950, 700))));
@@ -394,9 +467,10 @@ mod tests {
     #[test]
     fn taxi_time_is_the_distance_by_x_plus_y_at_taxi_speed() {
         // 700 m at 15 kt: 700 * 3 600 000 / (15 * 1 852) = 90 712.7, so 90 713.
-        assert_eq!(taxi_ms((0, 0), (700, 0)), 90_713);
-        assert_eq!(taxi_ms((300, -200), (0, 200)), 90_713);
-        assert_eq!(taxi_ms((5, 5), (5, 5)), 0);
+        assert_eq!(taxi_ms((0, 0), (700, 0), 0), 90_713);
+        assert_eq!(taxi_ms((300, -200), (0, 200), 0), 90_713);
+        assert_eq!(taxi_ms((5, 5), (5, 5), 0), 0);
+        assert_eq!(taxi_ms((0, 0), (0, 100), 600), 90_713);
     }
 
     #[test]

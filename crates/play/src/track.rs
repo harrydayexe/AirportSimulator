@@ -95,6 +95,9 @@ pub enum Profile {
     Slowing,
     /// Speeding up evenly from a standstill.
     Speeding,
+    /// Slowing evenly to a fifth of the first speed at the end, as a landing
+    /// does that rolls through its turn-off.
+    Rolling,
 }
 
 /// A place only one aircraft may stand still at (M4).
@@ -220,6 +223,7 @@ impl Motion {
                     Profile::Even => f,
                     Profile::Slowing => 2 * f - f * f / PPM,
                     Profile::Speeding => f * f / PPM,
+                    Profile::Rolling => (5 * f - 2 * f * f / PPM) / 3,
                 };
                 assert!((0..=PPM).contains(&g), "Motion::at: progress {g}");
                 let look = self.look(end_ms.saturating_sub(start_ms));
@@ -278,8 +282,12 @@ impl Motion {
                 }
                 let ms = i64::try_from(ms).unwrap_or(i64::MAX);
                 let even = length.saturating_mul(1_000) / ms;
-                let factor = if *profile == Profile::Even { 1 } else { 2 };
-                even.saturating_mul(factor) + 1
+                let first = match profile {
+                    Profile::Even => even,
+                    Profile::Slowing | Profile::Speeding => even.saturating_mul(2),
+                    Profile::Rolling => even.saturating_mul(5) / 3,
+                };
+                first.saturating_add(1)
             }
             Self::Orbit {
                 radius, period_ms, ..
@@ -669,6 +677,17 @@ mod tests {
         assert_eq!(slowing.at(50, 0, Some(100)).0, (1_000, 500, 0));
         let speeding = Motion::path(points, Profile::Speeding, false);
         assert_eq!(speeding.at(50, 0, Some(100)).0, (500, 0, 0));
+        // Rolling, halfway through the time: (2.5 - 0.5) / 3 of the way. It
+        // starts at five thirds of its mean speed, and covers the last
+        // hundredth of the time at a fifth of that.
+        let straight = vec![(0, 0, 0), (30_000, 0, 0)];
+        let rolling = Motion::path(straight, Profile::Rolling, false);
+        for (t, along) in [(50_000, 20_000), (1_000, 498), (99_000, 29_898)] {
+            let x = rolling.at(t, 0, Some(100_000)).0.0;
+            assert!((x - along).abs() <= 2, "{x} at {t}");
+        }
+        assert_eq!(rolling.at(100_000, 0, Some(100_000)).0.0, 30_000);
+        assert_eq!(rolling.top_speed(0, Some(100_000)), 501);
         assert_eq!(even.top_speed(0, Some(100_000)), 21);
         let climb = Motion::path(vec![(0, 0, 0), (300, 0, 400)], Profile::Even, false);
         assert_eq!(climb.at(50, 0, Some(100)).0, (150, 0, 200));
