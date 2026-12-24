@@ -84,7 +84,7 @@ fn taxi_lines_are_clear_of_the_buildings() {
     for (preset, airport) in Preset::REAL.into_iter().zip(LAYOUTS) {
         let scene = Scene::of(preset);
         for &line in scene.field().unwrap().taxiways().lines() {
-            for block in airport.blocks() {
+            for block in airport.buildings() {
                 assert!(
                     !inside(&block.corners, line.0),
                     "{}: a taxiway in {block:?}",

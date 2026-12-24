@@ -1,6 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
+import { type PlainLayout, type Spot, copyLayout } from "./live";
 import { seedsToPlay } from "./sims";
 import init, {
+  BuildingKind,
   DisruptionKind,
   Preset,
   RunwayMode,
@@ -49,12 +51,95 @@ interface Disruption {
   detail: string;
 }
 
+interface Stand {
+  point: Spot;
+  heading_dd: number;
+}
+
+/** The left, bottom, right and top edges of a box. */
+type Edges = [number, number, number, number];
+
+/** The layout as `airport-sim play` prints it. */
+interface Layout {
+  runways: {
+    name: string;
+    low: string;
+    high: string;
+    low_threshold: Spot;
+    high_threshold: Spot;
+    width_dm: number;
+    low_displaced_dm: number;
+    high_displaced_dm: number;
+  }[];
+  terminals: { name: string; point: Spot; stands: Stand[] }[];
+  remote_stands: Stand[];
+  taxi_points: number[];
+  taxi_offsets: number[];
+  ring: { centre: Spot; radius: number };
+  buildings: { kind: string; corners: Spot[]; height_dm: number }[];
+  aprons: Spot[][];
+  taxiway_width_dm: number;
+  view_deg: number;
+  plane_percent: number;
+  bounds: Edges;
+  airfield_bounds: Edges;
+}
+
 /** What `airport-sim play` prints. */
 interface Summary {
   end_ms: number;
   fingerprint: string;
   frames: Frame[];
   disruptions: Disruption[];
+  layout: Layout;
+}
+
+/** The enum member of `e` that the native program writes as `name`. */
+function member<E extends object>(e: E, name: string): number {
+  return (e as Record<string, number>)[name.replace(/(?:^|_)([a-z])/g, (_, letter) => letter.toUpperCase())]!;
+}
+
+/** A layout the native program printed, as the page keeps one. */
+function plain(l: Layout): PlainLayout {
+  const stand = ({ point: [x, y], heading_dd }: Stand) => ({ x, y, heading: heading_dd });
+  const [minX, minY, maxX, maxY] = l.bounds;
+  const [groundMinX, groundMinY, groundMaxX, groundMaxY] = l.airfield_bounds;
+  return {
+    runways: l.runways.map((r) => ({
+      name: r.name,
+      low: r.low,
+      high: r.high,
+      lowX: r.low_threshold[0],
+      lowY: r.low_threshold[1],
+      highX: r.high_threshold[0],
+      highY: r.high_threshold[1],
+      widthDm: r.width_dm,
+      lowDisplacedDm: r.low_displaced_dm,
+      highDisplacedDm: r.high_displaced_dm,
+    })),
+    terminals: l.terminals.map(({ name, point: [x, y], stands }) => ({ name, x, y, stands: stands.map(stand) })),
+    remoteStands: l.remote_stands.map(stand),
+    taxiPoints: Int32Array.from(l.taxi_points),
+    taxiOffsets: Uint32Array.from(l.taxi_offsets),
+    buildings: l.buildings.map((b) => ({
+      kind: member(BuildingKind, b.kind),
+      corners: b.corners,
+      heightDm: b.height_dm,
+    })),
+    aprons: l.aprons,
+    taxiwayWidthDm: l.taxiway_width_dm,
+    viewDeg: l.view_deg,
+    planePercent: l.plane_percent,
+    ring: { x: l.ring.centre[0], y: l.ring.centre[1], radius: l.ring.radius },
+    minX,
+    minY,
+    maxX,
+    maxY,
+    groundMinX,
+    groundMinY,
+    groundMaxX,
+    groundMaxY,
+  };
 }
 
 /** The session's frame now, in the shape the native summary prints. */
@@ -184,3 +269,16 @@ test("a skip in WebAssembly agrees with a native run", () => {
   expect(session.fingerprint()).toBe(summary.fingerprint);
   session.free();
 }, 300_000);
+
+// Paris has slanted runways, displaced thresholds and a round terminal.
+test("a real airport's layout is the same in WebAssembly and natively", () => {
+  const summary = JSON.parse(native(["play", "--hours", "1", "--preset", "charles_de_gaulle"])) as Summary;
+  const options = new SessionOptions();
+  options.preset = Preset.CharlesDeGaulle;
+  const session = new Session(options);
+  options.free();
+  const layout = copyLayout(session);
+  session.free();
+  expect(layout.buildings.some((b) => b.corners.length === 24)).toBe(true);
+  expect(layout).toEqual(plain(summary.layout));
+});

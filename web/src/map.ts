@@ -177,8 +177,11 @@ export function drawMap(canvas: HTMLCanvasElement, picture: MapPicture, ground: 
   // Buildings.
   ctx.strokeStyle = muted;
   ctx.lineWidth = 1;
-  for (const { footprint: b } of l.buildings) {
-    ctx.strokeRect(px(b.minX), py(b.maxY), px(b.maxX) - px(b.minX), py(b.minY) - py(b.maxY));
+  for (const { corners } of l.buildings) {
+    ctx.beginPath();
+    for (const [x, y] of corners) ctx.lineTo(px(x), py(y));
+    ctx.closePath();
+    ctx.stroke();
   }
 
   // Stands and terminals.

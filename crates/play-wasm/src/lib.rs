@@ -20,8 +20,7 @@ pub use enums::{
 
 pub use values::{
     Airfield, BuildingLayout, Card, CommandResult, Disruption, EventLine, GatesState, History,
-    Layout, RectLayout, RosterEntry, RunwayLayout, RunwayState, StandLayout, Stats, StopState,
-    TerminalLayout,
+    Layout, RosterEntry, RunwayLayout, RunwayState, StandLayout, Stats, StopState, TerminalLayout,
 };
 
 /// Whole sim seconds as the user reads them, as [`Session::clock_text`]

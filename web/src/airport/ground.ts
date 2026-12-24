@@ -2,22 +2,30 @@
 // patches of ground, painted markings, buildings and their shadows. Layout
 // points are decimetres east and north; scene points are units of 10 m with
 // east +x, up +y and north -z.
-import { BoxGeometry, BufferAttribute, BufferGeometry } from "three";
+import { BufferAttribute, BufferGeometry } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import type { PlainLayout, Rect } from "../live";
+import type { PlainLayout, Spot } from "../live";
 import { BuildingKind } from "../wasm/airport_play_wasm.js";
 
 /** Decimetres in one unit. */
 export const DM_PER_UNIT = 100;
 
-/** A point on the ground, in decimetres east and north. */
-export type Spot = [number, number];
+/** The view bearing that has north at the top of its slant. */
+const SQUARE_VIEW_DEG = 90;
+/** How far a shadow falls for each unit of height, east and north, in that view. */
+const SHADOW_FALL: Spot = [0.45, 0.3];
 
-/** How far a shadow falls for each unit of height: east, and north. */
-export const SHADOW_FALL: Spot = [0.45, 0.3];
-
-const TAXIWAY_WIDTH_DM = 400;
 const TAXI_LINE_WIDTH_DM = 25;
+
+/** `spot` turned about the origin as far as a view along `viewDeg` is from one along east. */
+export function turnedTo(viewDeg: number, [x, y]: Spot): Spot {
+  const clockwise = ((viewDeg - SQUARE_VIEW_DEG) * Math.PI) / 180;
+  const [sin, cos] = [Math.sin(clockwise), Math.cos(clockwise)];
+  return [x * cos + y * sin, y * cos - x * sin];
+}
+
+/** How far a shadow falls for each unit of height, east and north, seen along `viewDeg`. */
+export const shadowFall = (viewDeg: number): Spot => turnedTo(viewDeg, SHADOW_FALL);
 
 /** Flat patches facing up, collected into one geometry. */
 export class Flat {
@@ -33,15 +41,6 @@ export class Flat {
       }
     }
     return this;
-  }
-
-  rect({ minX, minY, maxX, maxY }: Rect): this {
-    return this.patch([
-      [minX, minY],
-      [maxX, minY],
-      [maxX, maxY],
-      [minX, maxY],
-    ]);
   }
 
   /** A line of `width` from `a` to `b`, going on `past` each end. */
@@ -85,8 +84,9 @@ function taxiLines(layout: PlainLayout): [Spot, Spot][] {
 /** Aprons and taxiways. */
 export function tarmac(layout: PlainLayout, height: number): BufferGeometry {
   const flat = new Flat(height);
-  for (const apron of layout.aprons) flat.rect(apron);
-  for (const [a, b] of taxiLines(layout)) flat.strip(a, b, TAXIWAY_WIDTH_DM, TAXIWAY_WIDTH_DM / 2);
+  for (const apron of layout.aprons) flat.patch(apron);
+  const width = layout.taxiwayWidthDm;
+  for (const [a, b] of taxiLines(layout)) flat.strip(a, b, width, width / 2);
   return flat.build();
 }
 
@@ -156,6 +156,35 @@ function paintName(flat: Flat, name: string, threshold: Spot, towards: Spot, sta
   });
 }
 
+const THRESHOLD_BARS = 8;
+const NAME_FROM_DM = 900;
+const CENTRELINE_FROM_DM = 2_600;
+const ARROW_EVERY_DM = 600;
+
+/** Threshold bars and the name at one end and, where planes touch down further in, a line there and arrows up to it. */
+function paintEnd(flat: Flat, name: string, end: Spot, towards: Spot, widthDm: number, displacedDm: number): void {
+  const { along, across } = axes(end, towards);
+  const at = (on: number, off: number): Spot => [
+    end[0] + along[0] * on + across[0] * off,
+    end[1] + along[1] * on + across[1] * off,
+  ];
+  if (displacedDm > 0) {
+    flat.strip(at(displacedDm, -widthDm * 0.46), at(displacedDm, widthDm * 0.46), 30);
+    const arrows = Math.max(1, Math.floor((displacedDm - 100) / ARROW_EVERY_DM));
+    const every = displacedDm / arrows;
+    for (let tip = every - 130; tip > 0; tip += every) {
+      if (tip > displacedDm) break;
+      flat.strip(at(tip - 330, 0), at(tip - 30, 0), 22);
+      for (const side of [-1, 1]) flat.strip(at(tip - 130, side * 75), at(tip, 0), 26);
+    }
+  }
+  for (let i = 0; i < THRESHOLD_BARS; i++) {
+    const off = ((i + 0.5) / THRESHOLD_BARS - 0.5) * widthDm * 0.84;
+    flat.strip(at(displacedDm + 120, off), at(displacedDm + 560, off), (widthDm / THRESHOLD_BARS) * 0.45);
+  }
+  paintName(flat, name, end, towards, displacedDm + NAME_FROM_DM, widthDm * 0.12);
+}
+
 /** Centrelines, threshold bars, runway names and taxi lines. */
 export function markings(layout: PlainLayout, taxiHeight: number, runwayHeight: number): BufferGeometry {
   const lines = new Flat(taxiHeight);
@@ -168,22 +197,15 @@ export function markings(layout: PlainLayout, taxiHeight: number, runwayHeight: 
       low[0] + along[0] * from + across[0] * off,
       low[1] + along[1] * from + across[1] * off,
     ];
-    const clear = 2_600;
-    for (let from = clear; from + 400 <= length - clear; from += 800) {
+    const last = length - r.highDisplacedDm - CENTRELINE_FROM_DM;
+    for (let from = r.lowDisplacedDm + CENTRELINE_FROM_DM; from + 400 <= last; from += 800) {
       paint.strip(on(from, 0), on(from + 400, 0), 20);
     }
     for (const side of [-1, 1]) {
       paint.strip(on(0, side * r.widthDm * 0.46), on(length, side * r.widthDm * 0.46), 15);
     }
-    const bars = 8;
-    for (let i = 0; i < bars; i++) {
-      const off = ((i + 0.5) / bars - 0.5) * r.widthDm * 0.84;
-      paint.strip(on(120, off), on(560, off), (r.widthDm / bars) * 0.45);
-      paint.strip(on(length - 560, off), on(length - 120, off), (r.widthDm / bars) * 0.45);
-    }
-    const size = r.widthDm * 0.12;
-    paintName(paint, r.low, low, high, 900, size);
-    paintName(paint, r.high, high, low, 900, size);
+    paintEnd(paint, r.low, low, high, r.widthDm, r.lowDisplacedDm);
+    paintEnd(paint, r.high, high, low, r.widthDm, r.highDisplacedDm);
   }
   return joined([lines.build(), paint.build()]);
 }
@@ -204,46 +226,62 @@ function joined(parts: BufferGeometry[]): BufferGeometry {
   return geometry;
 }
 
-/** A block over `footprint` from `bottom` to `top`, without its floor. */
-function block({ minX, minY, maxX, maxY }: Rect, bottom: number, top: number): { walls: BufferGeometry; roof: BufferGeometry } {
-  const box = new BoxGeometry(
-    (maxX - minX) / DM_PER_UNIT,
-    (top - bottom) / DM_PER_UNIT,
-    (maxY - minY) / DM_PER_UNIT,
-  ).toNonIndexed();
-  box.deleteAttribute("uv");
-  box.translate((minX + maxX) / 2 / DM_PER_UNIT, (top + bottom) / 2 / DM_PER_UNIT, -(minY + maxY) / 2 / DM_PER_UNIT);
-  const side = (from: number, to: number) => {
-    const g = new BufferGeometry();
-    for (const name of ["position", "normal"]) {
-      const all = box.getAttribute(name).array as Float32Array;
-      g.setAttribute(name, new BufferAttribute(all.slice(from * 3, to * 3), 3));
-    }
-    return g;
-  };
-  const roof = side(12, 18);
-  const walls = joined([side(0, 12), side(24, 36)]);
-  box.dispose();
-  return { walls, roof };
+/** Upright walls between `bottom` and `top`, over the sides of a shape whose corners go round anticlockwise. */
+function walls(corners: Spot[], bottom: number, top: number): BufferGeometry {
+  const points: number[] = [];
+  corners.forEach((a, i) => {
+    const b = corners[(i + 1) % corners.length]!;
+    const [low, high] = [bottom / DM_PER_UNIT, top / DM_PER_UNIT];
+    const at = ([x, y]: Spot, up: number) => [x / DM_PER_UNIT, up, -y / DM_PER_UNIT];
+    points.push(...at(a, low), ...at(b, low), ...at(b, high), ...at(a, low), ...at(b, high), ...at(a, high));
+  });
+  const g = new BufferGeometry();
+  g.setAttribute("position", new BufferAttribute(new Float32Array(points), 3));
+  g.computeVertexNormals();
+  return g;
 }
 
-/** `rect` made `factor` times as large about its middle. */
-function widened({ minX, minY, maxX, maxY }: Rect, factor: number): Rect {
-  const [x, y] = [(minX + maxX) / 2, (minY + maxY) / 2];
-  const [w, h] = [((maxX - minX) / 2) * factor, ((maxY - minY) / 2) * factor];
-  return { minX: x - w, minY: y - h, maxX: x + w, maxY: y + h };
+/** `corners` made `factor` times as far from their middle. */
+function widened(corners: Spot[], factor: number): Spot[] {
+  const middle = (axis: 0 | 1) => corners.reduce((sum, c) => sum + c[axis], 0) / corners.length;
+  const [x, y] = [middle(0), middle(1)];
+  return corners.map((c): Spot => [x + (c[0] - x) * factor, y + (c[1] - y) * factor]);
+}
+
+interface Block {
+  base: Spot[];
+  bottom: number;
+  top: number;
 }
 
 /** The blocks that make up the buildings: the tower's cab is wider than its shaft. */
-function blocks(layout: PlainLayout): { base: Rect; bottom: number; top: number }[] {
-  return layout.buildings.flatMap(({ kind, footprint, heightDm }) =>
+function blocks(layout: PlainLayout): Block[] {
+  return layout.buildings.flatMap(({ kind, corners, heightDm }) =>
     kind === BuildingKind.Tower
       ? [
-          { base: footprint, bottom: 0, top: heightDm * 0.8 },
-          { base: widened(footprint, 1.9), bottom: heightDm * 0.8, top: heightDm },
+          { base: corners, bottom: 0, top: heightDm * 0.8 },
+          { base: widened(corners, 1.9), bottom: heightDm * 0.8, top: heightDm },
         ]
-      : [{ base: footprint, bottom: 0, top: heightDm }],
+      : [{ base: corners, bottom: 0, top: heightDm }],
   );
+}
+
+/** The smallest convex shape round `spots`, anticlockwise. */
+export function hull(spots: Spot[]): Spot[] {
+  const sorted = spots.toSorted((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = (ordered: Spot[]): Spot[] => {
+    const line: Spot[] = [];
+    for (const p of ordered) {
+      while (line.length > 1) {
+        const [a, b] = [line[line.length - 2]!, line[line.length - 1]!];
+        if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) break;
+        line.pop();
+      }
+      line.push(p);
+    }
+    return line.slice(0, -1);
+  };
+  return [...half(sorted), ...half(sorted.toReversed())];
 }
 
 export interface BuildingShapes {
@@ -256,28 +294,15 @@ export interface BuildingShapes {
 export function buildings(layout: PlainLayout, shadowHeight: number): BuildingShapes | undefined {
   const all = blocks(layout);
   if (all.length === 0) return undefined;
-  const parts = all.map(({ base, bottom, top }) => block(base, bottom, top));
+  const [east, north] = shadowFall(layout.viewDeg);
   const shadows = new Flat(shadowHeight);
   for (const { base, bottom, top } of all) {
-    const near = shifted(base, bottom);
-    const far = shifted(base, top);
-    shadows.patch([
-      [near.minX, near.minY],
-      [near.maxX, near.minY],
-      [far.maxX, far.minY],
-      [far.maxX, far.maxY],
-      [far.minX, far.maxY],
-      [near.minX, near.maxY],
-    ]);
+    const at = (height: number) => base.map(([x, y]): Spot => [x + east * height, y + north * height]);
+    shadows.patch(hull([...at(bottom), ...at(top)]));
   }
   return {
-    walls: joined(parts.map((p) => p.walls)),
-    roofs: joined(parts.map((p) => p.roof)),
+    walls: joined(all.map(({ base, bottom, top }) => walls(base, bottom, top))),
+    roofs: joined(all.map(({ base, top }) => new Flat(top / DM_PER_UNIT).patch(base).build())),
     shadows: shadows.build(),
   };
-}
-
-function shifted({ minX, minY, maxX, maxY }: Rect, height: number): Rect {
-  const [east, north] = [SHADOW_FALL[0] * height, SHADOW_FALL[1] * height];
-  return { minX: minX + east, minY: minY + north, maxX: maxX + east, maxY: maxY + north };
 }

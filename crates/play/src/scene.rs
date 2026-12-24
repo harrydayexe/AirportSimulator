@@ -197,12 +197,12 @@ pub enum BuildingKind {
 }
 
 /// A solid building.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Building {
     /// What it is.
     pub kind: BuildingKind,
-    /// The ground it covers.
-    pub footprint: Bounds,
+    /// The corners of the ground it covers, anticlockwise.
+    pub corners: Vec<Point>,
     /// Its height.
     pub height_dm: i64,
 }
@@ -252,6 +252,24 @@ impl Bounds {
         (self.min_x..=self.max_x).contains(&p.0) && (self.min_y..=self.max_y).contains(&p.1)
     }
 
+    /// Its corners, anticlockwise.
+    ///
+    /// # Panics
+    /// If nothing is inside.
+    #[must_use]
+    pub fn corners(&self) -> Vec<Point> {
+        assert!(
+            self.min_x < self.max_x && self.min_y < self.max_y,
+            "corners: nothing inside {self:?}"
+        );
+        vec![
+            (self.min_x, self.min_y),
+            (self.max_x, self.min_y),
+            (self.max_x, self.max_y),
+            (self.min_x, self.max_y),
+        ]
+    }
+
     fn centre(&self) -> Point {
         (
             i64::midpoint(self.min_x, self.max_x),
@@ -277,8 +295,8 @@ pub struct Scene {
     pub bounds: Bounds,
     /// Buildings to keep clear of, if this scene has any.
     pub buildings: Vec<Building>,
-    /// Paved areas, if this scene has any.
-    pub aprons: Vec<Bounds>,
+    /// The corners of each paved area, anticlockwise, if this scene has any.
+    pub aprons: Vec<Vec<Point>>,
     ground: Ground,
 }
 
@@ -660,6 +678,8 @@ impl Scene {
             terminal.stands.clone_from(stands);
         }
         self.remote_stands = field.parking().to_vec();
+        self.buildings = airport.buildings();
+        self.aprons = field.aprons().to_vec();
         self.ground = Ground::Real(Box::new(field));
         self.bounds = self.work_out_bounds();
         self

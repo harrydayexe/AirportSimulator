@@ -194,7 +194,7 @@ fn everything_is_inside_the_fence() {
                 assert!(inside(&fence, berth.point), "{code}: {berth:?}");
             }
         }
-        for block in airport.blocks() {
+        for block in airport.buildings() {
             assert!(
                 sides(&block.corners).all(|side| line_inside(&fence, side)),
                 "{code}: {block:?}"

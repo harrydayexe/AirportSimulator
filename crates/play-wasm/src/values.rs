@@ -289,6 +289,12 @@ pub struct RunwayLayout {
     /// Width in decimetres.
     #[wasm_bindgen(js_name = widthDm)]
     pub width_dm: i32,
+    /// How far in from the low end planes may first touch down, in decimetres.
+    #[wasm_bindgen(js_name = lowDisplacedDm)]
+    pub low_displaced_dm: i32,
+    /// How far in from the high end they may.
+    #[wasm_bindgen(js_name = highDisplacedDm)]
+    pub high_displaced_dm: i32,
 }
 
 /// A stand: where a plane parks.
@@ -327,43 +333,34 @@ pub struct TerminalLayout {
     pub stands: Vec<StandLayout>,
 }
 
-/// A rectangle on the ground, square to the compass.
-#[wasm_bindgen]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RectLayout {
-    /// Its west edge, decimetres east.
-    #[wasm_bindgen(js_name = minX)]
-    pub min_x: i32,
-    /// Its south edge, decimetres north.
-    #[wasm_bindgen(js_name = minY)]
-    pub min_y: i32,
-    /// Its east edge, decimetres east.
-    #[wasm_bindgen(js_name = maxX)]
-    pub max_x: i32,
-    /// Its north edge, decimetres north.
-    #[wasm_bindgen(js_name = maxY)]
-    pub max_y: i32,
+/// `points` one after another, x then y.
+fn flat(points: &[(i32, i32)]) -> Vec<i32> {
+    points.iter().flat_map(|&(x, y)| [x, y]).collect()
 }
 
-impl From<(i32, i32, i32, i32)> for RectLayout {
-    fn from((min_x, min_y, max_x, max_y): (i32, i32, i32, i32)) -> Self {
-        Self {
-            min_x,
-            min_y,
-            max_x,
-            max_y,
-        }
+/// Every shape of `shapes` one after another, and where each starts, counted
+/// in points, with one more entry for the end.
+fn joined(shapes: &[Vec<(i32, i32)>]) -> (Vec<i32>, Vec<u32>) {
+    let mut offsets = vec![0];
+    let mut points = 0;
+    for shape in shapes {
+        points += u32::try_from(shape.len()).expect("few points");
+        offsets.push(points);
     }
+    (
+        shapes.iter().flat_map(|shape| flat(shape)).collect(),
+        offsets,
+    )
 }
 
 /// A building, as a block on the ground.
-#[wasm_bindgen]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildingLayout {
     /// What it is.
     pub kind: BuildingKind,
-    /// The ground it covers.
-    pub footprint: RectLayout,
+    /// The corners of the ground it covers, anticlockwise, flat: x then y.
+    pub corners: Vec<i32>,
     /// Its height in decimetres.
     #[wasm_bindgen(js_name = heightDm)]
     pub height_dm: i32,
@@ -389,8 +386,23 @@ pub struct Layout {
     pub taxi_offsets: Vec<u32>,
     /// The buildings, if the airport has any.
     pub buildings: Vec<BuildingLayout>,
-    /// The paved aprons, if the airport has any.
-    pub aprons: Vec<RectLayout>,
+    /// The corners of the paved aprons, if the airport has any, each
+    /// anticlockwise, one after another, flat: x then y.
+    #[wasm_bindgen(js_name = apronPoints)]
+    pub apron_points: Vec<i32>,
+    /// Where each apron starts in `apronPoints`, counted in points, and one
+    /// past the last.
+    #[wasm_bindgen(js_name = apronOffsets)]
+    pub apron_offsets: Vec<u32>,
+    /// How wide the taxiways are, in decimetres.
+    #[wasm_bindgen(js_name = taxiwayWidthDm)]
+    pub taxiway_width_dm: i32,
+    /// The bearing the picture is turned to, in degrees.
+    #[wasm_bindgen(js_name = viewDeg)]
+    pub view_deg: u16,
+    /// How large planes are drawn, as a percentage.
+    #[wasm_bindgen(js_name = planePercent)]
+    pub plane_percent: u16,
     /// The centre of the ring planes wait on, decimetres east.
     #[wasm_bindgen(js_name = ringX)]
     pub ring_x: i32,
@@ -430,6 +442,7 @@ impl From<play::view::Layout> for Layout {
     fn from(l: play::view::Layout) -> Self {
         let (min_x, min_y, max_x, max_y) = l.bounds;
         let (ground_min_x, ground_min_y, ground_max_x, ground_max_y) = l.airfield_bounds;
+        let (apron_points, apron_offsets) = joined(&l.aprons);
         Self {
             runways: l
                 .runways
@@ -443,6 +456,8 @@ impl From<play::view::Layout> for Layout {
                     high_x: r.high_threshold.0,
                     high_y: r.high_threshold.1,
                     width_dm: r.width_dm,
+                    low_displaced_dm: r.low_displaced_dm,
+                    high_displaced_dm: r.high_displaced_dm,
                 })
                 .collect(),
             terminals: l
@@ -463,11 +478,15 @@ impl From<play::view::Layout> for Layout {
                 .into_iter()
                 .map(|b| BuildingLayout {
                     kind: b.kind.into(),
-                    footprint: b.footprint.into(),
+                    corners: flat(&b.corners),
                     height_dm: b.height_dm,
                 })
                 .collect(),
-            aprons: l.aprons.into_iter().map(RectLayout::from).collect(),
+            apron_points,
+            apron_offsets,
+            taxiway_width_dm: l.taxiway_width_dm,
+            view_deg: l.view_deg,
+            plane_percent: l.plane_percent,
             ring_x: l.ring.centre.0,
             ring_y: l.ring.centre.1,
             ring_radius: l.ring.radius,

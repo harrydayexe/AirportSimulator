@@ -75,13 +75,8 @@ export interface Event {
   text: string;
 }
 
-/** A rectangle on the ground, in decimetres. */
-export interface Rect {
-  minX: number;
-  minY: number;
-  maxX: number;
-  maxY: number;
-}
+/** A point on the ground, in decimetres east and north. */
+export type Spot = [number, number];
 
 /** A plain copy of the layout, drawn once per session. */
 export interface PlainLayout {
@@ -94,13 +89,20 @@ export interface PlainLayout {
     highX: number;
     highY: number;
     widthDm: number;
+    lowDisplacedDm: number;
+    highDisplacedDm: number;
   }[];
   terminals: { name: string; x: number; y: number; stands: { x: number; y: number; heading: number }[] }[];
   remoteStands: { x: number; y: number; heading: number }[];
   taxiPoints: Int32Array;
   taxiOffsets: Uint32Array;
-  buildings: { kind: BuildingKind; footprint: Rect; heightDm: number }[];
-  aprons: Rect[];
+  buildings: { kind: BuildingKind; corners: Spot[]; heightDm: number }[];
+  aprons: Spot[][];
+  taxiwayWidthDm: number;
+  /** The bearing the picture is turned to. */
+  viewDeg: number;
+  /** How large planes are drawn. */
+  planePercent: number;
   /** The circle planes wait on. */
   ring: { x: number; y: number; radius: number };
   minX: number;
@@ -151,10 +153,19 @@ function each<T extends { free(): void }, U>(items: T[], read: (item: T) => U): 
   });
 }
 
+/** The points of `flat`, which has their coordinates in turn. */
+function spots(flat: Int32Array): Spot[] {
+  return Array.from({ length: flat.length / 2 }, (_, i): Spot => [flat[2 * i]!, flat[2 * i + 1]!]);
+}
+
+/** The shapes of `points`, where each starts at one of `offsets`. */
+function shapes(points: Int32Array, offsets: Uint32Array): Spot[][] {
+  return Array.from(offsets.subarray(1), (end, i) => spots(points.subarray(2 * offsets[i]!, 2 * end)));
+}
+
 export function copyLayout(session: Session): PlainLayout {
   const l: Layout = session.layout();
   const stand = (s: { x: number; y: number; heading: number }) => ({ x: s.x, y: s.y, heading: s.heading });
-  const rect = (r: Rect): Rect => ({ minX: r.minX, minY: r.minY, maxX: r.maxX, maxY: r.maxY });
   const plain: PlainLayout = {
     runways: each(l.runways, (r) => ({
       name: r.name,
@@ -165,17 +176,18 @@ export function copyLayout(session: Session): PlainLayout {
       highX: r.highX,
       highY: r.highY,
       widthDm: r.widthDm,
+      lowDisplacedDm: r.lowDisplacedDm,
+      highDisplacedDm: r.highDisplacedDm,
     })),
     terminals: each(l.terminals, (t) => ({ name: t.name, x: t.x, y: t.y, stands: each(t.stands, stand) })),
     remoteStands: each(l.remoteStands, stand),
     taxiPoints: Int32Array.from(l.taxiPoints),
     taxiOffsets: Uint32Array.from(l.taxiOffsets),
-    buildings: each(l.buildings, (b) => {
-      const footprint = rect(b.footprint);
-      b.footprint.free();
-      return { kind: b.kind, footprint, heightDm: b.heightDm };
-    }),
-    aprons: each(l.aprons, rect),
+    buildings: each(l.buildings, (b) => ({ kind: b.kind, corners: spots(b.corners), heightDm: b.heightDm })),
+    aprons: shapes(l.apronPoints, l.apronOffsets),
+    taxiwayWidthDm: l.taxiwayWidthDm,
+    viewDeg: l.viewDeg,
+    planePercent: l.planePercent,
     ring: { x: l.ringX, y: l.ringY, radius: l.ringRadius },
     minX: l.minX,
     minY: l.minY,
