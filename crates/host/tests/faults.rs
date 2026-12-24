@@ -3,9 +3,9 @@
 //! heal has come and gone the group makes progress, and the run ends
 //! exactly as one airport fed its scenario would.
 //!
-//! A few seeds run in every `cargo test`. Set `FAULT_SEEDS=first..last` for
+//! A few seeds run in every `just sims`. Set `FAULT_SEEDS=first..last` for
 //! more, best in release: `FAULT_SEEDS=0..500 cargo test --release -p host
-//! --test faults`. The runs are the trials of `host::trial`, the same that
+//! --test faults -- --ignored`. The runs are the trials of `host::trial`, the same that
 //! `airport-sim seeds` sweeps from the command line.
 use det::{Ms, NodeId};
 use host::{
@@ -45,6 +45,7 @@ fn passes(seed: u64, level: Level, replicas: u32) -> Sim<RunNode> {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn calm_runs_pass() {
     for seed in seeds(0..4) {
         for replicas in [1, 3, 5] {
@@ -54,6 +55,7 @@ fn calm_runs_pass() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn rough_runs_pass() {
     for seed in seeds(0..6) {
         for replicas in [3, 5] {
@@ -63,6 +65,7 @@ fn rough_runs_pass() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn hostile_runs_pass() {
     for seed in seeds(0..6) {
         for replicas in [1, 3, 5] {

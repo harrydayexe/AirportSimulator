@@ -72,11 +72,11 @@ dev-mistakes: wasm-mistakes
 run *args:
     cargo run -p airport-sim -- "$@"
 
-# Run all tests
+# Run the quick tests, as CI does (`just sims` runs the simulations)
 [group("test")]
 test: test-rust test-web
 
-# Run Rust tests
+# Run the quick Rust tests
 [group("test")]
 test-rust:
     cargo test --workspace
@@ -85,6 +85,20 @@ test-rust:
 [group("test")]
 test-web: wasm
     cd web && bun test
+
+# Run every simulation: the slow tests, every web seed and the seed sweeps (minutes, not seconds)
+[group("test")]
+sims: sims-rust sims-web seeds (play-seeds "300")
+
+# Run the Rust tests marked `#[ignore]`: simulations of hours of traffic, and exhaustive sweeps
+[group("test")]
+sims-rust:
+    cargo test --release --workspace --lib --bins --tests -- --ignored
+
+# Run the web tests with every seed, not one of each
+[group("test")]
+sims-web: wasm
+    cd web && SIMS=1 bun test
 
 # Every seed sweep has the whole-state invariant scans on (`paranoid`).
 
@@ -106,13 +120,13 @@ play-seeds count="1000" hours="24":
 [group("test")]
 play-motion seeds="0..1000" hours="24":
     PLAY_MOTION_SEEDS="{{ seeds }}" PLAY_MOTION_HOURS={{ hours }} \
-        cargo test --release -p play --features paranoid --test motion_seeds
+        cargo test --release -p play --features paranoid --test motion_seeds -- --ignored
 
 # Press the airport page's buttons at random over many seeds, on every preset, to see that nothing stops the session
 [group("test")]
 play-buttons seeds="0..500" hours="10":
     PLAY_BUTTON_SEEDS="{{ seeds }}" PLAY_BUTTON_HOURS={{ hours }} \
-        cargo test --release -p play --features paranoid --test buttons
+        cargo test --release -p play --features paranoid --test buttons -- --ignored
 
 # Play seeds under faults until one fails or you stop it (Ctrl-C), e.g. overnight
 [group("test")]
@@ -123,7 +137,7 @@ seeds-overnight level="hostile" from="0":
 # assertion, not a checker, stops 10; 7 needs 5 replicas (`cargo run --release
 # -p airport-sim --features mistakes -- seeds --mistake 7 --replicas 5`); random
 # faults catch 4, 6 and 8 rarely or never, so for those this may run on until
-# stopped: `cargo test -p host --test mistakes switch_N` catches them in steered runs.
+# stopped: `cargo test -p host --test mistakes switch_N -- --ignored` catches them in steered runs.
 
 # Play seeds with switch N of spec ticket E4 on until one fails or Ctrl-C, e.g. `just seeds-mistake 2 rough`
 [group("test")]
@@ -198,4 +212,4 @@ fmt:
 
 # Run what CI runs
 [group("check")]
-ci: check test web-build seeds (play-seeds "300")
+ci: check test web-build

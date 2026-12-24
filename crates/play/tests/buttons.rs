@@ -96,6 +96,7 @@ fn press(session: &mut Session, rng: &mut Rng) {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_session_survives_any_buttons_in_any_order() {
     for seed in seeds() {
         for preset in presets() {

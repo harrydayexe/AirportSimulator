@@ -78,27 +78,32 @@ fn assert_near(layout: &str, got: u64, expected: u64) {
 // One test per layout, so that they run side by side.
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn one_runway() {
     assert_near("one runway", rate(&[runway("09", "27", 90, 0, 0)], &[]), 60);
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn two_crossing_runways() {
     let crossing = [runway("09", "27", 90, 0, 0), runway("18", "36", 180, 0, 0)];
     assert_near("two crossing", rate(&crossing, &[]), 76);
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn two_close_parallels() {
     assert_near("two close parallels", rate(&parallels(500), &[]), 80);
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn two_medium_parallels() {
     assert_near("two medium parallels", rate(&parallels(900), &[]), 104);
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn two_independent_parallels() {
     assert_near(
         "two independent parallels",
@@ -122,6 +127,7 @@ fn split() -> [Command; 2] {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn two_independent_parallels_split_by_mode() {
     assert_near(
         "two independent parallels, split",
@@ -131,6 +137,7 @@ fn two_independent_parallels_split_by_mode() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn two_close_parallels_split_by_mode() {
     assert_near(
         "two close parallels, split",

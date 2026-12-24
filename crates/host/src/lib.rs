@@ -135,6 +135,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "simulation: run by `just sims`"]
     fn runs_the_demo_from_json_the_same_way_twice() {
         let scenario = demo_scenario_json(DemoOptions::default());
         let first = run_scenario_json(&scenario).unwrap();

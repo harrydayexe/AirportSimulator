@@ -57,6 +57,7 @@ fn ends_like_one_airport(sim: &mut Sim<RunNode>, scenario: &Scenario) {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn one_three_and_five_replicas_end_like_one_airport() {
     for seed in 0..3 {
         let scenario = scenario::demo(seed, 1, 20, 20);
@@ -79,6 +80,7 @@ fn play_until_answered(sim: &mut Sim<RunNode>, answered: usize) {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_replica_crashed_and_restarted_part_way_ends_like_one_airport() {
     for seed in 0..4 {
         let scenario = scenario::demo(seed, 1, 20, 20);
@@ -104,6 +106,7 @@ fn a_replica_crashed_and_restarted_part_way_ends_like_one_airport() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn leaders_crashing_again_and_again_still_end_like_one_airport() {
     // Requests are lost with each leader and sent again, so some are
     // committed twice: the exactly-once rule has repeats to look at.

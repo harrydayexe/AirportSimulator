@@ -181,6 +181,7 @@ fn play_through(session: &mut Session, mut meddle: impl FnMut(&mut Session, Ms))
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_planner_invariants_hold_over_disrupted_days() {
     let mut movements = 0;
     let mut forced = 0;
@@ -223,6 +224,7 @@ fn the_planner_invariants_hold_over_disrupted_days() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_planner_invariants_hold_when_a_busy_airport_reopens_after_a_long_stop() {
     for seed in seeds() {
         for preset in presets() {

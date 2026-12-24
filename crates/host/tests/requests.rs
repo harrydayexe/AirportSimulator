@@ -297,6 +297,7 @@ fn requests_are_answered_and_applied_everywhere(seed: u64, size: u32) {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn three_replicas_answer_every_request_and_agree_at_every_position() {
     for seed in 0..5 {
         requests_are_answered_and_applied_everywhere(seed, 3);
@@ -304,6 +305,7 @@ fn three_replicas_answer_every_request_and_agree_at_every_position() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn one_and_five_replicas_answer_every_request_and_agree_at_every_position() {
     for seed in 0..3 {
         requests_are_answered_and_applied_everywhere(seed, 1);

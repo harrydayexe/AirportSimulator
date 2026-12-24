@@ -75,6 +75,7 @@ fn config(replicas: u32, network: NetworkConfig) -> RunConfig {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn one_three_and_five_replicas_on_an_unreliable_network_end_like_one_airport() {
     for seed in 0..10 {
         let scenario = short(seed);
@@ -86,6 +87,7 @@ fn one_three_and_five_replicas_on_an_unreliable_network_end_like_one_airport() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn delays_longer_than_the_election_timeout_still_end_like_one_airport() {
     let slow = NetworkConfig {
         min_delay: Ms(1),
@@ -158,6 +160,7 @@ fn cut_off(sim: &mut Sim<RunNode>, node: NodeId, incoming: bool, outgoing: bool,
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_leader_cut_off_is_replaced_and_catches_up_once_it_is_back() {
     for seed in 0..10 {
         // Both ways, only what it sends, and only what it hears.

@@ -3,6 +3,7 @@ import * as wasmModule from "./wasm/airport_sim_wasm.js";
 import init, { demoScenario, mistakes, runScenario, runTrial } from "./wasm/airport_sim_wasm.js";
 import type { AirportConfig, Replay, RunResult } from "./sim";
 import { describe as describeRecord, frameAt, prepare } from "./replay";
+import { seedsToPlay } from "./sims";
 import { buildTimeline } from "./timeline";
 
 beforeAll(async () => {
@@ -25,7 +26,7 @@ function native(args: string[], stdin?: string): string {
 // native program must agree on every output and on the final fingerprint.
 // The last seed is above 2^32 and the largest `u64`: seeds printed by a bulk
 // native run must replay in the browser.
-test.each(["1", "7", "123456", "18446744073709551615"])(
+test.each(seedsToPlay(["1", "7", "123456", "18446744073709551615"]))(
   "WebAssembly and native agree for seed %s",
   (seed) => {
     const scenario = demoScenario(BigInt(seed), 4, 45, 40);
@@ -59,7 +60,7 @@ function expectSameReplay(actual: Replay, expected: Replay): void {
 // once as WebAssembly gives the same replay, compared trace entry by entry, at
 // every fault level. The last seed is the largest `u64`.
 const LEVELS = ["calm", "rough", "hostile"] as const;
-const TRIAL_SEEDS = ["0", "1", "42", "18446744073709551615"];
+const TRIAL_SEEDS = seedsToPlay(["0", "1", "42", "18446744073709551615"]);
 test.each(LEVELS.flatMap((level) => TRIAL_SEEDS.map((seed) => [level, seed] as const)))(
   "a %s trial from seed %s replays the same natively, twice, and as WebAssembly",
   (level, seed) => {

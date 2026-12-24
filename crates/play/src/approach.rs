@@ -177,6 +177,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "simulation: run by `just sims`"]
     fn every_way_down_from_the_ring_can_be_flown_and_ends_along_the_runway() {
         for preset in Preset::ALL {
             let scene = Scene::of(preset);

@@ -10,7 +10,7 @@
 //! at the end of a run (CH11, CH12), or a weakened checker would go
 //! unnoticed. It prints which checker caught the mistake, at which seed and
 //! in which kind of run: see them with
-//! `cargo test -p host --test mistakes -- --nocapture`, best with
+//! `cargo test -p host --test mistakes -- --ignored --nocapture`, best with
 //! `--release`. `MISTAKE_SEEDS=n` sets how many seeds a switch may take, and
 //! `CONTROL_SEEDS=n` how many the runs with no mistake made are played with.
 //!
@@ -583,6 +583,7 @@ fn hunt(switch: &Switch<'_>) -> (u64, Setup, Failure) {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn every_kind_of_run_passes_with_no_mistake_made() {
     let steered = [
         setup(Shape::CutOffLeaders, 3),
@@ -603,6 +604,7 @@ fn every_kind_of_run_passes_with_no_mistake_made() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_leader_that_sends_one_entry_at_a_time_breaks_no_rule() {
     // The companion of switches 4 and 6 is not a mistake on its own.
     let _one = raft_mistakes::make(&[RaftMistake::SendOneEntryAtATime]);
@@ -622,6 +624,7 @@ fn a_leader_that_sends_one_entry_at_a_time_breaks_no_rule() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn switch_1_vote_without_comparing_logs() {
     hunt(&Switch {
         number: 1,
@@ -631,6 +634,7 @@ fn switch_1_vote_without_comparing_logs() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn switch_2_forget_the_vote_on_restart() {
     hunt(&Switch {
         number: 2,
@@ -640,6 +644,7 @@ fn switch_2_forget_the_vote_on_restart() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn switch_3_forget_the_term_on_restart() {
     hunt(&Switch {
         number: 3,
@@ -649,6 +654,7 @@ fn switch_3_forget_the_term_on_restart() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn switch_4_commit_an_earlier_term_by_counting() {
     hunt(&Switch {
         number: 4,
@@ -658,6 +664,7 @@ fn switch_4_commit_an_earlier_term_by_counting() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn switch_5_cut_the_log_after_every_append() {
     hunt(&Switch {
         number: 5,
@@ -667,6 +674,7 @@ fn switch_5_cut_the_log_after_every_append() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn switch_6_commit_whatever_the_leader_says() {
     hunt(&Switch {
         number: 6,
@@ -683,6 +691,7 @@ fn switch_6_commit_whatever_the_leader_says() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn switch_7_count_a_repeated_vote_twice() {
     // In a group of three one vote besides the candidate's own is already
     // a majority, so counting it twice changes nothing: five are needed.
@@ -697,6 +706,7 @@ fn switch_7_count_a_repeated_vote_twice() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn switch_8_let_a_stale_reply_count() {
     // Only a group of five or more can strand a follower with entries the
     // leader no longer has while a majority goes on without both.
@@ -720,6 +730,7 @@ fn switch_8_let_a_stale_reply_count() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn switch_9_skip_the_duplicate_table() {
     hunt(&Switch {
         number: 9,
@@ -729,6 +740,7 @@ fn switch_9_skip_the_duplicate_table() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn switch_10_give_a_resend_a_new_seq() {
     // Wherever a renumbered request is not taken (lost, or sent on to a
     // replica that does not lead), the next one taken skips a number, and

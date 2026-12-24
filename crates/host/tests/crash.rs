@@ -178,6 +178,7 @@ fn the_leader_crashes_and_comes_back(seed: u64, replicas: u32) {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn three_replicas_survive_their_leader_crashing_and_coming_back() {
     for seed in 0..6 {
         the_leader_crashes_and_comes_back(seed, 3);
@@ -185,6 +186,7 @@ fn three_replicas_survive_their_leader_crashing_and_coming_back() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn five_replicas_survive_their_leader_crashing_and_coming_back() {
     for seed in 0..3 {
         the_leader_crashes_and_comes_back(seed, 5);
@@ -192,6 +194,7 @@ fn five_replicas_survive_their_leader_crashing_and_coming_back() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_follower_crashed_for_a_while_catches_up_after_restarting() {
     for seed in 0..4 {
         let scenario = scenario::demo(seed, 1, 20, 20);
@@ -212,6 +215,7 @@ fn a_follower_crashed_for_a_while_catches_up_after_restarting() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn leaders_crashing_again_and_again_still_play_the_scenario_once() {
     // Every 1.5 s of simulated time the leader crashes, and comes back
     // 0.6 s later. Requests are lost with it and sent again, so some are
@@ -247,6 +251,7 @@ fn leaders_crashing_again_and_again_still_play_the_scenario_once() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_same_seed_crashes_the_same_way() {
     let scenario = scenario::demo(4, 1, 10, 10);
     let run = || {

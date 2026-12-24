@@ -246,7 +246,7 @@ export function ReplayPage({ ready, active }: { ready: boolean; active: boolean 
           <code>just seeds-mistake N</code> with the same switch and fault level to watch a checker catch it. With three
           replicas, as here, the first few seeds catch switches 1, 2, 3, 5 and 9. Switch 10 is stopped by an assertion
           in the code instead, which cannot be shown here; switch 7 needs five replicas; and random faults catch 4, 6
-          and 8 rarely or never: <code>cargo test -p host --test mistakes switch_N</code> catches them in steered runs.
+          and 8 rarely or never: <code>cargo test -p host --test mistakes switch_N -- --ignored</code> catches them in steered runs.
         </p>
       )}
 

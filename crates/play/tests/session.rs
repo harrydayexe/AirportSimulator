@@ -98,6 +98,7 @@ fn run(
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn slicing_the_ticks_never_changes_anything() {
     let end = 2 * MS_PER_HOUR + 30 * MS_PER_MINUTE;
     for (seed, preset) in [
@@ -203,6 +204,7 @@ fn long_hours() -> u64 {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn two_days_of_traffic_are_never_refused_and_the_queue_stays_bounded() {
     let hours = long_hours();
     for preset in Preset::ALL {
@@ -228,6 +230,7 @@ fn two_days_of_traffic_are_never_refused_and_the_queue_stays_bounded() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_calm_day_of_normal_traffic_diverts_nobody() {
     for preset in Preset::ALL {
         for seed in 1..=3 {
@@ -241,6 +244,7 @@ fn a_calm_day_of_normal_traffic_diverts_nobody() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn surprises_come_at_the_same_times_however_time_passes_and_are_never_refused() {
     let end = 8 * MS_PER_HOUR;
     let play = |step: Ms| {
@@ -308,6 +312,7 @@ fn surprise_lines(session: &mut Session) -> Vec<EventLine> {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_same_triggers_reach_the_same_fingerprint_however_time_passes() {
     for preset in Preset::ALL {
         let play = |step: Ms| {
@@ -326,6 +331,7 @@ fn the_same_triggers_reach_the_same_fingerprint_however_time_passes() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_trigger_changes_none_of_the_surprises_that_come_later() {
     let surprises = |triggers: &[(u64, SurpriseKind)], seed, traffic| {
         let mut session = Session::new(SessionOptions {
@@ -427,6 +433,7 @@ fn only_a_closure_the_user_made_can_be_lifted() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn busy_traffic_after_long_skips_takes_off_within_the_speed_limit() {
     let mut session = Session::new(SessionOptions {
         traffic: TrafficLevel::Busy,
@@ -487,6 +494,7 @@ fn a_mayday_names_its_flight_and_an_incident_its_runway() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_triggered_mayday_goes_to_a_plane_in_the_scene_if_one_is_waiting_there() {
     let mut in_scene = 0;
     for seed in 0..12 {
@@ -517,6 +525,7 @@ fn a_triggered_mayday_goes_to_a_plane_in_the_scene_if_one_is_waiting_there() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_second_storm_keeps_the_runways_wet_until_its_own_drying_ends() {
     for seed in 0..20 {
         let mut session = Session::new(options(seed, Preset::SingleRunway, SurpriseLevel::Off));
@@ -605,6 +614,7 @@ fn an_old_storm_does_not_dry_runways_the_user_wetted_since() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_skip_is_the_same_as_letting_the_time_pass_and_goes_a_day_at_most() {
     let start = || {
         Session::new(options(
@@ -656,6 +666,7 @@ fn a_card_says_what_an_aircraft_is_doing_until_it_has_gone() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_card_gives_the_gate_or_runway_and_the_onward_flight() {
     let mut session = Session::new(options(4, Preset::MidfieldTerminal, SurpriseLevel::Off));
     session.skip(60);
@@ -703,6 +714,7 @@ fn a_card_gives_the_gate_or_runway_and_the_onward_flight() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_airfield_version_changes_exactly_when_the_airfield_does() {
     let mut session = Session::new(options(
         6,
@@ -803,6 +815,7 @@ fn watch_stop(session: &mut Session, flight: &str) -> Ms {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_mayday_stops_for_the_same_time_whoever_declares_it() {
     let (mut stopped, mut taxied_off) = (0, 0);
     for seed in 0..6 {
@@ -833,6 +846,7 @@ fn a_mayday_stops_for_the_same_time_whoever_declares_it() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_mayday_that_comes_as_a_surprise_stops_for_that_time_too() {
     let mut stopped = 0;
     for seed in 0..4 {

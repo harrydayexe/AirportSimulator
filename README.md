@@ -7,7 +7,8 @@ and [`AGENTS.md`](AGENTS.md) for layout and commands.
 ```sh
 just setup   # one-off: wasm target, wasm-bindgen CLI, web deps
 just dev     # http://localhost:3000
-just ci      # check + test + build
+just ci      # check + quick tests + build
+just sims    # the slow simulations and seed sweeps
 ```
 
 The page opens on a busy airport, drawn with three.js: planes land, taxi round a midfield
@@ -50,7 +51,7 @@ With three replicas, as on the replica view, the first few seeds catch switches 
 and 9. An assertion in the code stops switch 10 before any checker sees it, which the browser
 cannot show; switch 7 needs five replicas (`seeds --replicas 5`); and random faults catch
 4, 6 and 8 rarely or never, so `just seeds-mistake` may run on until stopped:
-`cargo test -p host --test mistakes switch_N` catches them in runs steered to the history
+`cargo test -p host --test mistakes switch_N -- --ignored` catches them in runs steered to the history
 that does harm.
 
 Requires Rust (via rustup), [Bun](https://bun.sh) and [just](https://just.systems).

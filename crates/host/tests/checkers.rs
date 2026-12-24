@@ -43,6 +43,7 @@ fn passes(seed: u64, size: u32) {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn three_replicas_pass_a_long_run() {
     for seed in 0..50 {
         passes(seed, 3);
@@ -50,6 +51,7 @@ fn three_replicas_pass_a_long_run() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn one_and_five_replicas_pass_a_long_run() {
     for seed in 0..20 {
         passes(seed, 1);
@@ -142,6 +144,7 @@ fn crashes_each_replica_in_turn(seed: u64, replicas: u32) {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn three_replicas_crashed_in_turn_pass_every_raft_checker() {
     for seed in 0..4 {
         crashes_each_replica_in_turn(seed, 3);
@@ -149,6 +152,7 @@ fn three_replicas_crashed_in_turn_pass_every_raft_checker() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn five_replicas_crashed_in_turn_pass_every_raft_checker() {
     for seed in 0..2 {
         crashes_each_replica_in_turn(seed, 5);

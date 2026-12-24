@@ -173,6 +173,7 @@ fn in_second_hour(times: &[Ms]) -> usize {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn flooded_runway_lands_a320s_at_the_hand_worked_rate() {
     // A320 behind A320: both medium, so the 3 nm radar minimum applies.
     // At 137 kt that is 3 / 137 h = 78 832.1 ms, rounded up to 78 833 ms.
@@ -190,6 +191,7 @@ fn flooded_runway_lands_a320s_at_the_hand_worked_rate() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_rate_does_not_depend_on_how_often_the_clock_ticks() {
     let fine = flood(single(), true, "A320", 300, 1_000);
     let coarse = flood(single(), true, "A320", 300, 7 * MS_PER_MINUTE);
@@ -197,6 +199,7 @@ fn the_rate_does_not_depend_on_how_often_the_clock_ticks() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn flooded_runway_lands_heavies_at_the_hand_worked_rate() {
     // B77W behind B77W: heavy behind heavy is 4 nm. At 149 kt that is
     // 4 / 149 h = 96 644.3 ms, rounded up to 96 645 ms: 37.2 an hour.
@@ -207,6 +210,7 @@ fn flooded_runway_lands_heavies_at_the_hand_worked_rate() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn flooded_runway_departs_a320s_at_the_hand_worked_rate() {
     // Medium behind medium has no wake minimum, so the one-minute departure
     // interval applies. The take-off roll takes 40 s, which is less.
@@ -217,6 +221,7 @@ fn flooded_runway_departs_a320s_at_the_hand_worked_rate() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn slow_exits_make_runway_occupancy_the_limit() {
     // With exits that cost an extra 40 s, an A320 occupies the runway for
     // 50 + 40 = 90 s, more than the 78.8 s separation. One landing every
@@ -928,6 +933,7 @@ fn time_never_goes_backwards() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_same_commands_give_the_same_fingerprint() {
     let scenario = airport::scenario::demo(42, 6, 40, 40);
     let first = airport::scenario::run(&scenario).unwrap();
@@ -971,6 +977,7 @@ fn the_fingerprint_covers_the_whole_state() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_demo_shows_a_little_of_everything() {
     let result = airport::scenario::run(&airport::scenario::demo(1, 6, 40, 40)).unwrap();
     let count = |f: fn(&Output) -> bool| result.outputs.iter().filter(|o| f(o)).count();
@@ -1775,6 +1782,7 @@ fn a_clone_is_independent() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_demo_never_sends_a_command_that_is_refused() {
     for seed in 0..40 {
         let result = airport::scenario::run(&airport::scenario::demo(seed, 6, 45, 45)).unwrap();

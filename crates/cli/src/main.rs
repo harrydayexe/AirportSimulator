@@ -54,7 +54,7 @@ options for seeds and replay:
                   replicas, a few seeds catch switches 1, 2, 3, 5 and 9;
                   7 needs --replicas 5; an assertion, not a checker, stops
                   10; 4, 6 and 8 are rarely or never caught here: see
-                  `cargo test -p host --test mistakes switch_N`
+                  `cargo test -p host --test mistakes switch_N -- --ignored`
 
 options for seeds:
   --seeds A..B    the seeds from A up to but not including B (default 0..100);
@@ -857,6 +857,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "simulation: run by `just sims`"]
     fn a_replay_prints_its_report_and_its_trace_if_asked() {
         let plain = run(&args(&["replay", "--seed", "2", "--level", "calm"])).unwrap();
         assert!(plain.passed);
@@ -904,6 +905,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "simulation: run by `just sims`"]
     fn a_broken_build_is_caught_with_a_seed_that_replays_to_the_same_failure() {
         // Switch 7 of spec ticket E4: count two copies of the same vote
         // reply as two votes.

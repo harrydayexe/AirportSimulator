@@ -77,6 +77,7 @@ fn elect(seed: u64, size: u32) -> (Ms, NodeId, Term) {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn three_replicas_elect_one_leader_and_keep_it() {
     let timeout = Config::default().base_election_timeout;
     for seed in 0..100 {
@@ -103,6 +104,7 @@ fn one_replica_elects_itself() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn five_replicas_elect_one_leader_and_keep_it() {
     for seed in 0..50 {
         let _ = elect(seed, 5);

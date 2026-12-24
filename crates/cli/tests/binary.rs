@@ -37,6 +37,7 @@ fn quiet_prints_only_the_summary() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn demo_and_gen_then_run_agree() {
     let options = ["--seed", "7", "--hours", "1"];
     let scenario = stdout(&airport_sim(&[&["gen"][..], &options].concat()));
@@ -50,6 +51,7 @@ fn demo_and_gen_then_run_agree() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn seeds_sweeps_and_replay_plays_one_again() {
     let text = stdout(&airport_sim(&[
         "seeds", "--seeds", "0..2", "--level", "calm",

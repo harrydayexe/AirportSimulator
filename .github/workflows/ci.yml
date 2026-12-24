@@ -1,3 +1,6 @@
+# Pull requests and pushes run quick checks and unit tests only. The
+# simulations (the tests marked `#[ignore]` and the seed sweeps: `just sims`)
+# run when the workflow is started by hand.
 name: CI
 
 on:
@@ -20,6 +23,7 @@ jobs:
   rust:
     name: Rust (fmt, clippy, test)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       # Reads rust-toolchain.toml (pinned version, components, wasm target).
@@ -39,9 +43,11 @@ jobs:
       # A normal build has none of E4's deliberate mistakes in it.
       - run: just check-no-mistakes
 
-  seeds:
-    name: Seeds (a few hundred at each fault level, and E4)
+  sims:
+    name: Simulations (by hand only)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
@@ -57,14 +63,13 @@ jobs:
       # Phase 3-2: 300 live sessions of a day each, on the presets in turn,
       # each by the minute and in one stride to the same fingerprint, with the same scans on.
       - run: just play-seeds 300
-      # E4: every deliberate mistake is caught. They also run in the Rust
-      # job's `cargo test`; here they print which checker caught each, and
-      # at which seed.
-      - run: cargo test --release -p host --test mistakes -- --nocapture
+      # Every test marked `#[ignore]`, E4's deliberate mistakes among them.
+      - run: just sims-rust
 
   web:
     name: Web (wasm, typecheck, test, build)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
@@ -85,8 +90,11 @@ jobs:
       - run: cargo clippy -p airport-play-wasm --target wasm32-unknown-unknown -- -D warnings
       - run: bun run typecheck
         working-directory: web
+      # One seed of each comparison with the native build; all of them by hand.
       - run: bun test
         working-directory: web
+        env:
+          SIMS: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
       - run: bun run build
         working-directory: web
       - uses: actions/upload-artifact@v7

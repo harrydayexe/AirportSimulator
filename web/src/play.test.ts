@@ -1,4 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
+import { seedsToPlay } from "./sims";
 import init, {
   DisruptionKind,
   Preset,
@@ -106,7 +107,7 @@ const PRESETS = [
 // browser's WebAssembly and natively by `airport-sim play` reaches the same
 // fingerprint, with the same aircraft in the same places at every frame the
 // native summary takes. The last seed is the largest `u64`.
-test.each(["0", "1", "2", "7", "18446744073709551615"])(
+test.each(seedsToPlay(["0", "1", "2", "7", "18446744073709551615"]))(
   "the live session agrees in WebAssembly and natively for seed %s",
   (seed) => {
     const [presetName, preset] = PRESETS[Number(BigInt(seed) % BigInt(PRESETS.length))]!;

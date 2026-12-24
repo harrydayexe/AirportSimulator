@@ -21,7 +21,7 @@
 //! replica's own assertion (H10) before any checker sees it, which the
 //! browser cannot show. Switches 4, 6 and 8 do harm only after a particular
 //! history that random faults play out rarely or never: the steered runs of
-//! `cargo test -p host --test mistakes switch_N` catch them, and those of
+//! `cargo test -p host --test mistakes switch_N -- --ignored` catch them, and those of
 //! every other switch.
 
 use std::fmt;

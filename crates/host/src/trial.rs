@@ -328,6 +328,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "simulation: run by `just sims`"]
     fn a_replay_is_the_run_with_its_trace() {
         let trial = Trial::new(2, Level::Rough);
         let replay = trial.replay();

@@ -296,6 +296,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "simulation: run by `just sims`"]
     fn stats_add_up_to_the_outputs() {
         let result = run(&demo(1, 6, 40, 40)).unwrap();
         let (mut arrivals, mut departures) = (0, 0);
@@ -336,6 +337,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "simulation: run by `just sims`"]
     fn a_long_demo_closes_for_at_most_a_day() {
         let hours = 200;
         let duration = Ms::from(hours) * MS_PER_HOUR;

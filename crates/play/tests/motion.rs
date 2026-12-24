@@ -393,6 +393,7 @@ fn gaps(planner: &Planner, id: u32) -> Vec<i64> {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_reroute_while_about_to_move_up_the_line_is_continuous() {
     // Step until a departure still taxiing to one place in its line is
     // already planned to move up to another once there.

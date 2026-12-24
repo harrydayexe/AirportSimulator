@@ -48,6 +48,7 @@ fn plays_like_one_airport(seed: u64, scenario: &Scenario, config: RunConfig) -> 
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn three_replicas_play_a_whole_demo_like_one_airport() {
     for seed in 0..4 {
         let scenario = scenario::demo(seed, 1, 40, 40);
@@ -57,6 +58,7 @@ fn three_replicas_play_a_whole_demo_like_one_airport() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn three_replicas_play_the_default_six_hour_demo_like_one_airport() {
     let options = host::DemoOptions::default();
     let scenario = scenario::demo(
@@ -69,6 +71,7 @@ fn three_replicas_play_the_default_six_hour_demo_like_one_airport() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn one_and_five_replicas_play_a_whole_demo_like_one_airport() {
     for seed in 0..2 {
         let scenario = scenario::demo(seed, 1, 20, 20);
@@ -83,6 +86,7 @@ fn one_and_five_replicas_play_a_whole_demo_like_one_airport() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_same_seed_plays_the_same_run() {
     let scenario = scenario::demo(3, 1, 10, 10);
     let run = || {
@@ -145,6 +149,7 @@ fn the_trace_shows_the_drivers_requests_and_the_replies_it_received() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn on_the_perfect_network_no_request_is_resent_after_a_timeout() {
     let scenario = scenario::demo(1, 1, 40, 40);
     let mut sim = build(1, &scenario, RunConfig::default()).unwrap();

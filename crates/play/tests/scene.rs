@@ -231,6 +231,7 @@ fn walk(route: &[Point]) -> Vec<Point> {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn midfield_routes_keep_to_the_graph_and_off_the_runways() {
     let s = Scene::of(Preset::MidfieldTerminal);
     let taxi = s.taxi_graph().unwrap();
@@ -270,6 +271,7 @@ fn midfield_routes_keep_to_the_graph_and_off_the_runways() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn a_spot_past_the_lanes_can_be_reached_and_left_at_any_moment() {
     let s = Scene::of(Preset::MidfieldTerminal);
     for (r, runway) in s.runways.iter().enumerate() {

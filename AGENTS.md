@@ -79,7 +79,7 @@ what a frame costs.
 `Command::AdvanceTime`. Every aviation number lives in `data.rs`, not in the logic. Tests in
 `crates/airport/tests/rules.rs` show their hand-worked arithmetic; `tests/invariants.rs` feeds
 random commands to random airports and checks the rules of design section 8
-(`AIRPORT_SEEDS=0..5000 cargo test --release -p airport --test invariants` for more seeds).
+(`AIRPORT_SEEDS=0..5000 cargo test --release -p airport --test invariants -- --ignored` for more seeds).
 `web/src/sim.test.ts` runs the same scenario natively and as WebAssembly and requires identical
 output, so anything added to `Airport` must derive `Hash` to stay in the fingerprint.
 
@@ -121,12 +121,13 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 |---|---|
 | `just setup` | Install the wasm target, the pinned `wasm-bindgen` CLI and web deps |
 | `just build` | Build the Rust workspace, the wasm bundle and the web app |
-| `just test` | All tests (`just test-rust`, `just test-web`) |
+| `just test` | The quick tests, as CI runs them (`just test-rust`, `just test-web`) |
+| `just sims` | Every simulation, in release builds: the tests marked `#[ignore]` (`just sims-rust`), every web seed (`just sims-web`), `seeds` and `play-seeds 300`. CI runs them only when started by hand |
 | `just check` | `rustfmt --check`, clippy (native + wasm32), TypeScript typecheck, `check-ban`, `check-layers`, `check-no-mistakes` |
 | `just check-ban` | Clippy on `tests/ban-canary/`, which must report every banned item |
 | `just check-layers` | Fails if `det`, `airport`, `raft`, `node` or `play` depends on `host` |
 | `just check-no-mistakes` | Fails if a normal build of the CLI or either wasm crate turns on E4's `mistakes` feature |
-| `just ci` | Everything CI runs: `check`, `test`, `web-build`, `seeds` |
+| `just ci` | Everything CI runs on a pull request: `check`, `test`, `web-build` |
 | `just dev` | Rebuild wasm, then serve the web app at http://localhost:3000 |
 | `just wasm` | Rebuild only the bindings of both wasm crates (rerun after Rust changes) |
 | `just dev-mistakes` | Like `just dev`, with E4's switches compiled in and offered on the replica view (never for a release) |
@@ -137,12 +138,19 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just play-motion` | Check the motion invariants M1 to M6 every 250 ms over 1,000 seeds on each preset (`just play-motion 0..50 6` for fewer) |
 | `just play-buttons` | Press the airport page's buttons at random over 500 seeds on each preset, 10 sim hours each (`just play-buttons 0..50 6` for fewer), to see that nothing a person does stops the session |
 | `just seeds-overnight` | Play hostile seeds until one fails or you press Ctrl-C |
-| `just seeds-mistake N` | Play seeds with E4's switch N on until one fails or Ctrl-C (`just seeds-mistake 3 rough 1000` starts at seed 1000); prints the failing seed, how to replay it, and what to type into `just dev-mistakes`. With 3 replicas the first few seeds catch 1, 2, 3, 5 and 9; an assertion stops 10; 7 needs `--replicas 5`; 4, 6 and 8 need the steered runs of `cargo test -p host --test mistakes switch_N` |
+| `just seeds-mistake N` | Play seeds with E4's switch N on until one fails or Ctrl-C (`just seeds-mistake 3 rough 1000` starts at seed 1000); prints the failing seed, how to replay it, and what to type into `just dev-mistakes`. With 3 replicas the first few seeds catch 1, 2, 3, 5 and 9; an assertion stops 10; 7 needs `--replicas 5`; 4, 6 and 8 need the steered runs of `cargo test -p host --test mistakes switch_N -- --ignored` |
 | `just fmt` / `just clean` | Format Rust / remove build outputs |
 
 Run `just --list` for everything, grouped by setup, build, run, test and check.
 
 Bump `wasm-bindgen` in three places together: `Cargo.toml`, `justfile`, `.github/workflows/ci.yml`.
+
+## Quick tests and simulations
+
+CI on a pull request runs quick unit tests only, and must stay at a few minutes. A test that plays
+hours of traffic, sweeps seeds or takes more than about a second in a debug build is a simulation:
+mark it ``#[ignore = "simulation: run by `just sims`"]``. `cargo test` then skips it and
+`just sims` runs it. Run `just sims` before merging a change to the simulation's behaviour.
 
 ## Commits
 

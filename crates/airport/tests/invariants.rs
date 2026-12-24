@@ -2060,6 +2060,7 @@ fn seeds_or(default: std::ops::Range<u64>) -> std::ops::Range<u64> {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn no_rule_is_broken_by_random_commands() {
     // Set AIRPORT_SEEDS=first..last to try other seeds, e.g. 500..5000.
     for seed in seeds() {
@@ -2068,6 +2069,7 @@ fn no_rule_is_broken_by_random_commands() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn no_rule_is_broken_at_any_point_in_a_run() {
     // The drain at the end could hide a rule that is broken only for a
     // while. Every rule but "no lost flights" holds at any cut, so stop
@@ -2109,6 +2111,7 @@ fn storm(seed: u64) -> Scenario {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_airport_recovers_from_any_storm() {
     // Once every disruption is undone, every flight finishes and nothing is
     // left waiting: not in the queue and not on approach.
@@ -2121,6 +2124,7 @@ fn the_airport_recovers_from_any_storm() {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_demo_breaks_no_rule() {
     for seed in 0..5 {
         let scenario = airport::scenario::demo(seed, 6, 45, 45);
@@ -2194,6 +2198,7 @@ fn any_emergency(rng: &mut Rng, flights: &[String]) -> Command {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn no_command_can_crash_the_airport() {
     for seed in seeds() {
         let mut rng = Rng::new(seed);
@@ -2335,6 +2340,7 @@ fn in_time_order(outputs: Vec<Output>) -> Vec<Output> {
 }
 
 #[test]
+#[ignore = "simulation: run by `just sims`"]
 fn the_tick_never_changes_the_outcome() {
     // The same commands at the same times, with the clock ticking every
     // second, every 7 s, every minute, or only when a command is due. Each
