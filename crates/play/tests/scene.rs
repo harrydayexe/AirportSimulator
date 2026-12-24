@@ -39,7 +39,7 @@ fn still_places(s: &Scene) -> Vec<(String, Point)> {
 
 #[test]
 fn everything_lies_inside_the_bounds() {
-    for preset in Preset::INVENTED {
+    for preset in Preset::ALL {
         let s = Scene::of(preset);
         for r in &s.runways {
             assert!(s.bounds.contains(r.low_threshold) && s.bounds.contains(r.high_threshold));
@@ -96,7 +96,7 @@ fn no_two_places_overlap_and_none_is_on_a_runway() {
 
 #[test]
 fn taxi_lines_are_as_long_as_the_engine_assumes() {
-    for preset in Preset::INVENTED {
+    for preset in Preset::ALL {
         let s = Scene::of(preset);
         if s.taxi_graph().is_some() {
             continue;

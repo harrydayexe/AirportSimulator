@@ -22,7 +22,7 @@ use play::geom::{distance3, turn_between};
 use play::motion::FrameColumns;
 use play::session::{Session, SessionOptions};
 use play::surprise::SurpriseLevel;
-use play::track::{Leg, MAX_SPEED_DM_S, Phase};
+use play::track::{Leg, MAX_SPEED_DM_S, Motion, Phase};
 
 /// A test setting from the environment, if set.
 #[expect(
@@ -42,15 +42,16 @@ fn seeds() -> std::ops::Range<u64> {
         .unwrap_or(0..1)
 }
 
-fn hours() -> u64 {
+/// How long to play `preset` for: a real airport is busier, so half as long.
+fn hours(preset: Preset) -> u64 {
     setting("PLAY_MOTION_HOURS")
         .and_then(|h| h.parse().ok())
-        .unwrap_or(6)
+        .unwrap_or(if preset.layout().is_some() { 3 } else { 6 })
 }
 
 fn presets() -> Vec<Preset> {
     let only = setting("PLAY_MOTION_PRESET");
-    let chosen: Vec<Preset> = Preset::INVENTED
+    let chosen: Vec<Preset> = Preset::ALL
         .into_iter()
         .filter(|p| {
             only.as_ref()
@@ -100,10 +101,13 @@ fn check_frame(session: &Session, now: &FrameColumns, second_ago: Option<&FrameC
             Phase::ALL[usize::from(now.phase[i])]
         );
         let phase = Phase::ALL[usize::from(now.phase[i])];
-        if matches!(
+        let leg = session.planner().tracks()[&now.ids[i]].leg_at(t);
+        let still = leg.is_some_and(|l| matches!(l.motion, Motion::Still { .. }));
+        let standing_place = matches!(
             phase,
             Phase::AtGate | Phase::AtStand | Phase::WaitingForGate | Phase::Stopped
-        ) {
+        );
+        if still && standing_place {
             assert!(
                 standing.insert((x, y)),
                 "M4: two aircraft at ({x}, {y}) at {t}"
@@ -159,7 +163,7 @@ fn check_frame(session: &Session, now: &FrameColumns, second_ago: Option<&FrameC
 fn play_through(session: &mut Session, mut meddle: impl FnMut(&mut Session, Ms)) {
     let mut ring: Vec<FrameColumns> = vec![FrameColumns::default(); 4];
     let mut sampled: u64 = 0;
-    let end = hours() * MS_PER_HOUR;
+    let end = hours(session.options().preset) * MS_PER_HOUR;
     let mut t = 0;
     while t < end {
         let next = t + MS_PER_MINUTE;

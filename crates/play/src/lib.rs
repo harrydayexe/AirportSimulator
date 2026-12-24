@@ -14,6 +14,7 @@ pub mod describe;
 pub mod disruptions;
 pub mod events;
 pub mod feed;
+pub mod field;
 pub mod geom;
 pub mod looks;
 pub mod midfield;

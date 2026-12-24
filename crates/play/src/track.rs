@@ -108,9 +108,8 @@ pub enum Profile {
 pub enum Slot {
     /// A gate stand: terminal position, gate number from 1.
     Gate(usize, u16),
-    /// A remote stand near terminal 1.
-    Remote(usize),
-    /// A remote spot beside a runway: runway position, spot number.
+    /// A place away from the gates: which lot
+    /// ([`crate::scene::Scene::spot_lot`]), place in it.
     Spot(usize, usize),
     /// A place in the line behind a take-off point: end position, place.
     Line(usize, usize),
@@ -335,19 +334,32 @@ fn course(a: Point3, b: Point3) -> Option<u16> {
     (a != b).then(|| geom::heading_dd(a, b))
 }
 
-/// Whether a path has a corner sharper than [`DOUBLING_BACK_DD`].
+/// Whether a path turns by more than [`DOUBLING_BACK_DD`] at one corner, or
+/// at several so close together that an aircraft rounds them as one.
 fn doubles_back(points: &[Point3]) -> bool {
-    let courses: Vec<u16> = points
+    let legs: Vec<(u16, i64)> = points
         .windows(2)
-        .filter_map(|w| course(w[0], w[1]))
+        .filter_map(|w| Some((course(w[0], w[1])?, distance3(w[0], w[1]))))
         .collect();
     assert!(
-        courses.len() < points.len().max(1),
+        legs.len() < points.len().max(1),
         "doubles_back: more courses than segments"
     );
-    courses
-        .windows(2)
-        .any(|w| turn_between(w[0], w[1]).abs() > DOUBLING_BACK_DD)
+    (1..legs.len()).any(|first| {
+        let mut turned = 0;
+        let mut apart = 0;
+        for corner in first..legs.len() {
+            turned += turn_between(legs[corner - 1].0, legs[corner].0);
+            if turned.abs() > DOUBLING_BACK_DD {
+                return true;
+            }
+            apart += legs[corner].1;
+            if apart > 2 * LOOK_DM {
+                return false;
+            }
+        }
+        false
+    })
 }
 
 /// The average course of a path from `look` decimetres before `reached` to

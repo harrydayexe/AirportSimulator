@@ -68,6 +68,8 @@ const LIFT_OFF_HALF_DM_S: i64 = 400;
 const LEAST_ROLL_DM: i64 = 2_000;
 /// How finely the place it joins at is chosen.
 const JOIN_STEP_DM: i64 = 500;
+/// How far apart two headings along one line may be, from rounding: 1 degree.
+const SAME_LINE_DD: i32 = 10;
 /// The delay past which an aircraft is flagged as delayed: 15 minutes.
 pub const DELAYED_MS: Ms = 15 * MS_PER_MINUTE;
 
@@ -433,8 +435,8 @@ pub struct Planner {
     modes: Vec<RunwayMode>,
     holds: BTreeMap<u32, u32>,
     lines: Vec<Vec<u32>>,
+    /// The places taken in each lot away from the gates.
     spots: Vec<BTreeSet<usize>>,
-    remote: BTreeSet<usize>,
     counter: u64,
     wet: bool,
     now_ms: Ms,
@@ -486,7 +488,9 @@ fn along_line(route: Vec<Point>, heading: u16) -> Motion {
             at,
             heading_dd: heading,
         },
-        [_, _] if geom::turn(course, 1_800) == heading => Motion::path(points, Profile::Even, true),
+        [_, _] if turn_between(geom::turn(course, 1_800), heading).abs() <= SAME_LINE_DD => {
+            Motion::path(points, Profile::Even, true)
+        }
         _ => Motion::path(points, Profile::Even, false),
     }
 }
@@ -524,8 +528,7 @@ impl Planner {
             modes,
             holds: BTreeMap::new(),
             lines: vec![Vec::new(); ends],
-            spots: vec![BTreeSet::new(); runways],
-            remote: BTreeSet::new(),
+            spots: vec![BTreeSet::new(); runways + 1],
             counter: 0,
             wet: false,
             now_ms: 0,
@@ -885,10 +888,8 @@ impl Planner {
             ));
             track.push(self.orbit_leg(entry_dd, level, request.earliest_ms));
         } else {
-            let i = (0..=self.remote.len())
-                .find(|i| !self.remote.contains(i))
-                .expect("a free remote stand");
-            self.remote.insert(i);
+            let lot = self.scene.remote_lot();
+            let i = self.take_spot(lot);
             let stand = self.remote_stand(i);
             track.stand = Some(StandRef::Remote(i));
             track.push(
@@ -901,7 +902,7 @@ impl Planner {
                         heading_dd: stand.heading_dd,
                     },
                 )
-                .holding(Slot::Remote(i)),
+                .holding(Slot::Spot(lot, i)),
             );
         }
         self.roster.push(Self::entry(&track));
@@ -1201,6 +1202,15 @@ impl Planner {
         ));
     }
 
+    /// Takes the first free place in `lot`.
+    fn take_spot(&mut self, lot: usize) -> usize {
+        let taken = &mut self.spots[lot];
+        let free = (0..=taken.len()).find(|i| !taken.contains(i));
+        let i = free.expect("one more place than are taken");
+        assert!(taken.insert(i), "take_spot: {i} of lot {lot} was taken");
+        i
+    }
+
     fn wait_for_gate(&mut self, flight: &str, at: Ms) {
         let Some(&id) = self.by_flight.get(flight) else {
             return;
@@ -1208,10 +1218,8 @@ impl Planner {
         let Some(r) = self.tracks[&id].used_runway(&self.scene) else {
             return;
         };
-        let i = (0..=self.spots[r].len())
-            .find(|i| !self.spots[r].contains(i))
-            .expect("a free spot");
-        self.spots[r].insert(i);
+        let lot = self.scene.spot_lot(r);
+        let i = self.take_spot(lot);
         let spot = self.scene.spot(r, i);
         let (p0, _) = self.position(id, at);
         let route = self.scene.route_to_spot(flat(p0), r, i);
@@ -1235,7 +1243,7 @@ impl Planner {
                     heading_dd: spot.heading_dd,
                 },
             )
-            .holding(Slot::Spot(r, i)),
+            .holding(Slot::Spot(lot, i)),
         );
     }
 
@@ -1253,7 +1261,7 @@ impl Planner {
         let stand = self.scene.gate_stand(t, gate);
         let spot = self.tracks[&id].spot;
         if let Some(i) = spot {
-            self.spots[r].remove(&i);
+            self.spots[self.scene.spot_lot(r)].remove(&i);
         }
         let lane = spot.and_then(|i| self.scene.backs_out_to(p0, &self.scene.spot(r, i)));
         let track = self.tracks.get_mut(&id).expect("a track");
@@ -1317,7 +1325,7 @@ impl Planner {
         let (stand, terminal) = match stand_ref {
             StandRef::Gate(t, g) => (self.scene.gate_stand(t, g), t),
             StandRef::Remote(i) => {
-                self.remote.remove(&i);
+                self.spots[self.scene.remote_lot()].remove(&i);
                 (self.remote_stand(i), 0)
             }
         };
@@ -1903,7 +1911,9 @@ impl Planner {
 
     /// M5: an aircraft is on a runway's surface only rolling out, taking
     /// off, landing or lined up, on the runway the airport named, or
-    /// taxiing across one.
+    /// moving across another: taxiing, moving up its queue, or taking off
+    /// over one that crosses its own or from wherever it was when it was
+    /// cleared too soon to line up.
     fn check_surface(&self, track: &Track, leg: &Leg, t: Ms) {
         let (p, _) = track.at(t);
         if p.2 != 0 {
@@ -1915,15 +1925,16 @@ impl Planner {
                 || track.end.is_some_and(|e| self.scene.ends[e].runway == r)
         };
         let on_named = self.scene.runways_under(flat(p)).any(named);
+        let lined_up = track.used_end.is_some_and(|e| {
+            leg.motion.first(leg.start_ms) == ground(self.scene.ends[e].threshold)
+        });
+        let forced = leg.blend.is_some() || !lined_up;
         for r in self.scene.runways_under(flat(p)) {
             let own = named(r);
             let allowed = match leg.phase {
-                Phase::Rollout
-                | Phase::Stopped
-                | Phase::Approach
-                | Phase::TakeOffRoll
-                | Phase::Climb => on_named,
-                Phase::HoldingShort => own && (moving || track.line_place == Some(0)),
+                Phase::Rollout | Phase::Stopped | Phase::Approach | Phase::Climb => on_named,
+                Phase::TakeOffRoll => on_named || forced || self.scene.crossing(r).any(named),
+                Phase::HoldingShort => moving || (own && track.line_place == Some(0)),
                 Phase::TaxiIn | Phase::TaxiOut | Phase::WaitingForGate => moving,
                 _ => false,
             };
