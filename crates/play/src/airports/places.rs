@@ -3,7 +3,7 @@
 
 use super::{AirportData, At, Hall, Pier, RingData, Sides};
 use crate::geom::{DM_PER_M, Point, cos_dd, sin_dd, step, turn, within};
-use crate::scene::BuildingKind;
+use crate::scene::{Building, BuildingKind};
 
 /// How far from the wall of a pier the middle of a plane at its stand is.
 const STAND_OUT_M: i64 = 45;
@@ -21,24 +21,13 @@ pub struct Berth {
     pub heading_dd: u16,
 }
 
-/// A solid building, by its corners, clockwise.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Block {
-    /// What it is.
-    pub kind: BuildingKind,
-    /// Its corners.
-    pub corners: Vec<Point>,
-    /// Its height.
-    pub height_dm: i64,
-}
-
 fn tenths(degrees: u16) -> u16 {
     assert!(degrees < 360, "tenths: a heading of {degrees} degrees");
     degrees * 10
 }
 
 /// The corners of a box round `centre`, `along` long on heading
-/// `heading_dd` and `across` wide, clockwise from its front left.
+/// `heading_dd` and `across` wide, anticlockwise from its front right.
 fn corners_of(centre: Point, heading_dd: u16, along: i64, across: i64) -> Vec<Point> {
     assert!(
         along > 0 && across > 0,
@@ -46,7 +35,7 @@ fn corners_of(centre: Point, heading_dd: u16, along: i64, across: i64) -> Vec<Po
     );
     let ahead = u32::from(heading_dd);
     let right = u32::from(turn(heading_dd, 900));
-    [(1, -1), (1, 1), (-1, 1), (-1, -1)]
+    [(1, 1), (1, -1), (-1, -1), (-1, 1)]
         .into_iter()
         .map(|(front, side)| {
             let end = step(centre, ahead, front * along / 2);
@@ -58,7 +47,7 @@ fn corners_of(centre: Point, heading_dd: u16, along: i64, across: i64) -> Vec<Po
 impl Pier {
     /// Its stands: along it from where it starts, the left one before the
     /// right where it has both.
-    fn berths(&self, from: Point) -> Vec<Berth> {
+    pub(crate) fn berths(&self, from: Point) -> Vec<Berth> {
         let (count, first, gap) = self.stands;
         let heading = tenths(self.heading_deg);
         let wall = if self.size_m.2 == 0 {
@@ -91,7 +80,7 @@ impl Pier {
 
 impl RingData {
     /// Its stands, evenly by bearing, anticlockwise.
-    fn berths(&self, centre: Point) -> Vec<Berth> {
+    pub(crate) fn berths(&self, centre: Point) -> Vec<Berth> {
         let sweep = i64::from((self.first_deg + 360 - self.last_deg) % 360) * 10;
         assert!(self.stands >= 2 && sweep > 0, "berths: a ring of one stand");
         (0..self.stands)
@@ -106,15 +95,15 @@ impl RingData {
             .collect()
     }
 
-    fn block(&self, centre: Point) -> Block {
+    fn block(&self, centre: Point) -> Building {
         let corners: Vec<Point> = (0..ROUND_CORNERS)
             .map(|k| {
-                let bearing = u32::from(k) * 3_600 / u32::from(ROUND_CORNERS);
-                step(centre, bearing, self.wall_m * DM_PER_M)
+                let round = i32::from(k) * 3_600 / i32::from(ROUND_CORNERS);
+                step(centre, u32::from(turn(0, -round)), self.wall_m * DM_PER_M)
             })
             .collect();
         assert!(self.height_m > 0, "block: a flat ring");
-        Block {
+        Building {
             kind: BuildingKind::Hall,
             corners,
             height_dm: self.height_m * DM_PER_M,
@@ -123,8 +112,8 @@ impl RingData {
 }
 
 impl Hall {
-    fn block(&self, centre: Point) -> Block {
-        Block {
+    fn block(&self, centre: Point) -> Building {
+        Building {
             kind: BuildingKind::Hall,
             corners: corners_of(
                 centre,
@@ -196,7 +185,7 @@ impl AirportData {
     /// # Panics
     /// If a building has no size, which none in the table is.
     #[must_use]
-    pub fn blocks(&self) -> Vec<Block> {
+    pub fn buildings(&self) -> Vec<Building> {
         let piers = self.piers.iter().filter(|p| p.size_m.2 > 0).map(|p| {
             let (length, width, height) = p.size_m;
             let heading = tenths(p.heading_deg);
@@ -205,7 +194,7 @@ impl AirportData {
                 u32::from(heading),
                 length * DM_PER_M / 2,
             );
-            Block {
+            Building {
                 kind: BuildingKind::Pier,
                 corners: corners_of(middle, heading, length * DM_PER_M, width * DM_PER_M),
                 height_dm: height * DM_PER_M,
@@ -215,20 +204,20 @@ impl AirportData {
         let halls = self.halls.iter().map(|h| h.block(self.point(h.centre)));
         let (tower, height) = self.tower;
         let side = TOWER_SIDE_M * DM_PER_M;
-        let tower = Block {
+        let tower = Building {
             kind: BuildingKind::Tower,
             corners: corners_of(self.point(tower), tenths(self.grid_deg), side, side),
             height_dm: i64::from(height) * DM_PER_M,
         };
-        let blocks: Vec<Block> = piers.chain(ring).chain(halls).chain([tower]).collect();
+        let buildings: Vec<Building> = piers.chain(ring).chain(halls).chain([tower]).collect();
         assert!(
-            blocks
+            buildings
                 .iter()
                 .all(|b| b.corners.len() >= 4 && b.height_dm > 0),
             "{}: a building with no size",
             self.code
         );
-        blocks
+        buildings
     }
 }
 

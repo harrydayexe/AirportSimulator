@@ -149,6 +149,31 @@ pub fn step(from: Point, dd: u32, length: i64) -> Point {
     to
 }
 
+/// The corners of the smallest box along heading `dd` with all of `points`
+/// in it, anticlockwise.
+///
+/// # Panics
+/// If there are no points, or one is outside [`MAX_COORD_DM`].
+#[must_use]
+pub fn box_round(dd: u16, points: &[Point]) -> Vec<Point> {
+    let (ahead, right) = (u32::from(dd), u32::from(turn(dd, 900)));
+    let origin = *points.first().expect("box_round: no points");
+    assert!(points.iter().all(|&p| within(p)), "box_round: far away");
+    let reach = |way: u32| {
+        let along = points.iter().map(|p| {
+            let scaled = (p.0 - origin.0) * sin_dd(way) + (p.1 - origin.1) * cos_dd(way);
+            (scaled + 5_000).div_euclid(10_000)
+        });
+        let least = along.clone().min().expect("points");
+        (least, along.max().expect("points"))
+    };
+    let ((back, front), (left, side)) = (reach(ahead), reach(right));
+    [(front, side), (front, left), (back, left), (back, side)]
+        .into_iter()
+        .map(|(on, off)| step(step(origin, ahead, on), right, off))
+        .collect()
+}
+
 /// The heading from `from` to `to` in tenths of a degree, 0 to 3 599, or 0
 /// if they are the same point.
 ///

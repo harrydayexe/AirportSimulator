@@ -48,7 +48,7 @@ const MESSAGE_MS = 6_000;
 const CLICK_PIXELS = 5;
 const PAN_PIXELS = 80;
 const ZOOM_STEP = 1.25;
-/** How far a label floats above what it names. */
+/** How far a label floats above what it names, or further to clear the ring round a plane. */
 const LABEL_LIFT = 20;
 const WIDE_ENOUGH = "(min-width: 1024px)";
 
@@ -123,7 +123,7 @@ export function AirportPage({
     else if (live.frame.ids.includes(id)) select(id, live);
   };
 
-  const placeLabels = (scene: AirportScene, { frame }: Live) => {
+  const placeLabels = (scene: AirportScene, { frame, roster }: Live) => {
     labels.forEach((label, i) => {
       const element = labelsRef.current?.children[i] as HTMLElement | undefined;
       if (!element) return;
@@ -131,7 +131,9 @@ export function AirportPage({
       const at =
         label.runway !== undefined ? scene.pixelOfRunway(label.runway) : row >= 0 ? scene.pixelOf(frame, row) : undefined;
       element.hidden = at === undefined;
-      if (at) element.style.transform = `translate(${at.x}px, ${at.y - LABEL_LIFT}px) translate(-50%, -100%)`;
+      const shape = label.aircraft === undefined ? undefined : roster.get(label.aircraft)?.shape;
+      const lift = shape === undefined ? LABEL_LIFT : Math.max(LABEL_LIFT, scene.ringPixels(shape));
+      if (at) element.style.transform = `translate(${at.x}px, ${at.y - lift}px) translate(-50%, -100%)`;
     });
   };
 
@@ -375,7 +377,7 @@ export function AirportPage({
         <div className="side" data-covers="right">
           {panelOpen && panel && <SidePanel panel={panel} history={history} />}
         </div>
-        <div className="bottom">
+        <div className="bottom" data-covers="bottom">
           <DisruptionBar airfield={airfield} message={message} command={command} onMayday={mayday} />
           <AirspaceMap ref={mapRef} onPick={(id) => select(id, live.current)} />
         </div>

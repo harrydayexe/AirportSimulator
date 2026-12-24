@@ -10,13 +10,19 @@ import {
   Quaternion,
   Vector3,
 } from "three";
-import type { Aircraft, Frame } from "../live";
+import type { Aircraft, Frame, Spot } from "../live";
+import type { Shape } from "../wasm/airport_play_wasm.js";
 import { LIVERIES } from "./colours";
-import { DM_PER_UNIT, SHADOW_FALL } from "./ground";
+import { DM_PER_UNIT } from "./ground";
 import { type Model, SIZES, buildModel, yawOf } from "./models";
 
 const FIRST_ROOM = 256;
 const UP = new Vector3(0, 1, 0);
+/** The fewest pixels a wingspan is drawn across, if that takes no more than `MOST_LARGER`. */
+const LEAST_SPAN_PIXELS = 14;
+const MOST_LARGER = 1.6;
+/** The widest a plane is made, in units: any wider and it would touch the one at the next gate. */
+const MOST_SPAN = 7.2;
 
 /** The copies of one shape. */
 interface Fleet {
@@ -39,6 +45,14 @@ export function placeOf(frame: Frame, row: number, to: Vector3): Vector3 {
   return to.set(frame.x[row]! / DM_PER_UNIT, frame.z[row]! / DM_PER_UNIT, -frame.y[row]! / DM_PER_UNIT);
 }
 
+/** How many times its size in `SIZES` a plane is drawn, where `percent` suits the airport and a unit is `zoom` pixels. */
+export function scaleOf(shape: Shape, percent: number, zoom: number): number {
+  const scale = percent / 100;
+  const span = SIZES[shape].span * scale;
+  const most = Math.max(1, Math.min(MOST_LARGER, MOST_SPAN / span));
+  return scale * Math.min(most, Math.max(1, LEAST_SPAN_PIXELS / (span * zoom)));
+}
+
 export class Planes {
   private readonly fleets: Fleet[];
   private readonly colours = LIVERIES.map((c) => new Color(c));
@@ -51,6 +65,9 @@ export class Planes {
     private readonly parent: Object3D,
     private readonly materials: PlaneMaterials,
     private readonly shadowHeight: number,
+    /** How far shadows fall for each unit of height, east and north. */
+    private readonly fall: Spot,
+    private readonly percent: number,
   ) {
     this.fleets = Object.keys(SIZES).map((shape) => {
       const model = buildModel(Number(shape));
@@ -86,7 +103,9 @@ export class Planes {
     }
   }
 
-  update(frame: Frame, roster: ReadonlyMap<number, Aircraft>): void {
+  /** Draws the planes of `frame`, where a unit is `zoom` pixels. */
+  update(frame: Frame, roster: ReadonlyMap<number, Aircraft>, zoom: number): void {
+    const scales = this.fleets.map((_, shape) => scaleOf(shape, this.percent, zoom));
     for (const fleet of this.fleets) fleet.count = 0;
     for (let i = 0; i < frame.ids.length; i++) {
       const aircraft = roster.get(frame.ids[i]!);
@@ -96,12 +115,14 @@ export class Planes {
       const at = fleet.count++;
       const { position, matrix, turn, size } = this;
       turn.setFromAxisAngle(UP, yawOf(frame.heading[i]!));
+      size.setScalar(scales[aircraft.shape]!);
       placeOf(frame, i, position);
       matrix.compose(position, turn, size);
       matrix.toArray(fleet.body.instanceMatrix.array, at * 16);
       matrix.toArray(fleet.tail.instanceMatrix.array, at * 16);
       const height = position.y;
-      position.set(position.x + SHADOW_FALL[0] * height, this.shadowHeight, position.z - SHADOW_FALL[1] * height);
+      const [east, north] = this.fall;
+      position.set(position.x + east * height, this.shadowHeight, position.z - north * height);
       matrix.compose(position, turn, size);
       matrix.toArray(fleet.shadow.instanceMatrix.array, at * 16);
       this.colours[aircraft.livery]!.toArray(fleet.tail.instanceColor!.array, at * 3);

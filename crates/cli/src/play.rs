@@ -106,6 +106,7 @@ fn summary(session: &Session, frames: &[serde_json::Value]) -> serde_json::Value
         "movements": session.planner().movements(),
         "forced_blends": session.planner().forced_blends(),
         "disruptions": session.disruptions(),
+        "layout": session.layout(),
         "frames": frames,
     })
 }

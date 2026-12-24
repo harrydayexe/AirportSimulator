@@ -11,7 +11,7 @@ mod surroundings;
 
 pub use layouts::LAYOUTS;
 pub use operations::{OPERATIONS, Operations, Plan};
-pub use places::{Berth, Block, ROUND_CORNERS};
+pub use places::{Berth, ROUND_CORNERS};
 pub use surroundings::SURROUNDINGS;
 
 /// A place on an airport's grid: metres along it, and to the left of it.

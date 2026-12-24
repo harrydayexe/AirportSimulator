@@ -318,14 +318,16 @@ fn a_spot_past_the_lanes_can_be_reached_and_left_at_any_moment() {
 fn no_taxi_line_passes_close_to_a_building() {
     let s = Scene::of(Preset::MidfieldTerminal);
     assert_eq!(s.buildings.len(), 6);
+    let near = |building: &play::scene::Building, p: Point| {
+        let (low, high) = (building.corners[0], building.corners[2]);
+        (p.0.clamp(low.0, high.0), p.1.clamp(low.1, high.1))
+    };
     for line in s.taxi_lines() {
         assert_eq!(line.len(), 2, "each edge once");
         for p in walk(&line) {
             for b in &s.buildings {
-                let f = b.footprint;
-                let near = (p.0.clamp(f.min_x, f.max_x), p.1.clamp(f.min_y, f.max_y));
                 assert!(
-                    play::geom::distance(p, near) >= 450,
+                    play::geom::distance(p, near(b, p)) >= 450,
                     "{p:?} is close to the {:?}",
                     b.kind
                 );
@@ -334,10 +336,11 @@ fn no_taxi_line_passes_close_to_a_building() {
     }
     for stand in &s.terminals[0].stands {
         for b in &s.buildings {
-            let f = b.footprint;
             let p = stand.point;
-            let near = (p.0.clamp(f.min_x, f.max_x), p.1.clamp(f.min_y, f.max_y));
-            assert!(play::geom::distance(p, near) >= 450, "{p:?} is too close");
+            assert!(
+                play::geom::distance(p, near(b, p)) >= 450,
+                "{p:?} is too close"
+            );
         }
     }
 }

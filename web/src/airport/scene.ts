@@ -24,23 +24,30 @@ import {
   Vector3,
   WebGLRenderer,
 } from "three";
-import { type Aircraft, type Frame, type PlainAirfield, type PlainLayout, FLAG_MAYDAY, FLAG_PAN_PAN } from "../live";
-import { BuildingKind, Reason, Surface, Visibility } from "../wasm/airport_play_wasm.js";
-import { type Box, type Insets, SceneCamera, type View } from "./camera";
+import {
+  type Aircraft,
+  type Frame,
+  type PlainAirfield,
+  type PlainLayout,
+  type Spot,
+  FLAG_MAYDAY,
+  FLAG_PAN_PAN,
+} from "../live";
+import { Reason, type Shape, Surface, Visibility } from "../wasm/airport_play_wasm.js";
+import { type Insets, SceneCamera, type Sight, type View } from "./camera";
 import * as colours from "./colours";
 import {
   DM_PER_UNIT,
-  SHADOW_FALL,
-  type Spot,
   buildings,
   cross,
   markings,
   runway as runwayShape,
+  shadowFall,
   standMark,
   tarmac,
 } from "./ground";
 import { SIZES, yawOf } from "./models";
-import { Planes, placeOf } from "./planes";
+import { Planes, placeOf, scaleOf } from "./planes";
 
 /** How high each flat layer lies, in units, so that none flickers against another. */
 const LAYER = { tarmac: 0.02, runway: 0.05, shadows: 0.09, paint: 0.07 } as const;
@@ -49,7 +56,7 @@ const DIM_MS = 1_000;
 const STORM_LIGHT = 0.55;
 const SKY_LIGHT = 1.5;
 /** Makes flat ground exactly its own colour: a surface shows light divided by pi. */
-const SUN_LIGHT = (Math.PI - SKY_LIGHT) * Math.hypot(SHADOW_FALL[0], 1, SHADOW_FALL[1]);
+const SUN_LIGHT = (Math.PI - SKY_LIGHT) * Math.hypot(1, ...shadowFall(0));
 const MOST_PIXELS = 2;
 
 const RAIN_LINES = 700;
@@ -117,7 +124,8 @@ export class AirportScene {
   ) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, stencil: true });
     this.scene.background = this.background;
-    this.sun.position.set(-SHADOW_FALL[0], 1, SHADOW_FALL[1]).multiplyScalar(100);
+    const fall = shadowFall(layout.viewDeg);
+    this.sun.position.set(-fall[0], 1, fall[1]).multiplyScalar(100);
     this.scene.add(this.sky, this.sun);
 
     this.tarmac = this.lambert(colours.TARMAC);
@@ -166,13 +174,15 @@ export class AirportScene {
         shadow,
       },
       LAYER.shadows,
+      fall,
+      layout.planePercent,
     );
     this.rain = this.addRain();
     this.rings = this.addRings();
 
-    this.view = new SceneCamera(canvas, this.groundBox(), () => this.stillness.matches);
+    this.view = new SceneCamera(canvas, this.everything(), layout.viewDeg, () => this.stillness.matches);
     this.resize();
-    this.view.jump(this.boxOf("airport"));
+    this.view.jump(this.sightOf("airport"));
   }
 
   private keep<M extends Material>(material: M): M {
@@ -239,24 +249,29 @@ export class AirportScene {
     return rings;
   }
 
-  /** The box round everything on the ground. */
-  private groundBox(): Box {
-    const l = this.layout;
-    return box([l.groundMinX, l.groundMinY], [l.groundMaxX, l.groundMaxY], 0);
+  /** Both ends of every runway. */
+  private runwayEnds(): Spot[] {
+    return this.layout.runways.flatMap((r): Spot[] => [
+      [r.lowX, r.lowY],
+      [r.highX, r.highY],
+    ]);
   }
 
-  /** What each view shows: the field, the terminals, or the approach end of a runway in use. */
-  private boxOf(view: View): Box {
+  /** Everything on the ground. */
+  private everything(): Sight {
+    const { taxiPoints: flat, terminals, remoteStands } = this.layout;
+    const taxi = Array.from({ length: flat.length / 2 }, (_, i): Spot => [flat[2 * i]!, flat[2 * i + 1]!]);
+    const stands = [...terminals.flatMap((t) => t.stands), ...remoteStands].map((s): Spot => [s.x, s.y]);
+    return { spots: [...this.runwayEnds(), ...taxi, ...stands], margin: 30, height: 0 };
+  }
+
+  /** What each view shows: the field, the busiest terminal, or the approach end of a runway in use. */
+  private sightOf(view: View): Sight {
     const l = this.layout;
-    const spots = (list: { x: number; y: number }[]): Spot[] => list.map((s) => [s.x, s.y]);
     if (view === "gates") {
-      const halls = l.buildings
-        .filter((b) => b.kind !== BuildingKind.Tower)
-        .flatMap(({ footprint: f }): Spot[] => [
-          [f.minX, f.minY],
-          [f.maxX, f.maxY],
-        ]);
-      return around([...halls, ...spots(l.terminals.flatMap((t) => t.stands))], 500, 1.4);
+      const taken = l.terminals.map((_, i) => this.airfield?.gates[i]?.occupied.length ?? 0);
+      const busiest = l.terminals[taken.indexOf(Math.max(...taken))]!;
+      return { spots: busiest.stands.map((s): Spot => [s.x, s.y]), margin: 5, height: 1.4 };
     }
     if (view === "runway") {
       const used = this.airfield?.runways.findIndex((r) => r.activeEnd !== undefined) ?? -1;
@@ -272,20 +287,13 @@ export class AirportScene {
             [r.lowX, r.lowY],
           ];
       const partWay: Spot = [near[0] + (far[0] - near[0]) * 0.22, near[1] + (far[1] - near[1]) * 0.22];
-      return around([near, partWay], 2_600, 6);
+      return { spots: [near, partWay], margin: 26, height: 6 };
     }
-    return around(
-      l.runways.flatMap((r): Spot[] => [
-        [r.lowX, r.lowY],
-        [r.highX, r.highY],
-      ]),
-      600,
-      0,
-    );
+    return { spots: [...this.runwayEnds(), ...l.buildings.flatMap((b) => b.corners)], margin: 6, height: 0 };
   }
 
   setView(view: View): void {
-    this.view.show(this.boxOf(view), performance.now());
+    this.view.show(this.sightOf(view), performance.now());
   }
 
   /** Keeps the views clear of the controls over the canvas's edges. */
@@ -360,7 +368,7 @@ export class AirportScene {
     const elapsed = Math.min(250, now - this.lastMs);
     this.lastMs = now;
     this.view.update(now);
-    this.planes.update(frame, roster);
+    this.planes.update(frame, roster, this.view.camera.zoom);
     this.ringPlanes(frame, roster, now);
     this.weather(elapsed, now);
     this.renderer.render(this.scene, this.view.camera);
@@ -395,7 +403,7 @@ export class AirportScene {
       if (count >= RINGS) return;
       const shape = roster.get(frame.ids[row]!)?.shape;
       if (shape === undefined) return;
-      const radius = Math.max(SIZES[shape].span * 0.72, RING_LEAST_PIXELS / this.view.camera.zoom) * grow;
+      const radius = (this.ringPixels(shape) / this.view.camera.zoom) * grow;
       placeOf(frame, row, this.position);
       this.rings.setMatrixAt(
         count,
@@ -412,6 +420,13 @@ export class AirportScene {
     this.rings.count = count;
     this.rings.instanceMatrix.needsUpdate = true;
     if (this.rings.instanceColor) this.rings.instanceColor.needsUpdate = true;
+  }
+
+  /** How many pixels from the middle of a plane of `shape` a ring round it is. */
+  ringPixels(shape: Shape): number {
+    const { zoom } = this.view.camera;
+    const span = SIZES[shape].span * scaleOf(shape, this.layout.planePercent, zoom);
+    return Math.max(span * 0.72 * zoom, RING_LEAST_PIXELS);
   }
 
   /** Where on the canvas the plane in `row` of `frame` is. */
@@ -469,25 +484,4 @@ export class AirportScene {
     this.sky.dispose();
     this.renderer.dispose();
   }
-}
-
-/** The box round two corners, in decimetres. */
-function box(a: Spot, b: Spot, height: number): Box {
-  return {
-    minX: Math.min(a[0], b[0]) / DM_PER_UNIT,
-    maxX: Math.max(a[0], b[0]) / DM_PER_UNIT,
-    minZ: -Math.max(a[1], b[1]) / DM_PER_UNIT,
-    maxZ: -Math.min(a[1], b[1]) / DM_PER_UNIT,
-    height,
-  };
-}
-
-/** The box round `spots`, with `margin` decimetres to spare. */
-function around(spots: Spot[], margin: number, height: number): Box {
-  const [xs, ys] = [spots.map((s) => s[0]), spots.map((s) => s[1])];
-  return box(
-    [Math.min(...xs) - margin, Math.min(...ys) - margin],
-    [Math.max(...xs) + margin, Math.max(...ys) + margin],
-    height,
-  );
 }

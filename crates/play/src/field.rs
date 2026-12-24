@@ -7,8 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use airport::config::TaxiTable;
 
-use crate::airports::{AirportData, Berth, Row};
-use crate::geom::{DM_PER_M, Point, crossing, distance, heading_dd, nearest_on, step, turn};
+use crate::airports::{AirportData, Berth, ROUND_CORNERS, Row};
+use crate::geom::{
+    DM_PER_M, Point, box_round, crossing, distance, heading_dd, nearest_on, step, turn,
+};
 use crate::scene::{EndGeom, RunwayGeom, Stand};
 
 /// How near two things must be to be joined.
@@ -33,6 +35,11 @@ const QUEUE_SPACING_DM: i64 = 80 * DM_PER_M;
 const CLEAR_OF_RUNWAY_DM: i64 = 75 * DM_PER_M;
 /// How far a plane that waits past the marked spots is from everything else.
 const ROOM_DM: i64 = 70 * DM_PER_M;
+/// How far the paved ground goes past the middle of a parked plane.
+const PAVED_DM: i64 = 45 * DM_PER_M;
+/// How much further out the corners of a round apron are than what it is to
+/// reach, as its sides cut inside them.
+const ROUND_PAVED_DM: i64 = 5 * DM_PER_M;
 /// How finely the start of a queue is chosen.
 const QUEUE_STEP_DM: i64 = DM_PER_M;
 
@@ -429,6 +436,8 @@ pub struct Field {
     stands: Vec<Vec<Stand>>,
     /// The spots marked out for planes that wait for a gate.
     parking: Vec<Stand>,
+    /// The corners of each paved area, anticlockwise.
+    aprons: Vec<Vec<Point>>,
     /// Behind each runway end, where planes stop and which way they face,
     /// from the end back.
     queues: Vec<Vec<(Point, u16)>>,
@@ -458,6 +467,59 @@ fn place_in(airport: &AirportData, row: &Row, k: i64, behind: i64) -> Berth {
         point: step(first, u32::from(row.heading_deg) * 10, k * pitch),
         heading_dd: row.nose_deg * 10,
     }
+}
+
+/// The corners of the paved ground round `stands`, which are in a row on
+/// `heading`, reaching back to where planes are pushed.
+fn paved(heading: u16, stands: &[Stand]) -> Vec<Point> {
+    let points: Vec<Point> = stands
+        .iter()
+        .flat_map(|stand| {
+            let round = [0, 900, 1_800, 2_700]
+                .map(|side| step(stand.point, u32::from(turn(heading, side)), PAVED_DM));
+            round.into_iter().chain([stand.pushed])
+        })
+        .collect();
+    assert!(!points.is_empty(), "paved: no stands");
+    box_round(heading, &points)
+}
+
+/// The paved ground of `airport`: round each pier, the round terminal and
+/// each row of parking, where `at_gate` and `parked` give its stands.
+fn aprons_of(
+    airport: &AirportData,
+    at_gate: impl Fn(Berth) -> Stand,
+    parked: impl Fn(Berth) -> Stand,
+) -> Vec<Vec<Point>> {
+    let mut aprons: Vec<Vec<Point>> = Vec::new();
+    for pier in airport.piers {
+        let berths = pier.berths(airport.point(pier.from));
+        let stands: Vec<Stand> = berths.into_iter().map(&at_gate).collect();
+        aprons.push(paved(pier.heading_deg * 10, &stands));
+    }
+    if let Some(ring) = airport.ring {
+        let centre = airport.point(ring.centre);
+        let stands = ring.berths(centre).into_iter().map(&at_gate);
+        let furthest = stands.map(|stand| distance(centre, stand.pushed)).max();
+        let furthest = furthest.expect("a round terminal has stands");
+        let corners = (0..ROUND_CORNERS).map(|k| {
+            let round = i32::from(k) * 3_600 / i32::from(ROUND_CORNERS);
+            let bearing = u32::from(turn(0, -round));
+            step(centre, bearing, furthest + ROUND_PAVED_DM)
+        });
+        aprons.push(corners.collect());
+    }
+    for row in airport.parking {
+        let stands: Vec<Stand> = (0..row.count)
+            .map(|k| parked(place_in(airport, row, k, 0)))
+            .collect();
+        aprons.push(paved(row.heading_deg * 10, &stands));
+    }
+    assert!(
+        aprons.iter().all(|corners| corners.len() >= 4),
+        "aprons_of: ground with no size"
+    );
+    aprons
 }
 
 impl Field {
@@ -512,6 +574,11 @@ impl Field {
             .map(|berth| stand(berth, SPOT_LEAST_DM))
             .collect();
         assert!(!parking.is_empty(), "{}: nowhere to wait", airport.code);
+        let aprons = aprons_of(
+            airport,
+            |berth| stand(berth, PUSHBACK_LEAST_DM),
+            |berth| stand(berth, SPOT_LEAST_DM),
+        );
         let mut field = Self {
             airport,
             middles: runways
@@ -520,6 +587,7 @@ impl Field {
                 .collect(),
             stands,
             parking,
+            aprons,
             queues: Vec::new(),
             distances: TaxiTable {
                 to_terminals_m: Vec::new(),
@@ -665,6 +733,18 @@ impl Field {
     #[must_use]
     pub fn stands(&self) -> &[Vec<Stand>] {
         &self.stands
+    }
+
+    /// The corners of each paved area, anticlockwise.
+    #[must_use]
+    pub fn aprons(&self) -> &[Vec<Point>] {
+        &self.aprons
+    }
+
+    /// The airport it is the ground of.
+    #[must_use]
+    pub fn airport(&self) -> &'static AirportData {
+        self.airport
     }
 
     /// The spots marked out for planes that wait for a gate.

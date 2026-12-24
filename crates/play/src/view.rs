@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::describe::{hour_and_minute, stopped_on};
 use crate::events::seconds;
+use crate::geom::distance;
 use crate::scene::{Bounds, BuildingKind, Scene};
 use crate::surprise::storming;
 
@@ -41,6 +42,10 @@ pub struct RunwayLayout {
     pub high_threshold: (i32, i32),
     /// Width in decimetres.
     pub width_dm: i32,
+    /// How far in from the low end planes may first touch down.
+    pub low_displaced_dm: i32,
+    /// How far in from the high end they may.
+    pub high_displaced_dm: i32,
 }
 
 /// One gate stand as drawn.
@@ -73,12 +78,12 @@ pub struct RingLayout {
 }
 
 /// One building as drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildingLayout {
     /// What it is.
     pub kind: BuildingKind,
-    /// Its west, south, east and north walls.
-    pub footprint: (i32, i32, i32, i32),
+    /// The corners of the ground it covers, anticlockwise.
+    pub corners: Vec<(i32, i32)>,
     /// Its height in decimetres.
     pub height_dm: i32,
 }
@@ -101,13 +106,39 @@ pub struct Layout {
     pub ring: RingLayout,
     /// Every building; none where the scene has only taxi lines.
     pub buildings: Vec<BuildingLayout>,
-    /// Paved areas, each by its west, south, east and north edges.
-    pub aprons: Vec<(i32, i32, i32, i32)>,
+    /// The corners of each paved area, anticlockwise.
+    pub aprons: Vec<Vec<(i32, i32)>>,
+    /// How wide its taxiways are, in decimetres.
+    pub taxiway_width_dm: i32,
+    /// The bearing the picture is turned to, in degrees: along the runways.
+    pub view_deg: u16,
+    /// How large planes are drawn, as a percentage of the size that suits
+    /// an invented airport, whose runways are far apart.
+    pub plane_percent: u16,
     /// Westmost, southmost, eastmost and northmost edges.
     pub bounds: (i32, i32, i32, i32),
     /// The ground alone, with a margin: runways, taxi lines and stands, as
     /// `bounds` writes them. For a view that shows taxiing aircraft.
     pub airfield_bounds: (i32, i32, i32, i32),
+}
+
+/// The way the picture looks along the runways of an invented airport.
+const INVENTED_VIEW_DEG: u16 = 90;
+/// How large planes are at a real airport: the big jets as large as life.
+const REAL_PLANE_PERCENT: u16 = 75;
+/// How wide taxiways are at a real airport, and at an invented one.
+const TAXIWAY_WIDTHS_DM: (i32, i32) = (300, 400);
+
+/// The corners of a shape as drawn.
+fn outline(corners: &[(i64, i64)]) -> Vec<(i32, i32)> {
+    assert!(corners.len() >= 3, "layout: a shape of {corners:?}");
+    corners.iter().map(|&p| xy(p)).collect()
+}
+
+/// How far in from the threshold of runway end `e` planes touch down.
+fn displaced_dm(scene: &Scene, e: usize) -> i32 {
+    let end = &scene.ends[e];
+    i32::try_from(distance(end.threshold, end.touchdown)).expect("less than its runway")
 }
 
 impl Layout {
@@ -132,17 +163,21 @@ impl Layout {
             taxi_offsets.push(u32::try_from(taxi_points.len() / 2).expect("few points"));
         }
         let (min_x, min_y, max_x, max_y) = edges(&scene.bounds);
+        let real = scene.field().map(crate::field::Field::airport);
         let layout = Self {
             runways: scene
                 .runways
                 .iter()
-                .map(|r| RunwayLayout {
+                .enumerate()
+                .map(|(i, r)| RunwayLayout {
                     name: r.name.clone(),
                     low: r.low.clone(),
                     high: r.high.clone(),
                     low_threshold: xy(r.low_threshold),
                     high_threshold: xy(r.high_threshold),
                     width_dm: i32::try_from(r.width_dm).expect("a runway's width"),
+                    low_displaced_dm: displaced_dm(scene, 2 * i),
+                    high_displaced_dm: displaced_dm(scene, 2 * i + 1),
                 })
                 .collect(),
             terminals: scene
@@ -166,11 +201,14 @@ impl Layout {
                 .iter()
                 .map(|b| BuildingLayout {
                     kind: b.kind,
-                    footprint: edges(&b.footprint),
+                    corners: outline(&b.corners),
                     height_dm: i32::try_from(b.height_dm).expect("a building's height"),
                 })
                 .collect(),
-            aprons: scene.aprons.iter().map(edges).collect(),
+            aprons: scene.aprons.iter().map(|a| outline(a)).collect(),
+            taxiway_width_dm: real.map_or(TAXIWAY_WIDTHS_DM.1, |_| TAXIWAY_WIDTHS_DM.0),
+            view_deg: real.map_or(INVENTED_VIEW_DEG, |airport| airport.grid_deg),
+            plane_percent: real.map_or(100, |_| REAL_PLANE_PERCENT),
             bounds: (min_x, min_y, max_x, max_y),
             airfield_bounds: (0, 0, 0, 0),
         };

@@ -202,12 +202,13 @@ pub fn line_heading(end: &EndGeom, k: usize) -> u16 {
 pub fn buildings() -> Vec<Building> {
     let block = |kind, centre: Point, size: Point, height_m| Building {
         kind,
-        footprint: Bounds {
+        corners: Bounds {
             min_x: centre.0 - size.0 / 2,
             min_y: centre.1 - size.1 / 2,
             max_x: centre.0 + size.0 / 2,
             max_y: centre.1 + size.1 / 2,
-        },
+        }
+        .corners(),
         height_dm: m(height_m),
     };
     let mut buildings: Vec<Building> = PIERS_X
@@ -220,10 +221,8 @@ pub fn buildings() -> Vec<Building> {
         block(BuildingKind::Tower, (m(675), 0), (m(14), m(14)), 70),
     ]);
     assert!(
-        buildings
-            .iter()
-            .all(|b| b.footprint.min_x < b.footprint.max_x && b.height_dm > 0),
-        "midfield: a building with no size"
+        buildings.iter().all(|b| b.height_dm > 0),
+        "midfield: a building with no height"
     );
     buildings
 }
@@ -234,14 +233,14 @@ pub fn buildings() -> Vec<Building> {
 /// # Panics
 /// Never, unless a check on its own result fails, which would be a bug here.
 #[must_use]
-pub fn aprons() -> Vec<Bounds> {
+pub fn aprons() -> Vec<Vec<Point>> {
     let area = |min_x, max_x, half_y: i64| Bounds {
         min_x: m(min_x),
         min_y: m(-half_y),
         max_x: m(max_x),
         max_y: m(half_y),
     };
-    let aprons = vec![
+    let aprons = [
         area(-640, 640, 560),
         area(-1_990, -790, 470),
         area(790, 1_990, 470),
@@ -250,7 +249,7 @@ pub fn aprons() -> Vec<Bounds> {
         aprons.iter().all(|a| a.max_y < RUNWAY_Y),
         "midfield: an apron on a runway"
     );
-    aprons
+    aprons.iter().map(Bounds::corners).collect()
 }
 
 #[cfg(test)]
