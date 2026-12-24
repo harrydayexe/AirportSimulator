@@ -70,7 +70,7 @@ number that was tuned.
 |---|---|---|---|
 | SFO arrivals a day | 570 | 540 | At 570 a calm day's average delay reached 22 minutes. The limit is 15 |
 | Dubai's forced moves | 2% | 6% | Twenty disrupted days: 3.1%, the worst 5.3% |
-| Heathrow's, Kennedy's and SFO's forced moves | 2% | 4% | Twenty disrupted days: 2.7%, 2.9% and 2.6% |
+| Heathrow's, Kennedy's and SFO's forced moves | 2% | 4% | Twenty disrupted days: 2.7%, 3.0% and 2.9%. San Francisco's worst was 7.9% |
 | The invented single runway's forced moves | 2% | 3% | Twenty disrupted days: 2.2%, as before this phase. All airports used to share one total, which hid it |
 
 Worst average delay on a calm day, over three seeds: LCY 40 s, ATL 113 s, HKG 116 s, CDG 160 s,
@@ -103,6 +103,11 @@ section 5 simplifies and Dubai's Terminal 2. The map draws two of Hong Kong's ru
   them.
 - **JFK.** Nothing to change.
 - **ORD.** Planes for 22L drove through 28R's queue. Each now has a taxiway of its own.
+
+## The last long runs
+
+`just play-motion 0..20`, `just play-seeds 100` and `just play-buttons 0..50` passed on all 14 airports,
+run in parts side by side. The first of them found two planes that turned too fast, both since fixed.
 
 ## What wasn't done
 
