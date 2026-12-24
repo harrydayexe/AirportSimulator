@@ -4,12 +4,14 @@
 
 use std::collections::BTreeMap;
 
-use airport::command::{Command, Emergency, Reason, StopScope, Surface, Visibility};
+use airport::command::{Command, Emergency, Reason, RunwayMode, StopScope, Surface, Visibility};
 use airport::state::Kind;
+use airport::wind::angle_between;
 use airport::{MS_PER_MINUTE, Ms, Snapshot, Wind};
 use det::Rng;
 use serde::{Deserialize, Serialize};
 
+use crate::airports::Operations;
 use crate::describe::emergency_name;
 
 /// How often surprises come.
@@ -51,11 +53,23 @@ pub enum SurpriseKind {
     Thunderstorm,
     /// Visibility drops for 45 to 120 minutes.
     Fog,
-    /// The wind turns 60 to 180 degrees, at 5 to 25 knots.
+    /// The wind turns 60 to 180 degrees, at 5 to 25 knots; at a real
+    /// airport to another of its usual winds, for one to three hours.
     WindShift,
 }
 
-/// The kinds with their weights.
+/// How far from the wind now a real airport's next wind is, at least.
+const TURN_LEAST_DEG: u16 = 60;
+/// How far a wind shift may be either way from the usual direction.
+const DIRECTION_SPREAD_DEG: u16 = 20;
+/// How far a wind shift may be either way from the usual speed.
+const SPEED_SPREAD_KT: u16 = 4;
+/// The least wind a wind shift brings.
+const LEAST_WIND_KT: u16 = 3;
+/// The shortest and longest time until a real airport's usual wind is back.
+const USUAL_WIND_BACK_MINUTES: (u64, u64) = (60, 180);
+
+/// The kinds with their weights at an invented airport.
 pub const WEIGHTS: [(SurpriseKind, u64); 6] = [
     (SurpriseKind::Mayday, 3),
     (SurpriseKind::PanPan, 3),
@@ -72,6 +86,7 @@ enum Item {
     LiftStorm { previous: Wind, set: Wind },
     Dry { previous: Surface },
     ClearFog { previous: Visibility },
+    UsualWind { set: Wind },
 }
 
 /// The alert for a surprise that started.
@@ -123,7 +138,7 @@ pub fn refusal(kind: SurpriseKind, snapshot: &Snapshot) -> Option<&'static str> 
         SurpriseKind::PanPan => (!targets(kind, snapshot).is_empty(), "No flight is waiting"),
         SurpriseKind::Incident => (
             !open_runways(snapshot).is_empty(),
-            "Every runway is already closed",
+            "Every runway in use is already closed",
         ),
         SurpriseKind::Thunderstorm => (!storming(snapshot), "There is already a thunderstorm"),
         SurpriseKind::Fog => (
@@ -155,11 +170,12 @@ fn targets(kind: SurpriseKind, snapshot: &Snapshot) -> Vec<&str> {
         .collect()
 }
 
+/// The runways that are open and not on standby.
 fn open_runways(snapshot: &Snapshot) -> Vec<&str> {
     snapshot
         .runways
         .iter()
-        .filter(|r| r.closures.is_empty())
+        .filter(|r| r.closures.is_empty() && r.mode != RunwayMode::Standby)
         .map(|r| r.name.as_str())
         .collect()
 }
@@ -178,6 +194,8 @@ pub fn storming(snapshot: &Snapshot) -> bool {
 pub struct Surprises {
     rng: Rng,
     trigger_rng: Rng,
+    /// How the airport is run, if it is a real one.
+    operations: Option<&'static Operations>,
     level: SurpriseLevel,
     items: BTreeMap<(Ms, u64), Item>,
     added: u64,
@@ -187,12 +205,26 @@ pub struct Surprises {
 
 impl Surprises {
     /// A schedule at `level`, its first surprise drawn from time 0, with
-    /// the user's triggers drawn from `trigger_seed`.
+    /// the user's triggers drawn from `trigger_seed`, for a real airport run
+    /// as `operations` or an invented one.
+    ///
+    /// # Panics
+    /// If a real airport has no usual wind.
     #[must_use]
-    pub fn new(seed: u64, trigger_seed: u64, level: SurpriseLevel) -> Self {
+    pub fn new(
+        seed: u64,
+        trigger_seed: u64,
+        level: SurpriseLevel,
+        operations: Option<&'static Operations>,
+    ) -> Self {
+        assert!(
+            operations.is_none_or(|o| !o.winds.is_empty()),
+            "surprises: an airport without wind"
+        );
         let mut surprises = Self {
             rng: Rng::new(seed),
             trigger_rng: Rng::new(trigger_seed),
+            operations,
             level: SurpriseLevel::Off,
             items: BTreeMap::new(),
             added: 0,
@@ -247,7 +279,7 @@ impl Surprises {
         self.items.retain(|_, item| match item {
             Item::ClearFog { .. } => !visibility,
             Item::Dry { .. } => !surface,
-            Item::Next | Item::LiftStorm { .. } => true,
+            Item::Next | Item::LiftStorm { .. } | Item::UsualWind { .. } => true,
         });
         assert!(
             was - self.items.len() <= 2,
@@ -335,17 +367,8 @@ impl Surprises {
             Item::Next => {
                 self.drawn += 1;
                 self.schedule_next(now);
-                let total: u64 = WEIGHTS.iter().map(|(_, w)| w).sum();
-                let mut pick = self.rng.below(total);
-                let kind = WEIGHTS
-                    .iter()
-                    .find(|(_, w)| {
-                        let found = pick < *w;
-                        pick = pick.saturating_sub(*w);
-                        found
-                    })
-                    .map(|(k, _)| *k)
-                    .expect("a kind within the weights");
+                let weights = self.weights();
+                let kind = pick(&mut self.rng, &weights);
                 // The details come from a stream of their own, so that what
                 // they draw, which depends on the airport, changes nothing
                 // about the surprises after this one.
@@ -359,6 +382,7 @@ impl Surprises {
                 }
                 fired
             }
+            Item::UsualWind { set } => self.end_shift(set, snapshot),
             Item::LiftStorm { previous, set } => {
                 let mut commands = Vec::new();
                 if storming(snapshot) {
@@ -368,11 +392,7 @@ impl Surprises {
                 }
                 // The storm's wind goes, unless someone has changed it since.
                 if snapshot.wind == set {
-                    commands.push(Command::SetWind {
-                        direction_deg: previous.direction_deg,
-                        speed_kt: previous.speed_kt,
-                        gust_kt: previous.gust_kt,
-                    });
+                    commands.push(set_wind(previous));
                 }
                 assert!(commands.len() <= 2, "surprises: too much to lift");
                 Fired {
@@ -471,20 +491,98 @@ impl Surprises {
                 }
             }
             SurpriseKind::WindShift => {
-                let direction = turned(rng, snapshot.wind.direction_deg, 60, 180);
-                let speed = u16::try_from(between(rng, 5, 25)).expect("a few knots");
+                let wind = if let Some(operations) = self.operations {
+                    self.next_wind(operations, rng, now, snapshot.wind)
+                } else {
+                    let direction = turned(rng, snapshot.wind.direction_deg, 60, 180);
+                    let speed = u16::try_from(between(rng, 5, 25)).expect("a few knots");
+                    steady(direction, speed)
+                };
                 Fired {
                     alert: Some(Alert::new(
                         kind,
-                        format!("Wind shift: {direction:03}° at {speed} kt"),
+                        format!(
+                            "Wind shift: {:03}° at {} kt",
+                            wind.direction_deg, wind.speed_kt
+                        ),
                     )),
-                    commands: vec![Command::SetWind {
-                        direction_deg: direction,
-                        speed_kt: speed,
-                        gust_kt: None,
-                    }],
+                    commands: vec![set_wind(wind)],
                 }
             }
+        }
+    }
+
+    /// How often each kind comes here.
+    fn weights(&self) -> [(SurpriseKind, u64); 6] {
+        let mut weights = WEIGHTS;
+        if let Some(operations) = self.operations {
+            for ((_, weight), here) in weights.iter_mut().zip(operations.surprises) {
+                *weight = here;
+            }
+        }
+        assert!(
+            weights.iter().any(|(_, weight)| *weight > 0),
+            "surprises: none ever comes"
+        );
+        weights
+    }
+
+    /// The wind a real airport turns to from `current`: near another of its
+    /// usual winds, until its usual wind comes back. Draws from `rng` as
+    /// many times as an invented airport does.
+    fn next_wind(
+        &mut self,
+        operations: &Operations,
+        rng: &mut Rng,
+        now: Ms,
+        current: Wind,
+    ) -> Wind {
+        let far = |least: u16| -> Vec<((u16, u16), u64)> {
+            let winds = operations.winds.iter();
+            winds
+                .filter(|(_, from, _)| angle_between(*from, current.direction_deg) > least)
+                .map(|&(weight, from, kt)| ((from, kt), weight))
+                .collect()
+        };
+        let mut others = far(TURN_LEAST_DEG);
+        if others.is_empty() {
+            others = far(0);
+        }
+        let (from, kt) = pick(rng, &others);
+        let direction = nearby(rng, 360 + from, DIRECTION_SPREAD_DEG) % 360;
+        let mut rest = Rng::new(rng.next_u64());
+        let speed = nearby(&mut rest, kt, SPEED_SPREAD_KT).max(LEAST_WIND_KT);
+        let wind = steady(direction, speed);
+        let (soonest, latest) = USUAL_WIND_BACK_MINUTES;
+        let back = now + between(&mut rest, soonest, latest) * MS_PER_MINUTE;
+        self.items
+            .retain(|_, item| !matches!(item, Item::UsualWind { .. }));
+        self.add(back, Item::UsualWind { set: wind });
+        wind
+    }
+
+    /// Ends a real airport's wind shift, which `set` the wind: its usual wind
+    /// comes back, unless someone has changed it since. If a storm has, it
+    /// comes back when the storm ends.
+    fn end_shift(&mut self, set: Wind, snapshot: &Snapshot) -> Fired {
+        let operations = self
+            .operations
+            .expect("only a real airport has a usual wind");
+        let usual = usual_wind(operations);
+        for item in self.items.values_mut() {
+            if let Item::LiftStorm { previous, .. } = item
+                && *previous == set
+            {
+                *previous = usual;
+            }
+        }
+        Fired {
+            commands: if snapshot.wind == set {
+                vec![set_wind(usual)]
+            } else {
+                Vec::new()
+            },
+            alert: None,
         }
     }
 
@@ -548,6 +646,57 @@ impl Surprises {
     }
 }
 
+/// The wind an airport run as `operations` starts with and goes back to.
+///
+/// # Panics
+/// If it has none.
+#[must_use]
+pub fn usual_wind(operations: &Operations) -> Wind {
+    let &(_, from, kt) = operations.winds.first().expect("an airport has wind");
+    assert!(from <= 360, "usual_wind: from {from}");
+    steady(from % 360, kt)
+}
+
+fn steady(direction_deg: u16, speed_kt: u16) -> Wind {
+    Wind {
+        direction_deg,
+        speed_kt,
+        gust_kt: None,
+    }
+}
+
+/// The command that makes the wind `wind`.
+#[must_use]
+pub fn set_wind(wind: Wind) -> Command {
+    Command::SetWind {
+        direction_deg: wind.direction_deg,
+        speed_kt: wind.speed_kt,
+        gust_kt: wind.gust_kt,
+    }
+}
+
+/// One of `choices` by weight.
+fn pick<T: Copy>(rng: &mut Rng, choices: &[(T, u64)]) -> T {
+    let total: u64 = choices.iter().map(|(_, weight)| weight).sum();
+    assert!(total > 0, "surprises: nothing has any weight");
+    let mut roll = rng.below(total);
+    for &(choice, weight) in choices {
+        if roll < weight {
+            return choice;
+        }
+        roll -= weight;
+    }
+    unreachable!("surprises: a roll beyond the total weight")
+}
+
+/// `value` or up to `spread` either way.
+fn nearby(rng: &mut Rng, value: u16, spread: u16) -> u16 {
+    let by = u16::try_from(between(rng, 0, u64::from(2 * spread))).expect("a small spread");
+    let near = (value + by).saturating_sub(spread);
+    assert!(near.abs_diff(value) <= spread, "nearby: {near} to {value}");
+    near
+}
+
 fn between(rng: &mut Rng, low: Ms, high: Ms) -> Ms {
     assert!(low <= high, "surprises: range {low}..{high}");
     low + rng.below(high - low + 1)
@@ -597,7 +746,7 @@ mod tests {
             (SurpriseLevel::Occasional, 90),
             (SurpriseLevel::Frequent, 30),
         ] {
-            let mut surprises = Surprises::new(det::mix(7, 2), 0, level);
+            let mut surprises = Surprises::new(det::mix(7, 2), 0, level, None);
             let end = 1_000 * MS_PER_DAY;
             let mut kinds = BTreeMap::new();
             while let Some(at) = surprises.next_due().filter(|&at| at < end) {
@@ -621,7 +770,7 @@ mod tests {
 
     #[test]
     fn off_never_surprises_and_a_new_level_draws_afresh() {
-        let mut surprises = Surprises::new(1, 0, SurpriseLevel::Off);
+        let mut surprises = Surprises::new(1, 0, SurpriseLevel::Off, None);
         assert_eq!(surprises.next_due(), None);
         surprises.set_level(SurpriseLevel::Frequent, 1_000);
         let due = surprises.next_due().unwrap();
@@ -639,7 +788,7 @@ mod tests {
         let mut foggy = stocked.clone();
         foggy.visibility = Visibility::Low;
         let drawn = |seed, base: &Snapshot| {
-            let mut surprises = Surprises::new(seed, 0, SurpriseLevel::Frequent);
+            let mut surprises = Surprises::new(seed, 0, SurpriseLevel::Frequent, None);
             let mut kinds = BTreeMap::new();
             while let Some(at) = surprises.next_due().filter(|&at| at < 5 * MS_PER_DAY) {
                 let mut snapshot = base.clone();
@@ -671,7 +820,7 @@ mod tests {
         for user_changes_it in [false, true] {
             let mut airport = Airport::new(Preset::SingleRunway.config()).unwrap();
             let before = airport.snapshot().wind;
-            let mut surprises = Surprises::new(3, 0, SurpriseLevel::Frequent);
+            let mut surprises = Surprises::new(3, 0, SurpriseLevel::Frequent, None);
             let mut storm_wind = None;
             let mut lifted = false;
             while let Some(at) = surprises.next_due().filter(|_| !lifted) {
@@ -711,5 +860,172 @@ mod tests {
                 assert_eq!(after, before);
             }
         }
+    }
+
+    /// Plays Kennedy's wind shifts alone, `shifts` of them, letting each end
+    /// if `they_end` or sending the next while the last still blows. Returns
+    /// how many blew from near each of its winds.
+    fn kennedy_shifts(shifts: u32, they_end: bool) -> Vec<u32> {
+        let kennedy = Preset::Kennedy.operations().unwrap();
+        let mut airport = Airport::new(Preset::SingleRunway.config()).unwrap();
+        let _ = airport.apply(&set_wind(usual_wind(kennedy)));
+        let mut surprises = Surprises::new(5, 6, SurpriseLevel::Off, Some(kennedy));
+        let mut seen = vec![0; kennedy.winds.len()];
+        for _ in 0..shifts {
+            let before = airport.snapshot();
+            let fired = surprises
+                .trigger(SurpriseKind::WindShift, before.now_ms, &before)
+                .unwrap();
+            for command in &fired.commands {
+                let _ = airport.apply(command);
+            }
+            let wind = airport.snapshot().wind;
+            let mut near = (0..kennedy.winds.len()).filter(|&i| {
+                let (_, from, kt) = kennedy.winds[i];
+                angle_between(from, wind.direction_deg) <= DIRECTION_SPREAD_DEG
+                    && kt.abs_diff(wind.speed_kt) <= SPEED_SPREAD_KT
+                    && angle_between(from, before.wind.direction_deg) > TURN_LEAST_DEG
+            });
+            seen[near.next().expect("near one of its winds")] += 1;
+            assert_eq!(near.next(), None, "{wind:?}");
+            assert!(wind.speed_kt >= LEAST_WIND_KT && wind.gust_kt.is_none());
+            let back = surprises.next_due().expect("it ends");
+            let (soonest, latest) = USUAL_WIND_BACK_MINUTES;
+            let lasts = back - before.now_ms;
+            assert!((soonest * MS_PER_MINUTE..=latest * MS_PER_MINUTE).contains(&lasts));
+            let now_ms = if they_end { back } else { before.now_ms + 1 };
+            let _ = airport.apply(&Command::AdvanceTime { now_ms });
+            if they_end {
+                for command in surprises.fire(back, &airport.snapshot()).commands {
+                    let _ = airport.apply(&command);
+                }
+                assert_eq!(airport.snapshot().wind, usual_wind(kennedy));
+                assert_eq!(surprises.next_due(), None);
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn kennedy_sees_all_its_winds_and_every_shift_ends() {
+        // From the usual 310 the others are 200, 040 and 140, weighing 35, 20
+        // and 10 of 65: 538, 308 and 154 in a thousand.
+        let seen = kennedy_shifts(1_000, true);
+        assert_eq!(seen[0], 0);
+        for (count, expected) in seen[1..].iter().zip([538_u32, 308, 154]) {
+            assert!(count.abs_diff(expected) < 60, "{seen:?}");
+        }
+        let seen = kennedy_shifts(1_000, false);
+        assert!(seen.iter().all(|&count| count > 50), "{seen:?}");
+    }
+
+    /// San Francisco on one runway, with its wind turned by a shift.
+    fn shifted() -> (Airport, Surprises, Wind) {
+        let operations = Preset::SanFrancisco.operations().unwrap();
+        let mut airport = Airport::new(Preset::SingleRunway.config()).unwrap();
+        let _ = airport.apply(&set_wind(usual_wind(operations)));
+        let mut surprises = Surprises::new(1, 2, SurpriseLevel::Off, Some(operations));
+        trigger(&mut airport, &mut surprises, SurpriseKind::WindShift);
+        (airport, surprises, usual_wind(operations))
+    }
+
+    fn trigger(airport: &mut Airport, surprises: &mut Surprises, kind: SurpriseKind) {
+        let snapshot = airport.snapshot();
+        let fired = surprises.trigger(kind, snapshot.now_ms, &snapshot).unwrap();
+        for command in &fired.commands {
+            let _ = airport.apply(command);
+        }
+    }
+
+    /// Lets everything scheduled happen.
+    fn run_out(airport: &mut Airport, surprises: &mut Surprises) {
+        while let Some(now_ms) = surprises.next_due() {
+            let _ = airport.apply(&Command::AdvanceTime { now_ms });
+            for command in surprises.fire(now_ms, &airport.snapshot()).commands {
+                let _ = airport.apply(&command);
+            }
+        }
+    }
+
+    #[test]
+    fn a_wind_the_user_sets_after_a_shift_is_left_alone() {
+        let (mut airport, mut surprises, _) = shifted();
+        let _ = airport.apply(&set_wind(steady(123, 7)));
+        run_out(&mut airport, &mut surprises);
+        assert_eq!(airport.snapshot().wind, steady(123, 7));
+    }
+
+    #[test]
+    fn the_usual_wind_comes_back_after_a_storm_that_outlasts_the_shift() {
+        let (mut airport, mut surprises, usual) = shifted();
+        let due = surprises.next_due().unwrap();
+        // The storm starts a minute before the shift would end.
+        let _ = airport.apply(&Command::AdvanceTime {
+            now_ms: due - MS_PER_MINUTE,
+        });
+        trigger(&mut airport, &mut surprises, SurpriseKind::Thunderstorm);
+        assert!(airport.snapshot().wind.gust_kt.is_some());
+        run_out(&mut airport, &mut surprises);
+        assert_eq!(airport.snapshot().wind, usual);
+    }
+
+    #[test]
+    fn an_incident_leaves_runways_on_standby_alone() {
+        let mut airport = Airport::new(Preset::ParallelsAndCrossing.config()).unwrap();
+        let _ = airport.apply(&Command::UseRunways {
+            plan: vec![airport::command::RunwayUse {
+                end: "27L".to_owned(),
+                mode: RunwayMode::Mixed,
+            }],
+        });
+        let mut surprises = Surprises::new(1, 2, SurpriseLevel::Off, None);
+        let snapshot = airport.snapshot();
+        assert_eq!(open_runways(&snapshot), ["09R/27L"]);
+        trigger(&mut airport, &mut surprises, SurpriseKind::Incident);
+        assert_eq!(
+            refusal(SurpriseKind::Incident, &airport.snapshot()),
+            Some("Every runway in use is already closed")
+        );
+    }
+
+    #[test]
+    fn a_surprise_takes_as_many_draws_at_every_airport() {
+        let snapshot = stocked_snapshot();
+        for kind in WEIGHTS.map(|(kind, _)| kind) {
+            let mut after: Vec<Rng> = Preset::ALL
+                .iter()
+                .map(|preset| {
+                    let level = SurpriseLevel::Off;
+                    let mut surprises = Surprises::new(1, 77, level, preset.operations());
+                    surprises.trigger(kind, 0, &snapshot).unwrap();
+                    surprises.trigger_rng
+                })
+                .collect();
+            let next: Vec<u64> = after.iter_mut().map(Rng::next_u64).collect();
+            assert!(next.windows(2).all(|w| w[0] == w[1]), "{kind:?}: {next:?}");
+        }
+    }
+
+    #[test]
+    fn foggy_airports_get_fog_and_stormy_ones_storms() {
+        let base = stocked_snapshot();
+        let count = |preset: Preset, kind: SurpriseKind| {
+            let level = SurpriseLevel::Frequent;
+            let mut surprises = Surprises::new(9, 0, level, preset.operations());
+            let mut count = 0;
+            while let Some(at) = surprises.next_due().filter(|&at| at < 100 * MS_PER_DAY) {
+                let mut snapshot = base.clone();
+                snapshot.now_ms = at;
+                let alert = surprises.fire(at, &snapshot).alert;
+                count += u32::from(alert.is_some_and(|a| a.kind == kind));
+            }
+            count
+        };
+        // Weights 4 and 1 of 13, then 3 and 1 of 13.
+        let (fog, storm) = (SurpriseKind::Fog, SurpriseKind::Thunderstorm);
+        let foggy = count(Preset::SanFrancisco, fog);
+        assert!(foggy > 3 * count(Preset::HongKong, fog), "{foggy}");
+        let stormy = count(Preset::HongKong, storm);
+        assert!(stormy > 2 * count(Preset::SanFrancisco, storm), "{stormy}");
     }
 }
