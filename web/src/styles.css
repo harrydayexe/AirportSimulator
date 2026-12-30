@@ -1250,6 +1250,10 @@ th {
   gap: 6px 8px;
   padding: 6px 8px;
 }
+/* A demo build has no menu. */
+.compact .top-strip:has(> .where:first-child) {
+  grid-template: "where find options" auto "now now now" auto / minmax(0, 1fr) auto auto;
+}
 .compact .where {
   grid-area: where;
   display: grid;
@@ -1340,6 +1344,9 @@ th {
 @media (min-width: 560px) {
   .compact .top-strip {
     grid-template: "menu where now find options" auto / auto auto minmax(0, 1fr) auto auto;
+  }
+  .compact .top-strip:has(> .where:first-child) {
+    grid-template: "where now find options" auto / auto minmax(0, 1fr) auto auto;
   }
   .compact .overlay .bottom {
     grid-template: "tray tray map" auto "bar views map" auto / auto minmax(0, 1fr) minmax(110px, 140px);

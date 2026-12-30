@@ -24,7 +24,7 @@ import { Attribution } from "./airport/PageMenu";
 import { PHASE_COLOURS, drawMap } from "./map";
 import { EnumSelect, EventLog, StatsList } from "./parts";
 import { RecoveryChart } from "./RecoveryChart";
-import { parseSeed } from "./sim";
+import { parseSeed } from "./seed";
 import { DEFAULT_START, useSession } from "./useSession";
 
 const SPEEDS: [Speed, string][] = [

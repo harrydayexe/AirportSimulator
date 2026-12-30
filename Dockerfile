@@ -1,5 +1,7 @@
 # The web app, built from source and served by nginx on port 8080. Everything runs in the visitor's
-# browser, so the image holds only static files. `just docker` builds and runs it.
+# browser, so the image holds only static files. `just docker` builds and runs it. It has only the
+# airport page: for the runway timeline, replica view and debug page too, build with
+# `--build-arg WEB_BUILD=web-build`.
 
 # Must match "packageManager" in web/package.json.
 FROM oven/bun:1.4.4-slim AS bun
@@ -25,9 +27,10 @@ COPY web/package.json web/bun.lock web/
 RUN cd web && bun install --frozen-lockfile
 
 COPY . .
+ARG WEB_BUILD=web-build-demo
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    just web-build
+    just "$WEB_BUILD"
 # Compressed copies beside the originals, for nginx's gzip_static.
 RUN gzip -9 --keep web/dist/*
 

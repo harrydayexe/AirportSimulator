@@ -25,7 +25,8 @@ import {
   shortLabel,
   verdict,
 } from "./replay";
-import { type Level, availableSwitches, parseSeed, replayTrial } from "./sim";
+import { type Level, availableSwitches, replayTrial } from "./sim";
+import { parseSeed } from "./seed";
 
 const LEVELS: { level: Level; label: string }[] = [
   { level: "calm", label: "Calm" },

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { type CommandResult, type Session, SurpriseLevel, TrafficLevel, trafficWords } from "../wasm/airport_play_wasm.js";
 import type { PlainAirfield, PlainLayout } from "../live";
 import { EnumSelect } from "../parts";
-import { parseSeed } from "../sim";
+import { parseSeed } from "../seed";
 import type { Start } from "../useSession";
 
 /** What a person changes now and then: surprises, gates and the seed. */

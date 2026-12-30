@@ -4,9 +4,16 @@
   "license": "MIT",
   "type": "module",
   "packageManager": "bun@1.4.4",
+  "imports": {
+    "#extra-pages": {
+      "demo": "./src/extraPages.demo.ts",
+      "default": "./src/extraPages.ts"
+    }
+  },
   "scripts": {
     "dev": "bun --port 3000 ./index.html",
     "build": "bun build ./index.html --outdir dist --production",
+    "build:demo": "rm -rf dist && bun build ./index.html --outdir dist --production --conditions demo",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },
