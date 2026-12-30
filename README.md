@@ -57,6 +57,19 @@ cannot show; switch 7 needs five replicas (`seeds --replicas 5`); and random fau
 `cargo test -p host --test mistakes switch_N -- --ignored` catches them in runs steered to the history
 that does harm.
 
+## Deploying
+
+`Dockerfile` builds the web app and serves it on port 8080. It is only static files: the simulation
+runs in the visitor's browser. `just docker` tries it locally.
+
+On [Dokploy](https://dokploy.com), create an application from this repository with build type
+`Dockerfile`, then add a domain with container port `8080`. It works at the root of a domain or under
+any path, such as `/airport`, with no setting to change. For a path, leave Dokploy's "Strip Path" off:
+the container needs to see the path to send `/airport` on to `/airport/`, without which the page
+can't find its files.
+
+## Requirements and licences
+
 Requires Rust (via rustup), [Bun](https://bun.sh) and [just](https://just.systems).
 
 The code is licensed under the [MIT License](LICENSE). Two things in it come from elsewhere:

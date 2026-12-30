@@ -1,0 +1,12 @@
+.git
+.github
+.dockerignore
+Dockerfile
+design
+target
+web/dist
+web/node_modules
+web/src/wasm
+**/.env
+**/.env.*
+**/*.log
