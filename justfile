@@ -67,6 +67,12 @@ dev: wasm
 dev-mistakes: wasm-mistakes
     cd web && bun run dev
 
+# Build the production image and serve it on http://localhost:8080
+[group("run")]
+docker:
+    docker build -t airport-simulator .
+    docker run --rm --init -p 8080:8080 airport-simulator
+
 # Run the CLI, e.g. `just run demo --seed 7`
 [group("run")]
 [positional-arguments]

@@ -152,6 +152,7 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just check-no-mistakes` | Fails if a normal build of the CLI or either wasm crate turns on E4's `mistakes` feature |
 | `just ci` | Everything CI runs on a pull request: `check`, `test`, `web-build` |
 | `just dev` | Rebuild wasm, then serve the web app at http://localhost:3000 |
+| `just docker` | Build the production image (`Dockerfile`: `just web-build`, then nginx with `deploy/nginx.conf`) and serve it at http://localhost:8080 |
 | `just wasm` | Rebuild only the bindings of both wasm crates (rerun after Rust changes) |
 | `just dev-mistakes` | Like `just dev`, with E4's switches compiled in and offered on the replica view (never for a release) |
 | `just wasm-mistakes` | Rebuild only the wasm bindings, with E4's switches; `just wasm` puts the normal ones back |
@@ -167,6 +168,8 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 Run `just --list` for everything, grouped by setup, build, run, test and check.
 
 Bump `wasm-bindgen` in three places together: `Cargo.toml`, `justfile`, `.github/workflows/ci.yml`.
+The image's Rust and Bun versions in `Dockerfile` follow `rust-toolchain.toml` and `web/package.json`;
+`web/src/versions.test.ts` checks both rules.
 
 ## Quick tests and simulations
 
