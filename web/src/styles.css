@@ -41,7 +41,7 @@ body {
 main {
   max-width: 1280px;
   margin: 0 auto;
-  padding: 24px 16px 48px;
+  padding: 24px max(16px, env(safe-area-inset-right)) 48px max(16px, env(safe-area-inset-left));
 }
 h1 {
   margin: 0 0 4px;
@@ -82,6 +82,11 @@ header {
   background: var(--surface-1);
   color: var(--text-primary);
   box-shadow: 0 0 0 1px var(--grid);
+}
+@media (max-width: 480px) {
+  .tabs a {
+    padding: 4px 8px;
+  }
 }
 code {
   font: 13px ui-monospace, monospace;
@@ -712,7 +717,8 @@ th {
 }
 .overlay {
   position: absolute;
-  inset: 12px 12px 28px;
+  inset: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    calc(28px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   display: grid;
   grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) auto;
   gap: 12px;
@@ -766,6 +772,10 @@ th {
 .top-strip .buttons button,
 .top-strip .popover > button {
   padding-inline: 8px;
+}
+.top-strip .where,
+.top-strip .now {
+  display: contents;
 }
 .top-strip .clock {
   font-size: 18px;
@@ -1086,7 +1096,8 @@ th {
   gap: 16px;
   max-width: 1392px;
   margin: 0 auto;
-  padding: 16px;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
 .picker header {
   flex-wrap: nowrap;
@@ -1190,7 +1201,7 @@ th {
   bottom: 0;
   left: 0;
   max-width: 100%;
-  padding: 2px 12px;
+  padding: 2px 12px calc(2px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   background: var(--surface-1);
   border-top-right-radius: 6px;
   font-size: 11px;
@@ -1207,4 +1218,198 @@ th {
   margin: 12px 0 0;
   padding: 4px 10px;
   font: 12px ui-monospace, monospace;
+}
+
+/* A finger needs more room than a pointer, and iOS zooms in on smaller text when a control takes the focus. */
+@media (pointer: coarse) {
+  input,
+  select {
+    font-size: 16px;
+  }
+  .airport button,
+  .airport select,
+  .airport input {
+    min-height: 40px;
+  }
+  .airport button {
+    min-width: 40px;
+  }
+}
+
+/* The airport page on a phone, either way up (`COMPACT` in AirportPage.tsx says
+   when): a slim strip, one toolbar, and as much of the airport as possible. */
+.compact .overlay {
+  inset: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+    calc(28px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.compact .top-strip {
+  display: grid;
+  grid-template: "menu where find options" auto "now now now now" auto / auto minmax(0, 1fr) auto auto;
+  gap: 6px 8px;
+  padding: 6px 8px;
+}
+.compact .where {
+  grid-area: where;
+  display: grid;
+  line-height: 1.25;
+}
+.compact .airport-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compact .top-strip .clock {
+  font-size: 15px;
+}
+.compact .now {
+  grid-area: now;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 12px;
+  font-size: 13px;
+}
+.compact .top-strip .headline {
+  flex: 0 1 auto;
+}
+.compact .top-strip .use {
+  max-width: none;
+}
+.compact .plane-card {
+  width: min(280px, 100%);
+}
+.compact .closures button {
+  padding-inline: 6px;
+}
+.compact .overlay .side {
+  display: none;
+}
+.compact .overlay .bottom {
+  display: grid;
+  grid-template: "tray tray" auto "views map" auto "bar bar" auto / auto minmax(0, 1fr);
+  gap: 8px;
+}
+.compact .disruptions {
+  grid-area: tray;
+}
+.compact .views {
+  grid-area: views;
+  justify-self: start;
+  padding: 6px;
+}
+.compact .views button {
+  padding-inline: 8px;
+}
+.compact .airspace {
+  grid-area: map;
+  justify-self: end;
+  width: 100%;
+  min-width: 0;
+  max-width: 140px;
+  height: 96px;
+  padding: 4px;
+}
+.compact .airspace figcaption {
+  top: 5px;
+  left: 8px;
+  font-size: 11px;
+}
+.compact .toolbar {
+  grid-area: bar;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+}
+.compact .toolbar > button {
+  flex: 1 0 auto;
+}
+.compact .toolbar > [aria-expanded="true"] {
+  background: var(--surface-2);
+}
+/* The disruption buttons take the place of what is above the toolbar. */
+.compact .disrupting :is(.views, .airspace) {
+  display: none;
+}
+.compact > .attribution {
+  padding-inline: max(8px, env(safe-area-inset-left)) 8px;
+  font-size: 10px;
+}
+/* On its side there is width to spare and no height. */
+@media (min-width: 560px) {
+  .compact .top-strip {
+    grid-template: "menu where now find options" auto / auto auto minmax(0, 1fr) auto auto;
+  }
+  .compact .overlay .bottom {
+    grid-template: "tray tray map" auto "bar views map" auto / auto minmax(0, 1fr) minmax(110px, 140px);
+    align-items: end;
+  }
+  .compact .toolbar {
+    justify-self: start;
+  }
+  .compact .disrupting :is(.views, .airspace) {
+    display: block;
+  }
+}
+@media (min-width: 560px) and (max-width: 639px) and (max-height: 500px) {
+  .compact .overlay .bottom {
+    grid-template-columns: auto minmax(0, 1fr) 0;
+    column-gap: 8px;
+  }
+  .compact .overlay .airspace {
+    display: none;
+  }
+}
+
+/* The panel over the whole screen. */
+.panel-sheet {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  outline: none !important;
+  background: var(--surface-1);
+  color: var(--text-primary);
+}
+.sheet-title {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: max(10px, env(safe-area-inset-top)) 16px 10px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--grid);
+  font-size: 16px;
+}
+.airport .panel-sheet .side-panel {
+  width: 100%;
+  max-width: 720px;
+  max-height: none;
+  margin: 0 auto;
+  padding: 16px;
+  overflow: visible;
+  box-shadow: none;
+}
+.panel-sheet .disruption-list ul {
+  max-height: none;
+}
+@media (min-width: 560px) {
+  .airport .panel-sheet .side-panel {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 24px;
+    max-width: 960px;
+  }
+  .panel-sheet .side-panel .stats.compact {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  }
 }

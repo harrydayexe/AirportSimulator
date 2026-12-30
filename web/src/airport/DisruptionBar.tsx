@@ -7,11 +7,14 @@ const CLOSURES = [15, 30, 60];
 /** Buttons that start disruptions, and end those that a person can end. */
 export function DisruptionBar({
   airfield,
+  open,
   message,
   command,
   onMayday,
 }: {
   airfield: PlainAirfield | undefined;
+  /** Whether the buttons show. A refusal shows either way. */
+  open: boolean;
   /** Why the last command was refused, for as long as it shows. */
   message: string | undefined;
   command: (run: (session: Session) => CommandResult) => void;
@@ -29,7 +32,7 @@ export function DisruptionBar({
       <p className="refusal" role="status">
         {message}
       </p>
-      <div className="card bar" data-covers="bottom" role="group" aria-label="Disruptions">
+      <div className="card bar" hidden={!open} role="group" aria-label="Disruptions">
         {closed.length < runways.length && (
           <Popover side="above" label="Close a runway">
             {(close) => (
