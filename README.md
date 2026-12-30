@@ -1,31 +1,65 @@
 # Airport Simulator
 
-A deterministic, replicated airport simulator in Rust, running on a simulated network
-inside the browser. See [`design/design-proposal.md`](design/design-proposal.md) for the plan
-and [`AGENTS.md`](AGENTS.md) for layout and commands.
+A deterministic airport simulator written in Rust and running in the browser as WebAssembly. Pick one of
+ten real airports, close a runway or start a thunderstorm, and watch the traffic cope.
+
+**Try it at [airportsim.harryday.dev](https://airportsim.harryday.dev).**
+
+I live under the Heathrow flight path and have recently become fascinated by airports. I was looking for
+a new project after a few that I was never happy enough with to publish, and then I saw
+[TigerBeetle's demo](https://tigerbeetle.com/blog/2023-07-11-we-put-a-distributed-database-in-the-browser/)
+and wanted to build something similar.
+
+I had a few goals:
+
+- **A completely deterministic core**, which can be tested over huge stretches of simulated time.
+- **A distributed system around that core**, to learn how systems like TigerBeetle keep their copies
+  consistent. It should be designed for real machines, but easy to demo on the web.
+- **A good use of Rust.** I wanted to put [the Rust I've been learning](https://harryday.dev/blog/posts/learning-rust)
+  to work on something it is especially good at: a deterministic core, with a WebAssembly API that React
+  can call.
+- **A cool demo for my website.**
+
+## Getting started
+
+### Prerequisites
+
+- Rust, via [rustup](https://rustup.rs)
+- [Bun](https://bun.sh)
+- [just](https://just.systems)
+
+Docker is only needed to build the production image.
+
+### Install and run
 
 ```sh
 just setup   # one-off: wasm target, wasm-bindgen CLI, web deps
 just dev     # http://localhost:3000
+```
+
+### Test
+
+```sh
 just ci      # check + quick tests + build
 just sims    # the slow simulations and seed sweeps
 ```
 
-The page opens on ten real airports to choose from: Heathrow, Gatwick, London City, Charles de
-Gaulle, Dubai, Hong Kong, Kennedy, O'Hare, Atlanta and San Francisco. Each has its real runways,
-terminals and surroundings, its usual winds and a normal day's traffic, and its own address, such as
-`#airport/lhr`. Drawn with three.js, planes land, taxi, park, push back and queue to leave. Close a
-runway, start a thunderstorm or have a plane declare a mayday from the bar at the bottom, then watch
-planes circle the airport and the queue build and recover in the panel. Two maydays in three stop on
-the runway while the emergency services attend, which shuts it for a while.
-Drag to move the view, scroll to zoom, click a plane (or find it by name
-from the top strip) to see what it is doing, and press Space to pause. The airport's name at the top
-leads back to the others. The other pages (the runway timeline, the replica view and a flat map for
-debugging) are in the menu at the top left, except in a demo build (`just web-build-demo`), which has
-the airport page alone.
+Run `just` to list every command.
 
-Phase 1 is in place: one airport as a pure state machine (`crates/airport`), a traffic
-generator, a command-line runner and a page that draws a timeline for each runway.
+## What I built and why
+
+The project grew in three stages. Run it locally to see all three, each on its own page in the menu; the
+live site has only the last. 
+
+### The runway timeline
+
+Everything else depends on the core being deterministic, so that came first. `crates/airport` is one
+airport as a pure state machine: commands go in, outputs come out, and time only moves when a command
+says so. The same seed always gives the same result, natively or in the browser, so a test can play
+through long stretches of traffic quickly and any failure can be replayed exactly.
+
+Around it are a traffic generator, a command-line runner and a page (`#runways`) that draws a timeline
+for each runway.
 
 ```sh
 just run demo --seed 7          # run the demonstration and print what happened
@@ -33,8 +67,20 @@ just run gen --seed 7 > s.json  # the same scenario as JSON: an airport and its 
 just run run s.json --json      # run any scenario file
 ```
 
-Phase 2 replicates the airport with Raft on a simulated network that loses, delays and
-repeats messages and crashes replicas, all decided by one seed:
+### The Raft replicas
+
+Next I wanted to know how to take that deterministic core and design a distributed system around it. If
+every replica starts in the same state and applies the same commands in the same order, they all stay
+identical, so the hard part is agreeing on that order. That is Raft's job, and `crates/raft` implements it
+from scratch, because learning how it works was the point.
+
+The replicas never touch a clock, network or disk directly. A host does that for them, and the only host
+built so far is a simulated one, which runs them all in one program, natively or in the browser. A host
+for real machines could run the same replicas unchanged.
+
+The simulated network loses, delays and repeats messages and crashes replicas, all decided by one seed.
+Checkers test Raft's safety rules after every event, and any seed can be replayed exactly, on the command
+line or in the replica view (`#replicas`).
 
 ```sh
 just seeds                                       # 300 seeds at each fault level
@@ -42,42 +88,71 @@ just seeds-overnight                             # hostile seeds until one fails
 just run replay --seed 19 --level rough --trace  # play one seed again, printing every event
 ```
 
-To see that the checkers catch real mistakes, break the code on purpose with one of the
-switches of ticket E4 (only these commands compile them in), then watch the failing seed in
-the replica view by choosing the same seed, fault level and switch:
+#### Breaking it on purpose
+
+To show that the checkers catch real mistakes, ten classic Raft bugs can be switched on. Only these
+commands compile them in. Find a failing seed, then choose the same seed, fault level and switch in the
+replica view to watch it:
 
 ```sh
 just seeds-mistake 3 hostile  # seeds with switch 3 on, until a checker catches one or Ctrl-C
 just dev-mistakes             # the web app, with the switches offered on the replica view
 ```
 
-With three replicas, as on the replica view, the first few seeds catch switches 1, 2, 3, 5
-and 9. An assertion in the code stops switch 10 before any checker sees it, which the browser
-cannot show; switch 7 needs five replicas (`seeds --replicas 5`); and random faults catch
-4, 6 and 8 rarely or never, so `just seeds-mistake` may run on until stopped:
-`cargo test -p host --test mistakes switch_N -- --ignored` catches them in runs steered to the history
-that does harm.
+| Switches | How they are caught |
+|---|---|
+| 1, 2, 3, 5, 9 | Within the first few seeds, with three replicas |
+| 10 | By an assertion in the code, before any checker sees it, so the browser can't show it |
+| 7 | Only with five replicas (`seeds --replicas 5`) |
+| 4, 6, 8 | Rarely or never by random faults; use `cargo test -p host --test mistakes switch_N -- --ignored` |
 
-## Deploying
+### The simulator demo
 
-`Dockerfile` builds the web app and serves it on port 8080. It is only static files: the simulation
-runs in the visitor's browser. `just docker` tries it locally. The image has only the airport page; to
-serve the other pages too, build it with `--build-arg WEB_BUILD=web-build`.
+The replica view did its job, but it wasn't much fun to play with. So I went back to the airport itself
+and built the full simulator that is now [live](https://airportsim.harryday.dev). It runs a single copy
+of the airport, not the replicated one.
 
-On [Dokploy](https://dokploy.com), create an application from this repository with build type
-`Dockerfile`, then add a domain with container port `8080`. It works at the root of a domain or under
-any path, such as `/airport`, with no setting to change. For a path, leave Dokploy's "Strip Path" off:
-the container needs to see the path to send `/airport` on to `/airport/`, without which the page
-can't find its files.
+It offers ten real airports: Heathrow, Gatwick, London City, Charles de Gaulle, Dubai, Hong Kong, Kennedy,
+O'Hare, Atlanta and San Francisco. Each has its real runways, terminals and surroundings, its usual winds
+and a normal day's traffic, and its own address, such as
+[`#airport/lhr`](https://airportsim.harryday.dev/#airport/lhr). The rules, timing and motion are in Rust
+(`crates/play`); the browser only draws them, with three.js.
 
-Pushing a release tag such as `v1.2.0` also builds the image and pushes it to
-`ghcr.io/harrydayexe/airportsimulator`, tagged `v1.2.0` and `latest`. A pre-release such as
-`v1.2.0-rc.1` is tagged `v1.2.0-rc.1` and `next` instead. A GitHub release with generated notes
-follows, unless the tag already has one.
+Close a runway, start a thunderstorm or have a plane declare a mayday, then watch planes circle the
+airport and the queue build and recover in the panel. Two maydays in three stop on the runway while the
+emergency services attend, which shuts it for a while.
 
-## Requirements and licences
+- Drag to move the view and scroll to zoom.
+- Click a plane, or find it by name from the top strip, to see what it is doing.
+- Press Space to pause.
 
-Requires Rust (via rustup), [Bun](https://bun.sh) and [just](https://just.systems).
+## How AI was used
+
+Much of this project was written by Claude, and the git history shows which parts. Commits signed with my
+own key were at least mostly written by me, or reviewed by me before I committed them. Commits authored by
+Claude were made by an autonomous agent. My post on autonomous agents explains
+[how I keep the two apart](https://harryday.dev/blog/posts/forbidden-fruit-autonomous-agents#attribution-and-provenance).
+
+### What I worked on myself
+
+Most of my handwritten code is in the groundwork for the Raft replicas:
+
+- the first version of the Raft member: its state, timers, and handling of terms and votes
+- the `Node` trait and the messages nodes exchange
+- the first simulated host, with its clock, event queue and seeds
+
+My signed commits also include many of the airport's invariants and tests, and several of the design
+documents.
+
+### What autonomous agents wrote
+
+- almost all of the simulator demo: `crates/play`, the airport page and the ten airports
+- the project setup and the first version of the airport state machine
+- the rest of the Raft implementation, built on my groundwork: running elections, copying and repairing
+  the log, and committing entries
+- the replica, the fault injection, the checkers and the replica view
+
+## Licence and credits
 
 The code is licensed under the [MIT License](LICENSE). Two things in it come from elsewhere:
 
