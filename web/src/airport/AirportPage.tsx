@@ -12,6 +12,7 @@ import {
 } from "../wasm/airport_play_wasm.js";
 import { type Event as PlaneEvent, type PlainCard, copyCard, copyCatalogue } from "../live";
 import { airportAt, asksForAirport } from "../pages";
+import { useMedia } from "../useMedia";
 import { DEFAULT_START, type Live, type Panel, type Start, useSession } from "../useSession";
 import type { View } from "./camera";
 import { AirportPicker } from "./AirportPicker";
@@ -23,10 +24,11 @@ import { Options } from "./Options";
 import { PlaneCard } from "./PlaneCard";
 import { nearest } from "./pick";
 import { Attribution } from "./PageMenu";
+import { PanelSheet } from "./PanelSheet";
 import { Popover } from "./Popover";
 import { AirportScene } from "./scene";
 import { SidePanel } from "./SidePanel";
-import { TopStrip } from "./TopStrip";
+import { SpeedControl, TopStrip } from "./TopStrip";
 
 /** How the first airport chosen starts: busy from the first frame. */
 const START: Omit<Start, "preset"> = {
@@ -50,11 +52,16 @@ const COUNT_MS = 1_000;
 const MESSAGE_MS = 6_000;
 /** A press that moves further than this drags the view. */
 const CLICK_PIXELS = 5;
+/** The same for a finger, which is less steady. */
+const TAP_PIXELS = 12;
 const PAN_PIXELS = 80;
 const ZOOM_STEP = 1.25;
 /** How far a label floats above what it names, or further to clear the ring round a plane. */
 const LABEL_LIFT = 20;
+/** Where the panel starts open. */
 const WIDE_ENOUGH = "(min-width: 1024px)";
+/** A phone, either way up: there is one toolbar, and the panel takes the whole screen. */
+const COMPACT = "(max-width: 767px), (max-height: 500px)";
 
 /** A mayday the user asked for, whose plane is not in the scene yet. */
 interface Mayday {
@@ -117,6 +124,9 @@ export function AirportPage({
   const [north, setNorth] = useState<number | undefined>();
   const framesRef = useRef({ count: 0, sinceMs: performance.now() });
   const [panelOpen, setPanelOpen] = useState(() => window.matchMedia(WIDE_ENOUGH).matches);
+  const compact = useMedia(COMPACT);
+  /** Whether the disruption buttons show, where they are folded away. */
+  const [disrupting, setDisrupting] = useState(false);
 
   /** Shows the card of plane `id`, or none once it has gone. */
   const show = useCallback((id: number | undefined, live: Live | undefined) => {
@@ -230,6 +240,11 @@ export function AirportPage({
     }
   }, [choosing, picking, picked]);
 
+  // A panel that takes the whole screen opens only when asked for.
+  useEffect(() => {
+    if (compact) setPanelOpen(false);
+  }, [compact, picking]);
+
   /** Starts a session, at the speed there is now. */
   const begin = (from: Start) => {
     const next = { ...from, speed: speed === Speed.Paused ? resumeRef.current : speed };
@@ -248,8 +263,8 @@ export function AirportPage({
   }, [preset, live]);
 
   useEffect(() => {
-    const [canvas, root] = [canvasRef.current, rootRef.current];
-    if (!canvas || !root || !layout) return;
+    const canvas = canvasRef.current;
+    if (!canvas || !layout) return;
     select(undefined, undefined);
     setLabels([]);
     let scene: AirportScene;
@@ -263,13 +278,6 @@ export function AirportPage({
     if (live.current) scene.setAirfield(live.current.airfield);
     sceneRef.current = scene;
     setNorth(scene.slantOf(0));
-    const fit = () => {
-      scene.setInsets(insetsOf(root));
-      scene.resize();
-    };
-    const watcher = new ResizeObserver(fit);
-    watcher.observe(canvas);
-    for (const element of root.querySelectorAll("[data-covers]")) watcher.observe(element);
     const lost = (e: Event) => {
       e.preventDefault();
       setBlind("The browser took the graphics card away, so the airport can't be drawn. Reload the page to try again.");
@@ -277,11 +285,23 @@ export function AirportPage({
     canvas.addEventListener("webglcontextlost", lost);
     return () => {
       canvas.removeEventListener("webglcontextlost", lost);
-      watcher.disconnect();
       sceneRef.current = undefined;
       scene.dispose();
     };
   }, [layout, live, select]);
+
+  // After the scene is made. Which controls cover the edges depends on the room there is.
+  useEffect(() => {
+    const [canvas, root] = [canvasRef.current, rootRef.current];
+    if (!canvas || !root) return;
+    const watcher = new ResizeObserver(() => {
+      sceneRef.current?.setInsets(insetsOf(root));
+      sceneRef.current?.resize();
+    });
+    watcher.observe(canvas);
+    for (const element of root.querySelectorAll("[data-covers]")) watcher.observe(element);
+    return () => watcher.disconnect();
+  }, [layout, compact]);
 
   useEffect(() => {
     if (airfield) sceneRef.current?.setAirfield(airfield);
@@ -334,7 +354,7 @@ export function AirportPage({
     pressRef.current = undefined;
     const scene = sceneRef.current;
     if (!press || !scene || !live.current) return;
-    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > CLICK_PIXELS) return;
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > (e.pointerType === "touch" ? TAP_PIXELS : CLICK_PIXELS)) return;
     const { frame } = live.current;
     const box = e.currentTarget.getBoundingClientRect();
     const row = nearest(
@@ -355,6 +375,30 @@ export function AirportPage({
 
   const lastAlert = panel?.events.find((e) => e.severity === Severity.Alert)?.text;
 
+  const speeds = (
+    <SpeedControl
+      speed={speed}
+      running={resumeRef.current}
+      compact={compact}
+      onSpeed={changeSpeed}
+      onPause={togglePause}
+    />
+  );
+  const views = (
+    <div className="buttons" role="group" aria-label="View">
+      {VIEWS.map(([view, label]) => (
+        <button key={view} type="button" onClick={() => sceneRef.current?.setView(view)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  const panelButton = (
+    <button type="button" aria-pressed={panelOpen} onClick={() => setPanelOpen(!panelOpen)}>
+      Panel
+    </button>
+  );
+
   return (
     <>
       <AirportPicker
@@ -366,7 +410,7 @@ export function AirportPage({
       />
       <div
         ref={rootRef}
-        className="airport"
+        className={compact ? "airport compact" : "airport"}
         hidden={choosing}
         inert={picking}
         onMouseDown={(e) => {
@@ -394,20 +438,14 @@ export function AirportPage({
               name={chosen?.name}
               clock={panel?.clock}
               airfield={airfield}
-              speed={speed}
-              onSpeed={changeSpeed}
-              onPause={togglePause}
             >
-              <div className="buttons" role="group" aria-label="View">
-                {VIEWS.map(([view, label]) => (
-                  <button key={view} type="button" onClick={() => sceneRef.current?.setView(view)}>
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <button type="button" aria-pressed={panelOpen} onClick={() => setPanelOpen(!panelOpen)}>
-                Panel
-              </button>
+              {!compact && (
+                <>
+                  {speeds}
+                  {views}
+                  {panelButton}
+                </>
+              )}
               {panel && (
                 <Popover
                   side="below"
@@ -438,7 +476,12 @@ export function AirportPage({
                 </Popover>
               )}
               {layout && airfield && preset !== undefined && (
-                <Popover side="below" align="end" label="Options">
+                <Popover
+                  side="below"
+                  align="end"
+                  name={compact ? "Options" : undefined}
+                  label={compact ? <OptionsIcon /> : "Options"}
+                >
                   {(close) => (
                     <Options
                       stopped={stopped !== undefined}
@@ -468,26 +511,62 @@ export function AirportPage({
               </p>
             )}
           </div>
-          <div className="chosen" data-covers="left">
+          <div className="chosen" data-covers={compact ? undefined : "left"}>
             {selected !== undefined && card && (
               <PlaneCard id={selected} card={card} command={command} onClose={() => select(undefined, undefined)} />
             )}
           </div>
           {north !== undefined && blind === undefined && <North slant={north} />}
           <div className="side" data-covers="right">
-            {panelOpen && panel && <SidePanel panel={panel} history={history} />}
+            {!compact && panelOpen && panel && <SidePanel panel={panel} history={history} />}
           </div>
-          <div className="bottom" data-covers="bottom">
-            <DisruptionBar airfield={airfield} message={message} command={command} onMayday={mayday} />
+          <div className={disrupting ? "bottom disrupting" : "bottom"} data-covers={compact ? undefined : "bottom"}>
+            <DisruptionBar
+              airfield={airfield}
+              open={!compact || disrupting}
+              message={message}
+              command={command}
+              onMayday={mayday}
+            />
+            {compact && <div className="card views">{views}</div>}
             <AirspaceMap ref={mapRef} onPick={(id) => select(id, live.current)} />
+            {compact && (
+              <div className="card toolbar" data-covers="bottom">
+                {speeds}
+                <button type="button" aria-expanded={disrupting} onClick={() => setDisrupting(!disrupting)}>
+                  Disrupt
+                </button>
+                {panelButton}
+              </div>
+            )}
           </div>
         </div>
         <Attribution />
+        {compact && panelOpen && panel && !picking && (
+          <PanelSheet name={chosen?.name} onClose={() => setPanelOpen(false)}>
+            <SidePanel panel={panel} history={history} />
+          </PanelSheet>
+        )}
         <p className="visually-hidden" role="log" aria-live="assertive">
           {lastAlert}
         </p>
       </div>
     </>
+  );
+}
+
+/** Two sliders, for where there is no room for the word. */
+function OptionsIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <path
+        d="M1.5 5h6M11.5 5h3M1.5 11h3M8.5 11h6M9.5 3a2 2 0 1 0 0 4 2 2 0 1 0 0-4M6.5 9a2 2 0 1 0 0 4 2 2 0 1 0 0-4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
   );
 }
 

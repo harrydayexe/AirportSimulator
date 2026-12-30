@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useMedia } from "../useMedia";
 
 /** How many flights show at once. */
 const ROWS = 10;
@@ -18,7 +19,9 @@ export function FindPlane({
 }) {
   const list = useRef<HTMLSelectElement>(null);
   const byKeys = useRef(false);
-  const [marked, setMarked] = useState(selected ?? aircraft[0]?.[0]);
+  // Touch screens fold the list into one row, where choosing what is already marked does nothing.
+  const folded = useMedia("(pointer: coarse)");
+  const [marked, setMarked] = useState(selected ?? (folded ? undefined : aircraft[0]?.[0]));
 
   useEffect(() => list.current?.focus(), []);
 
@@ -27,7 +30,7 @@ export function FindPlane({
       Find a plane
       <select
         ref={list}
-        size={ROWS}
+        size={folded ? undefined : ROWS}
         value={marked ?? ""}
         onKeyDown={(e) => {
           byKeys.current = true;
@@ -44,6 +47,11 @@ export function FindPlane({
           if (!byKeys.current) onChoose(id);
         }}
       >
+        {folded && (
+          <option value="" disabled>
+            Choose a flight
+          </option>
+        )}
         {aircraft.map(([id, flight]) => (
           <option key={id} value={id} onClick={() => onChoose(id)}>
             {flight}
