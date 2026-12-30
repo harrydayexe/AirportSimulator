@@ -1,21 +1,23 @@
 # Builds the production image for each release tag and pushes it to GitHub's
 # container registry under the tag's own name, and as `latest`, or as `next`
-# for a pre-release (a tag with a hyphen, such as v1.2.0-rc.1).
+# for a pre-release (a tag with a hyphen, such as v1.2.0-rc.1). Then it makes
+# the GitHub release, with notes from the pull requests merged since the last.
 name: Release
 
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 jobs:
   image:
     name: Container image
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
@@ -40,3 +42,24 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  release:
+    name: GitHub release
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # A release made by hand, which may be what created the tag, is left alone.
+      - run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "$TAG already has a release"
+          else
+            gh release create "$TAG" --verify-tag --generate-notes --prerelease="$PRERELEASE"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ contains(github.ref_name, '-') }}
