@@ -1,11 +1,9 @@
-/** The pages of the app, each at its own `#` address. */
-export const PAGES = [
-  { hash: "#airport", label: "Airport" },
-  { hash: "#runways", label: "Runway timeline" },
-  { hash: "#replicas", label: "Replica view" },
-  { hash: "#live", label: "Live (debug)" },
-] as const;
-export type Page = (typeof PAGES)[number]["hash"];
+import { EXTRA_PAGES, type ExtraPage } from "#extra-pages";
+
+export type Page = "#airport" | ExtraPage["hash"];
+
+/** The pages of the app, each at its own `#` address. A demo build has only the first. */
+export const PAGES: readonly { hash: Page; label: string }[] = [{ hash: "#airport", label: "Airport" }, ...EXTRA_PAGES];
 
 const AIRPORT = "#airport/";
 

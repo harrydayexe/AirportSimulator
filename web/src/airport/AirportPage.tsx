@@ -1,5 +1,6 @@
 // The airport page: the scene, and the controls laid over it. It only draws:
 // every position, time, rule and word of status comes from the session.
+import { EXTRA_PAGES } from "#extra-pages";
 import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type CommandResult,
@@ -501,7 +502,13 @@ export function AirportPage({
             </TopStrip>
             {blind && (
               <p className="card notice" role="alert">
-                {blind} <a href="#live">The debug page</a> draws a flat map instead.
+                {blind}
+                {EXTRA_PAGES.some((p) => p.hash === "#live") && (
+                  <>
+                    {" "}
+                    <a href="#live">The debug page</a> draws a flat map instead.
+                  </>
+                )}
               </p>
             )}
             {COUNTING && <p className="card cost">{cost}</p>}

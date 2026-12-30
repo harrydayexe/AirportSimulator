@@ -51,6 +51,11 @@ wasm-with features:
 web-build: wasm
     cd web && bun run build
 
+# The same with only the airport page: no runway timeline, replica view or debug page (what the image serves)
+[group("build")]
+web-build-demo: wasm
+    cd web && bun run build:demo
+
 # Remove build outputs
 [group("build")]
 clean:

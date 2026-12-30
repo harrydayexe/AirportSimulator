@@ -89,7 +89,10 @@ the picker shows, and starts another only when the address names another airport
 `web/src/airport/`, `scene.ts` is the three.js scene, which knows nothing of React or the session;
 `ground.ts` builds its fixed shapes from the layout, `surroundings.ts` the land round the airport,
 `models.ts` the planes, `planes.ts` draws every plane as instances of them, and `camera.ts` moves the
-view. On a phone, either way up (`COMPACT` in `AirportPage.tsx`, the `.compact` rules in `styles.css`),
+view. The other pages (runway timeline, replica view, debug) are
+listed in `extraPages.ts` and drawn by `ExtraViews.tsx`. Import them only through `#extra-pages`, which a
+demo build (`just web-build-demo`, what the Docker image serves) resolves to the empty
+`extraPages.demo.ts`, so that neither they nor `airport_sim_wasm` is in it. On a phone, either way up (`COMPACT` in `AirportPage.tsx`, the `.compact` rules in `styles.css`),
 the strip shrinks, one toolbar at the bottom holds the speed, the disruptions and the panel, and the panel
 opens over the whole screen (`PanelSheet.tsx`). `previews.ts` draws the picker's pictures with the same scene and one renderer. A page that
 isn't showing neither ticks nor draws, and each wasm bundle loads when a page first needs it.
@@ -144,6 +147,7 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 |---|---|
 | `just setup` | Install the wasm target, the pinned `wasm-bindgen` CLI and web deps |
 | `just build` | Build the Rust workspace, the wasm bundle and the web app |
+| `just web-build-demo` | Build `web/dist` with only the airport page, as the Docker image does |
 | `just test` | The quick tests, as CI runs them (`just test-rust`, `just test-web`) |
 | `just sims` | Every simulation, in release builds: the tests marked `#[ignore]` (`just sims-rust`), every web seed (`just sims-web`), `seeds`, and `play-seeds` on the invented and the real airports. CI runs them only when started by hand |
 | `just check` | `rustfmt --check`, clippy (native + wasm32), TypeScript typecheck, `check-ban`, `check-layers`, `check-no-mistakes` |
@@ -152,7 +156,7 @@ variant needs a doc comment, and `just check` (which denies warnings) fails with
 | `just check-no-mistakes` | Fails if a normal build of the CLI or either wasm crate turns on E4's `mistakes` feature |
 | `just ci` | Everything CI runs on a pull request: `check`, `test`, `web-build` |
 | `just dev` | Rebuild wasm, then serve the web app at http://localhost:3000 |
-| `just docker` | Build the production image (`Dockerfile`: `just web-build`, then nginx with `deploy/nginx.conf`) and serve it at http://localhost:8080 |
+| `just docker` | Build the production image (`Dockerfile`: `just web-build-demo`, then nginx with `deploy/nginx.conf`; `--build-arg WEB_BUILD=web-build` keeps every page) and serve it at http://localhost:8080 |
 | `just wasm` | Rebuild only the bindings of both wasm crates (rerun after Rust changes) |
 | `just dev-mistakes` | Like `just dev`, with E4's switches compiled in and offered on the replica view (never for a release) |
 | `just wasm-mistakes` | Rebuild only the wasm bindings, with E4's switches; `just wasm` puts the normal ones back |

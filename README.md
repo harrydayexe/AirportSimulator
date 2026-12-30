@@ -21,7 +21,8 @@ the runway while the emergency services attend, which shuts it for a while.
 Drag to move the view, scroll to zoom, click a plane (or find it by name
 from the top strip) to see what it is doing, and press Space to pause. The airport's name at the top
 leads back to the others. The other pages (the runway timeline, the replica view and a flat map for
-debugging) are in the menu at the top left.
+debugging) are in the menu at the top left, except in a demo build (`just web-build-demo`), which has
+the airport page alone.
 
 Phase 1 is in place: one airport as a pure state machine (`crates/airport`), a traffic
 generator, a command-line runner and a page that draws a timeline for each runway.
@@ -60,7 +61,8 @@ that does harm.
 ## Deploying
 
 `Dockerfile` builds the web app and serves it on port 8080. It is only static files: the simulation
-runs in the visitor's browser. `just docker` tries it locally.
+runs in the visitor's browser. `just docker` tries it locally. The image has only the airport page; to
+serve the other pages too, build it with `--build-arg WEB_BUILD=web-build`.
 
 On [Dokploy](https://dokploy.com), create an application from this repository with build type
 `Dockerfile`, then add a domain with container port `8080`. It works at the root of a domain or under

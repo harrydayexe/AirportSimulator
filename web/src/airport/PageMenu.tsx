@@ -1,9 +1,10 @@
-import { PAGES } from "../pages";
+import { EXTRA_PAGES } from "#extra-pages";
 import licences from "../wasm/licences.txt" with { type: "file" };
 import { Popover } from "./Popover";
 
-/** The menu of the other pages, which this one covers. */
+/** The menu of the other pages, which this one covers, if this build has any. */
 export function PageMenu() {
+  if (EXTRA_PAGES.length === 0) return null;
   return (
     <Popover
       side="below"
@@ -16,7 +17,7 @@ export function PageMenu() {
     >
       {(close) => (
         <nav className="page-menu" aria-label="Pages">
-          {PAGES.filter((p) => p.hash !== "#airport").map((p) => (
+          {EXTRA_PAGES.map((p) => (
             <a key={p.hash} href={p.hash} onClick={close}>
               {p.label}
             </a>
