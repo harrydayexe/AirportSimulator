@@ -70,7 +70,8 @@ can't find its files.
 
 Pushing a release tag such as `v1.2.0` also builds the image and pushes it to
 `ghcr.io/harrydayexe/airportsimulator`, tagged `v1.2.0` and `latest`. A pre-release such as
-`v1.2.0-rc.1` is tagged `v1.2.0-rc.1` and `next` instead.
+`v1.2.0-rc.1` is tagged `v1.2.0-rc.1` and `next` instead. A GitHub release with generated notes
+follows, unless the tag already has one.
 
 ## Requirements and licences
 
