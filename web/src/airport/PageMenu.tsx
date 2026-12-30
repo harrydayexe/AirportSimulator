@@ -1,4 +1,5 @@
 import { PAGES } from "../pages";
+import licences from "../wasm/licences.txt" with { type: "file" };
 import { Popover } from "./Popover";
 
 /** The menu of the other pages, which this one covers. */
@@ -20,19 +21,18 @@ export function PageMenu() {
               {p.label}
             </a>
           ))}
-          <Attribution />
         </nav>
       )}
     </Popover>
   );
 }
 
-/** Whose data the airports are drawn from. */
+/** Whose data the airports are drawn from, which must be in sight wherever one is, and the licences of the code. */
 export function Attribution() {
   return (
     <small className="attribution">
-      Airport data from <a href="https://ourairports.com/">OurAirports</a>. Map data ©{" "}
-      <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.
+      Data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>,{" "}
+      <a href="https://ourairports.com/">OurAirports</a> · <a href={licences}>Licences</a>
     </small>
   );
 }

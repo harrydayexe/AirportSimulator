@@ -712,7 +712,7 @@ th {
 }
 .overlay {
   position: absolute;
-  inset: 12px;
+  inset: 12px 12px 28px;
   display: grid;
   grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) auto;
   gap: 12px;
@@ -806,6 +806,9 @@ th {
 .popover-box {
   position: absolute;
   z-index: 4;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  overflow-y: auto;
   padding: 10px;
   background: var(--surface-1);
   border: 1px solid var(--grid);
@@ -906,7 +909,6 @@ th {
 .closures strong {
   flex: 1;
   min-width: 5em;
-  white-space: nowrap;
 }
 .side-panel {
   display: flex;
@@ -1175,18 +1177,24 @@ th {
   height: 100%;
   background: var(--series-1);
 }
-.page-menu .attribution {
-  max-width: 240px;
-  margin-top: 6px;
-  padding: 8px 10px 2px;
-  border-top: 1px solid var(--grid);
-}
 .attribution {
   color: var(--text-secondary);
   font-size: 12px;
 }
 .attribution a {
   color: inherit;
+}
+/* Along the bottom edge of the scene, under the controls. */
+.airport > .attribution {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  max-width: 100%;
+  padding: 2px 12px;
+  background: var(--surface-1);
+  border-top-right-radius: 6px;
+  font-size: 11px;
+  line-height: 16px;
 }
 @media (prefers-reduced-motion: reduce) {
   .haze,

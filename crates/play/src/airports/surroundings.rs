@@ -1,4 +1,4 @@
-//! What is round each airport, in metres on its own grid. Drawn from OpenStreetMap, © its contributors.
+//! What is round each airport, in metres on its own grid. Drawn from OpenStreetMap, © its contributors, under the `ODbL`.
 use super::{Area, Ground, Line, Surroundings};
 
 /// London Heathrow.
