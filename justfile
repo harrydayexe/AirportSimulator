@@ -44,6 +44,7 @@ wasm-with features:
     cargo build -p airport-play-wasm --target {{ wasm_target }} --release
     wasm-bindgen --target web --out-dir {{ wasm_out }} \
         target/{{ wasm_target }}/release/airport_play_wasm.wasm
+    bun web/licences.ts {{ wasm_target }} > {{ wasm_out }}/licences.txt
 
 # Production build of the web app into web/dist
 [group("build")]

@@ -22,6 +22,7 @@ import { type Label, Labels, Places, labelsFor, overlaps } from "./labels";
 import { Options } from "./Options";
 import { PlaneCard } from "./PlaneCard";
 import { nearest } from "./pick";
+import { Attribution } from "./PageMenu";
 import { Popover } from "./Popover";
 import { AirportScene } from "./scene";
 import { SidePanel } from "./SidePanel";
@@ -481,6 +482,7 @@ export function AirportPage({
             <AirspaceMap ref={mapRef} onPick={(id) => select(id, live.current)} />
           </div>
         </div>
+        <Attribution />
         <p className="visually-hidden" role="log" aria-live="assertive">
           {lastAlert}
         </p>

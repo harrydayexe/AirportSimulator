@@ -20,6 +20,7 @@ import {
   Visibility,
   clockAt,
 } from "./wasm/airport_play_wasm.js";
+import { Attribution } from "./airport/PageMenu";
 import { PHASE_COLOURS, drawMap } from "./map";
 import { EnumSelect, EventLog, StatsList } from "./parts";
 import { RecoveryChart } from "./RecoveryChart";
@@ -163,6 +164,7 @@ export function LivePage({ ready, active }: { ready: boolean; active: boolean })
               </li>
             ))}
           </ul>
+          <Attribution />
         </div>
 
         <div className="live-side">

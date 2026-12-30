@@ -59,7 +59,15 @@ that does harm.
 
 Requires Rust (via rustup), [Bun](https://bun.sh) and [just](https://just.systems).
 
-Licensed under the [MIT License](LICENSE). Airport data from
-[OurAirports](https://ourairports.com/), which is in the public domain. Map data ©
-[OpenStreetMap contributors](https://www.openstreetmap.org/copyright), under the Open Database
-Licence.
+The code is licensed under the [MIT License](LICENSE). Two things in it come from elsewhere:
+
+- Runway positions, lengths and thresholds are from [OurAirports](https://ourairports.com/), which
+  is in the public domain.
+- The buildings in `crates/play/src/airports/layouts.rs` and everything in
+  `crates/play/src/airports/surroundings.rs` were traced by eye from OpenStreetMap, ©
+  [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), which is available under the
+  [Open Database Licence](https://opendatacommons.org/licenses/odbl/1-0/). That licence, not the MIT
+  one, may cover this data, so keep the credit wherever you show it.
+
+`just wasm` collects the licences of the packages and crates in the web app, and every page that shows
+an airport links to them.

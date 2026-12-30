@@ -46,7 +46,9 @@ wrappers around `host` for bulk seeded runs and for the browser, and `cli` also 
 sessions (`airport-sim play`); `play-wasm` (package `airport-play-wasm`) is the browser's
 thin wrapper around `play`. There are two wasm crates: `just wasm` compiles both and writes
 their JS bindings to `web/src/wasm/` (generated, not committed): `airport_sim_wasm`, which
-`web/src/sim.ts` loads, and `airport_play_wasm`, which `web/src/live.ts` loads.
+`web/src/sim.ts` loads, and `airport_play_wasm`, which `web/src/live.ts` loads. It also writes
+`licences.txt` there (`web/licences.ts`): the notices of every package and crate in the web app, which
+the page links to beside the map credit. Both must stay in sight wherever a real airport is shown.
 
 A `Preset` is an invented airport (`Preset::INVENTED`, for tests and the debug page) or a real one
 (`Preset::REAL`, the ten of the airport page). A real one is data and nothing else, in `play`'s

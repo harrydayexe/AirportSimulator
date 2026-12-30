@@ -1,4 +1,5 @@
-//! Where everything stands at each airport, in metres on its own grid.
+//! Where everything stands at each airport, in metres on its own grid. Runways are from `OurAirports`
+//! (public domain); buildings were traced from OpenStreetMap, © its contributors, under the `ODbL`.
 use super::{AirportData, RingData, Sides, hall, pier, row, strip};
 
 /// London Heathrow.
