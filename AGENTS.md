@@ -89,7 +89,9 @@ the picker shows, and starts another only when the address names another airport
 `web/src/airport/`, `scene.ts` is the three.js scene, which knows nothing of React or the session;
 `ground.ts` builds its fixed shapes from the layout, `surroundings.ts` the land round the airport,
 `models.ts` the planes, `planes.ts` draws every plane as instances of them, and `camera.ts` moves the
-view. `previews.ts` draws the picker's pictures with the same scene and one renderer. A page that
+view. On a phone, either way up (`COMPACT` in `AirportPage.tsx`, the `.compact` rules in `styles.css`),
+the strip shrinks, one toolbar at the bottom holds the speed, the disruptions and the panel, and the panel
+opens over the whole screen (`PanelSheet.tsx`). `previews.ts` draws the picker's pictures with the same scene and one renderer. A page that
 isn't showing neither ticks nor draws, and each wasm bundle loads when a page first needs it.
 Keep the scene within 40 draw calls and 100,000 triangles with 110 planes, 25,000 of them for the
 land round the airport: open `/?debug` to see what a frame costs.

@@ -11,57 +11,84 @@ const SPEEDS: [Speed, string][] = [
   [Speed.X60, "60×"],
 ];
 
-/** The airport, the time, what is happening, the wind, the runways in use and the speed. */
+/** The airport, the time, what is happening, the wind and the runways in use, then the page's own controls. */
 export function TopStrip({
   name,
   clock,
   airfield,
-  speed,
-  onSpeed,
-  onPause,
   children,
 }: {
   /** The airport's name, which leads back to the others. */
   name: string | undefined;
   clock: string | undefined;
   airfield: PlainAirfield | undefined;
-  speed: Speed;
-  onSpeed: (speed: Speed) => void;
-  onPause: () => void;
   children: ReactNode;
 }) {
-  const paused = speed === Speed.Paused;
   return (
     <div className="card top-strip">
       <PageMenu />
-      {name && (
-        <a className="airport-name" href="#airport" title="Choose another airport">
-          {name}
-        </a>
-      )}
-      <strong className="clock">{clock ?? "--:--"}</strong>
-      <strong className="headline" role="status" title={airfield?.headline}>
-        {airfield?.headline}
-      </strong>
-      {airfield && (
-        <>
-          <Wind airfield={airfield} />
-          <span className="fact use">{airfield.runwayUse}</span>
-        </>
-      )}
-      <div className="buttons" role="group" aria-label="Speed">
-        <button type="button" aria-pressed={paused} aria-label={paused ? "Play" : "Pause"} title="Space" onClick={onPause}>
-          <svg viewBox="0 0 16 16" width="12" height="16" aria-hidden="true" fill="currentColor">
-            <path d={paused ? "M3 1l11 7-11 7z" : "M2 1h4v14H2zM10 1h4v14h-4z"} />
-          </svg>
-        </button>
-        {SPEEDS.map(([s, label]) => (
+      <div className="where">
+        {name && (
+          <a className="airport-name" href="#airport" title="Choose another airport">
+            {name}
+          </a>
+        )}
+        <strong className="clock">{clock ?? "--:--"}</strong>
+      </div>
+      <div className="now">
+        <strong className="headline" role="status" title={airfield?.headline}>
+          {airfield?.headline}
+        </strong>
+        {airfield && (
+          <>
+            <Wind airfield={airfield} />
+            <span className="fact use">{airfield.runwayUse}</span>
+          </>
+        )}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** Pauses the session and sets its speed: a button for each speed, or a list of them where room is short. */
+export function SpeedControl({
+  speed,
+  running,
+  compact,
+  onSpeed,
+  onPause,
+}: {
+  speed: Speed;
+  /** The speed it goes on at after a pause. */
+  running: Speed;
+  compact: boolean;
+  onSpeed: (speed: Speed) => void;
+  onPause: () => void;
+}) {
+  const paused = speed === Speed.Paused;
+  return (
+    <div className="buttons" role="group" aria-label="Speed">
+      <button type="button" aria-pressed={paused} aria-label={paused ? "Play" : "Pause"} title="Space" onClick={onPause}>
+        <svg viewBox="0 0 16 16" width="12" height="16" aria-hidden="true" fill="currentColor">
+          <path d={paused ? "M3 1l11 7-11 7z" : "M2 1h4v14H2zM10 1h4v14h-4z"} />
+        </svg>
+      </button>
+      {compact ? (
+        <select aria-label="Speed" value={paused ? running : speed} onChange={(e) => onSpeed(Number(e.target.value))}>
+          {SPEEDS.map(([s, label]) => (
+            <option key={s} value={s}>
+              {label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        SPEEDS.map(([s, label]) => (
           <button key={s} type="button" aria-pressed={speed === s} onClick={() => onSpeed(s)}>
             {label}
           </button>
-        ))}
-      </div>
-      {children}
+        ))
+      )}
     </div>
   );
 }
