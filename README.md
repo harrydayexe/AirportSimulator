@@ -68,6 +68,10 @@ any path, such as `/airport`, with no setting to change. For a path, leave Dokpl
 the container needs to see the path to send `/airport` on to `/airport/`, without which the page
 can't find its files.
 
+Pushing a release tag such as `v1.2.0` also builds the image and pushes it to
+`ghcr.io/harrydayexe/airportsimulator`, tagged `v1.2.0` and `latest`. A pre-release such as
+`v1.2.0-rc.1` is tagged `v1.2.0-rc.1` and `next` instead.
+
 ## Requirements and licences
 
 Requires Rust (via rustup), [Bun](https://bun.sh) and [just](https://just.systems).
