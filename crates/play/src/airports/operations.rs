@@ -211,7 +211,7 @@ pub const OPERATIONS: [Operations; 10] = [
         place: "San Francisco, United States",
         note: "Two close pairs that cross in the middle, and fog off the bay",
         plans: &[
-            &[("28R", L), ("28L", L), ("01L", T), ("01R", T)],
+            &[("28R", L), ("28L", M), ("01L", T), ("01R", T)],
             &[("19R", L), ("19L", L), ("10L", T), ("10R", T)],
             &[("28R", M), ("28L", M)],
         ],
