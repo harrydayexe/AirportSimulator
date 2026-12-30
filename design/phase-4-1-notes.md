@@ -104,6 +104,10 @@ section 5 simplifies and Dubai's Terminal 2. The map draws two of Hong Kong's ru
 - **JFK.** Nothing to change.
 - **ORD.** Planes for 22L drove through 28R's queue. Each now has a taxiway of its own.
 
+- **SFO, later.** Its first plan took off only on the 01s, which are too short for a B77W or an A388, so
+  those stayed at their gates until the wind changed and in the end held every gate. 28L now takes
+  departures too, and two tests check that no airport leaves a type behind like that.
+
 ## The last long runs
 
 `just play-motion 0..20`, `just play-seeds 100` and `just play-buttons 0..50` passed on all 14 airports,
@@ -122,5 +126,6 @@ run in parts side by side. The first of them found two planes that turned too fa
 
 1. San Francisco, the most changed by hand: its taxiways in T11, and 540 arrivals a day.
 2. Dubai on a disrupted day, which has the most forced moves.
-3. How the repo should credit OpenStreetMap. The page and `README.md` carry the credit line, but
-   section 9 of the design leaves the licence of the traced data to you.
+3. How the repo should credit OpenStreetMap. Every page that shows an airport carries the credit line,
+   and `README.md` says what was traced, but section 9 of the design leaves the licence of the traced
+   data to you.

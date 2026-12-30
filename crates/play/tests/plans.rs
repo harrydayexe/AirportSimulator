@@ -3,6 +3,7 @@
 
 use airport::MS_PER_MINUTE;
 use airport::command::{RunwayMode, StopScope};
+use airport::data::{AIRCRAFT_TYPES, aircraft_index};
 use play::demand::TrafficLevel;
 use play::surprise::{SurpriseKind, SurpriseLevel};
 use play::{Preset, Session, SessionOptions};
@@ -52,7 +53,7 @@ const TABLE: [Row; 22] = [
         &["26L", "27R", "28"],
     ),
     ("ATL", (90, 8), &["08L", "09R", "10"], &["08R", "09L", "10"]),
-    ("SFO", (280, 14), &["28R", "28L"], &["01L", "01R"]),
+    ("SFO", (280, 14), &["28R", "28L"], &["01L", "01R", "28L"]),
     ("SFO", (160, 14), &["19R", "19L"], &["10L", "10R"]),
 ];
 
@@ -116,6 +117,40 @@ fn every_wind_gives_the_plan_it_does_in_life() {
             assert_uses(&session, lands, takes_off);
             session.skip(1);
             assert_uses(&session, lands, takes_off);
+        }
+    }
+}
+
+/// A type that can't take off on the plan in use stays at its gate for as long
+/// as the wind does, and in the end every gate is held by one that can't leave.
+/// Only a plan for when a runway is closed may leave a type out for a while.
+#[test]
+fn every_type_can_land_and_take_off_in_every_usual_wind() {
+    for preset in Preset::REAL {
+        let operations = preset.operations().unwrap();
+        let config = preset.config();
+        let mut session = calm_day(preset);
+        for &(_, from, kt) in operations.winds {
+            assert!(session.set_wind(from, kt, None).accepted);
+            let [lands, takes_off] = in_use(&session);
+            for (icao, _) in operations.types {
+                let ty = &AIRCRAFT_TYPES[usize::from(aircraft_index(icao).unwrap())];
+                let short_field = operations.short_field.contains(icao);
+                let runway = |end: &String| &config.runways[config.runway_index(end).unwrap()];
+                let lands_on = |end| {
+                    // The longer displacement of the two, to be safe.
+                    let (low_m, high_m) = runway(end).displaced_m;
+                    runway(end).length_m - low_m.max(high_m) >= ty.landing_m
+                };
+                assert!(
+                    short_field || lands.iter().any(lands_on),
+                    "{preset:?} in {from}/{kt}: {icao} can't land on {lands:?}"
+                );
+                assert!(
+                    short_field || takes_off.iter().any(|e| runway(e).length_m >= ty.runway_m),
+                    "{preset:?} in {from}/{kt}: {icao} can't take off on {takes_off:?}"
+                );
+            }
         }
     }
 }

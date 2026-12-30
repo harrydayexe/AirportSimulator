@@ -127,6 +127,36 @@ copes_with_a_normal_day! {
     san_francisco_copes_with_a_normal_day: SanFrancisco,
 }
 
+/// Days on end in the airport's usual wind, with nothing to change its runways:
+/// planes that can't leave would fill the gates one by one.
+#[test]
+#[ignore = "simulation: run by `just sims`"]
+fn no_real_airport_fills_up_in_five_calm_days() {
+    for preset in Preset::REAL {
+        let mut session = Session::new(SessionOptions {
+            seed: 11,
+            preset,
+            surprises: SurpriseLevel::Off,
+            ..SessionOptions::default()
+        });
+        session.advance_to(5 * 24 * MS_PER_HOUR);
+        let stats = session.airport().stats();
+        let stayed = stats.landed - stats.departed;
+        let stands: usize = session
+            .scene()
+            .terminals
+            .iter()
+            .map(|t| t.stands.len())
+            .sum();
+        eprintln!("{preset:?}: {stayed} of {stands} stands, {stats:?}");
+        assert_eq!(session.stats().waiting_for_gate, 0, "{preset:?}: {stats:?}");
+        assert!(
+            stayed < u64::try_from(stands).unwrap(),
+            "{preset:?}: {stayed} planes on {stands} stands: {stats:?}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "simulation: run by `just sims`"]
 fn a_real_airport_opens_at_half_past_eight_with_planes_at_its_gates() {
